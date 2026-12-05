@@ -12,9 +12,10 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite",
     "start": "electron .",
+    "electron:install": "install-electron",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
     "build": "pnpm run typecheck && vite build && tsc -p tsconfig.electron.json",
-    "pack": "pnpm run build && node scripts/pack.cjs",
+    "pack": "pnpm run electron:install && pnpm run build && node scripts/pack.cjs",
     "pmbook": "node scripts/pmbook-cli.mjs",
     "test": "tsc -p tsconfig.electron.json && node --test tests/*.test.cjs"
   },
