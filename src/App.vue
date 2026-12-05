@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted } from 'vue';
+import { AlertTriangle, RotateCw } from 'lucide-vue-next';
+import { usePmBookStore } from '@/stores/pmbook';
+
+import TitleBar from '@/components/TitleBar.vue';
+import NavRail from '@/components/NavRail.vue';
+import InspectorPanel from '@/components/InspectorPanel.vue';
+import AiDrawer from '@/components/AiDrawer.vue';
+import NotificationCenter from '@/components/NotificationCenter.vue';
+import CliDrawer from '@/components/CliDrawer.vue';
+import QuickCaptureModal from '@/components/QuickCaptureModal.vue';
+import CommandPaletteModal from '@/components/CommandPaletteModal.vue';
+import NewProjectModal from '@/components/NewProjectModal.vue';
+import TerminationDialog from '@/components/TerminationDialog.vue';
+import ToastStack from '@/components/ToastStack.vue';
+
+import CockpitView from '@/views/CockpitView.vue';
+import ProjectsView from '@/views/ProjectsView.vue';
+import InboxView from '@/views/InboxView.vue';
+import ItemsView from '@/views/ItemsView.vue';
+import MeetingsView from '@/views/MeetingsView.vue';
+import PeopleView from '@/views/PeopleView.vue';
+import FilesView from '@/views/FilesView.vue';
+import ContractsView from '@/views/ContractsView.vue';
+import WorklogsView from '@/views/WorklogsView.vue';
+import SettingsView from '@/views/SettingsView.vue';
+
+const store = usePmBookStore();
+
+const viewMap = {
+  cockpit: CockpitView,
+  projects: ProjectsView,
+  inbox: InboxView,
+  items: ItemsView,
+  meetings: MeetingsView,
+  people: PeopleView,
+  files: FilesView,
+  contracts: ContractsView,
+  worklogs: WorklogsView,
+  settings: SettingsView,
+};
+
+const activeView = computed(() => viewMap[store.activeTab.route] ?? CockpitView);
+
+function handleKeydown(e: KeyboardEvent): void {
+  const target = e.target as HTMLElement | null;
+  const isTyping =
+    target !== null &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    store.cmdPaletteOpen = !store.cmdPaletteOpen;
+    if (store.cmdPaletteOpen) store.quickCaptureOpen = false;
+    return;
+  }
+
+  if (e.ctrlKey && e.code === 'Space') {
+    e.preventDefault();
+    store.quickCaptureOpen = !store.quickCaptureOpen;
+    if (store.quickCaptureOpen) store.cmdPaletteOpen = false;
+    return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+    e.preventDefault();
+    store.openInNewTab('cockpit', null);
+    return;
+  }
+
+  if (!isTyping && e.key === '[') {
+    store.railCollapsed = !store.railCollapsed;
+    return;
+  }
+
+  if (!isTyping && e.key === '`') {
+    e.preventDefault();
+    store.cliOpen = !store.cliOpen;
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    if (store.quickCaptureOpen) store.quickCaptureOpen = false;
+    else if (store.cmdPaletteOpen) store.cmdPaletteOpen = false;
+    else if (store.newProjectModalOpen) store.newProjectModalOpen = false;
+    else if (store.terminatingItemId) store.terminatingItemId = null;
+    else if (store.notifOpen) store.notifOpen = false;
+    else if (store.inspector) store.closeInspector();
+  }
+}
+
+onMounted(() => {
+  void store.hydrate();
+  window.addEventListener('keydown', handleKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown);
+});
+</script>
+
+<template>
+  <div class="app-shell">
+    <!-- Top Desktop Titlebar + Multi-Tab Workspace Strip -->
+    <TitleBar />
+
+    <!-- Main Workbench Body -->
+    <div class="workbench-body">
+      <!-- Left Functional Navigation Rail -->
+      <NavRail />
+
+      <!-- Main Viewport + Resizable Inspector Split -->
+      <main class="workspace-stage">
+        <div class="main-canvas">
+          <div
+            v-if="store.saveError"
+            role="alert"
+            style="
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 12px;
+              padding: 10px 14px;
+              margin-bottom: 14px;
+              border-radius: var(--radius-md);
+              background: var(--danger-soft);
+              border: 1px solid var(--danger);
+              color: var(--danger);
+              font-size: 12.5px;
+              font-weight: 550;
+            "
+          >
+            <div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+              <AlertTriangle :size="16" style="flex-shrink: 0" />
+              <span style="word-break: break-word">{{ store.saveError }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn-secondary"
+              style="border-color: var(--danger); color: var(--danger); height: 26px; font-size: 11.5px"
+              @click="store.hydrate(store.isSampleMode)"
+            >
+              <RotateCw :size="12" />
+              <span>重试读取</span>
+            </button>
+          </div>
+
+          <component :is="activeView" :key="`${store.activeTab.id}-${store.activeTab.route}`" />
+        </div>
+
+        <InspectorPanel />
+      </main>
+
+      <!-- AI Project Memory Slide-over Drawer -->
+      <AiDrawer />
+
+      <!-- Notification History Slide-over Drawer -->
+      <NotificationCenter />
+    </div>
+
+    <!-- Bottom Optional CLI Console Drawer -->
+    <CliDrawer />
+
+    <!-- Floating Modals -->
+    <QuickCaptureModal />
+    <CommandPaletteModal />
+    <NewProjectModal />
+    <TerminationDialog />
+
+    <!-- Toast Container -->
+    <ToastStack />
+  </div>
+</template>

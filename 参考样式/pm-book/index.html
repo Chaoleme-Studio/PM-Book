@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PM Book — 面向项目经理的本地优先项目工作系统</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Desktop Titlebar + Multi-Tab Workspace Strip -->
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <div class="brand-mark" title="PM Book · Project Manager Book">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            <path d="M9 7h6" />
+            <path d="M9 11h4" />
+          </svg>
+        </div>
+        <span class="brand-name">PM Book</span>
+        <span class="brand-badge">LOCAL-FIRST</span>
+      </div>
+
+      <!-- Multi-Tab Bar (IDE / Directory Opus Style) -->
+      <div class="tab-strip" id="tabStrip" role="tablist" aria-label="工作区标签页"></div>
+      <button class="icon-btn tab-add-btn" id="btnNewTab" title="新建工作区标签 (在新标签打开总览)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+
+      <!-- Global Actions Right -->
+      <div class="titlebar-actions">
+        <button class="cmd-trigger" id="btnOpenCmd" title="全局命令与检索 (Ctrl+K / Cmd+K)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>跳项目 / 搜事项 / 命令…</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <button class="capture-pill" id="btnQuickCapture" title="随时随地低负担速记 (Ctrl+Space)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+          <span>速记</span>
+          <kbd>⌃Space</kbd>
+        </button>
+
+        <button class="tool-toggle" id="btnToggleCli" title="切换 PM Book 本地 CLI 控制台">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>CLI</span>
+        </button>
+
+        <button class="tool-toggle ai-toggle" id="btnToggleAi" title="打开 AI 项目记忆助手">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+          <span>AI 记忆</span>
+        </button>
+
+        <button class="icon-btn" id="btnToggleTheme" title="切换明暗主题 (Precision Light / Obsidian Dark)">
+          <svg id="themeIconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="themeIconMoon" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workbench Body -->
+    <div class="workbench-body">
+      <!-- Left Functional Navigation Rail (Never lists 50 projects directly) -->
+      <aside class="nav-rail" id="navRail">
+        <!-- Context Scope Switcher (Global vs Focused Project) -->
+        <div class="scope-card">
+          <div class="scope-label">
+            <span>当前工作视角</span>
+            <button class="text-btn" id="btnResetScope" title="回到跨项目全局视角">全局</button>
+          </div>
+          <button class="scope-selector" id="btnProjectSwitcher">
+            <span class="scope-dot" id="scopeDot"></span>
+            <span class="scope-text" id="scopeText">全部项目 (32)</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+          </button>
+          <div class="scope-subline" id="scopeSubline">我主责 9 · 我参与 23 · 待跟进 14</div>
+        </div>
+
+        <nav class="nav-groups" id="navMenu">
+          <div class="nav-group-label">全局指挥</div>
+          <button class="nav-item active" data-route="cockpit">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span class="nav-label">指挥中心</span>
+            <span class="nav-badge warn" id="badgeAttention">14</span>
+          </button>
+          <button class="nav-item" data-route="projects">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+            <span class="nav-label">项目矩阵</span>
+            <span class="nav-badge" id="badgeProjects">32</span>
+          </button>
+          <button class="nav-item" data-route="inbox">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span class="nav-label">信息收件箱</span>
+            <span class="nav-badge accent" id="badgeInbox">6</span>
+          </button>
+
+          <div class="nav-group-label">核心台账</div>
+          <button class="nav-item" data-route="items">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span class="nav-label">事项台账</span>
+            <span class="nav-badge" id="badgeItems">28</span>
+          </button>
+          <button class="nav-item" data-route="meetings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <span class="nav-label">会议与纪要</span>
+            <span class="nav-badge warn" id="badgeMeetingLeftovers">7</span>
+          </button>
+          <button class="nav-item" data-route="people">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">共享人员池</span>
+            <span class="nav-badge" id="badgePeople">14</span>
+          </button>
+
+          <div class="nav-group-label">资料与履约</div>
+          <button class="nav-item" data-route="files">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            <span class="nav-label">本地资料映射</span>
+            <span class="nav-badge danger" id="badgeFileIssues">2</span>
+          </button>
+          <button class="nav-item" data-route="contracts">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 15h6"/><path d="M9 11h3"/></svg>
+            <span class="nav-label">合同与付款</span>
+          </button>
+          <button class="nav-item" data-route="worklogs">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span class="nav-label">工作与工时</span>
+          </button>
+        </nav>
+
+        <!-- Pinned Projects Quick Access (Only 4 pinned out of 32!) -->
+        <div class="pinned-section">
+          <div class="nav-group-label">
+            <span>常用聚焦项目</span>
+            <span class="muted-hint">4 / 32</span>
+          </div>
+          <div id="pinnedProjectsList" class="pinned-list"></div>
+        </div>
+
+        <div class="nav-footer">
+          <div class="sync-status" id="fsSyncStatus">
+            <span class="pulse-dot"></span>
+            <span>本地目录已绑定 · SQLite 就绪</span>
+          </div>
+          <div class="nav-footer-actions">
+            <button class="text-btn" id="btnCollapseRail" title="折叠侧栏">收起侧栏</button>
+            <button class="text-btn" id="btnResetDemo" title="重置所有演示操作数据">重置演示</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Viewport + Resizable Inspector Split -->
+      <main class="workspace-stage">
+        <div class="main-canvas" id="mainCanvas"></div>
+
+        <!-- Resizable Split Handle -->
+        <div class="split-resizer hidden" id="inspectorResizer" title="拖拽调整详情面板宽度"></div>
+
+        <!-- Right Contextual Inspector Drawer (Work Item / Person / File QuickLook / Contract) -->
+        <aside class="inspector-pane hidden" id="inspectorPane"></aside>
+      </main>
+
+      <!-- AI Project Memory Slide-over Drawer -->
+      <aside class="ai-drawer hidden" id="aiDrawer"></aside>
+    </div>
+
+    <!-- Bottom Optional CLI Console Drawer -->
+    <section class="cli-drawer hidden" id="cliDrawer"></section>
+
+    <!-- Floating Quick Capture Modal (Ctrl+Space) -->
+    <div class="modal-backdrop hidden" id="quickCaptureModal">
+      <div class="quick-capture-card">
+        <div class="qc-header">
+          <span class="qc-title">⚡ 随手记 · 先记录事实，再结构化</span>
+          <span class="qc-hint">支持输入 <code>@姓名</code> 关联人员、<code>#项目名</code> 归类项目 · <kbd>Enter</kbd> 入收件箱 / <kbd>⌘Enter</kbd> 直接建事项</span>
+        </div>
+        <textarea id="qcInput" rows="3" placeholder="例如：领导刚才在沟通会上说人保e采的外部数据采购要再补两家比选报价，下周二找 @李薇 过一下 #人保e采"></textarea>
+        <div class="qc-detected" id="qcDetected"></div>
+        <div class="qc-footer">
+          <div class="qc-options">
+            <select id="qcProjectSelect" class="mini-select"></select>
+            <select id="qcTypeSelect" class="mini-select">
+              <option value="signal">先放收件箱 (待梳理)</option>
+              <option value="专项">直接建为 · 专项事项</option>
+              <option value="需求">直接建为 · 需求</option>
+              <option value="问题">直接建为 · 问题/风险</option>
+              <option value="行动项">直接建为 · 会议行动</option>
+            </select>
+          </div>
+          <div class="qc-btns">
+            <button class="btn-ghost" id="btnQcCancel">取消 (Esc)</button>
+            <button class="btn-primary" id="btnQcSubmit">保存记录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Command Palette / Global Project & Entity Switcher (Ctrl+K) -->
+    <div class="modal-backdrop hidden" id="commandPaletteModal">
+      <div class="cmd-card">
+        <div class="cmd-input-wrap">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="text" id="cmdSearchInput" placeholder="输入项目名（支持从32个项目速查）、事项编号/标题、人员、文件或 CLI 命令..." autocomplete="off" />
+          <kbd>ESC</kbd>
+        </div>
+        <div class="cmd-results" id="cmdResults"></div>
+      </div>
+    </div>
+
+    <!-- Lightweight Inline Modal for Termination / Relink / File Drop / Snapshot -->
+    <div class="modal-backdrop hidden" id="actionModal">
+      <div class="action-modal-card" id="actionModalContent"></div>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-stack" id="toastStack"></div>
+  </div>
+
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

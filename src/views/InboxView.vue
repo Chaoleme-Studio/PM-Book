@@ -1,0 +1,358 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import { usePmBookStore } from '@/stores/pmbook';
+import type { SignalCapture, WorkItem } from '@/types/pmbook';
+
+interface RichSegment {
+  type: 'text' | 'mention' | 'itemRef';
+  text: string;
+  id?: string;
+}
+
+const store = usePmBookStore();
+const inlineInput = ref('');
+const mergingSignalId = ref<string | null>(null);
+const mergeTargetId = ref<string>('');
+const mergeSearch = ref<string>('');
+
+interface MergeCandidateGroups {
+  sameProject: WorkItem[];
+  otherProject: WorkItem[];
+}
+
+function getMergeCandidateGroups(sig: SignalCapture): MergeCandidateGroups {
+  const q = mergeSearch.value.trim().toLowerCase();
+  const eligible = store.workItems.filter((w) => {
+    if (w.status === '已终止') return false;
+    if (!q) return true;
+    const projName = store.getProject(w.projectId)?.name.toLowerCase() ?? '';
+    return (
+      w.id.toLowerCase().includes(q) ||
+      w.title.toLowerCase().includes(q) ||
+      w.status.toLowerCase().includes(q) ||
+      projName.includes(q)
+    );
+  });
+
+  const sameProject: WorkItem[] = [];
+  const otherProject: WorkItem[] = [];
+
+  for (const w of eligible) {
+    if (sig.projectId && (w.projectId === sig.projectId || w.relatedProjectIds.includes(sig.projectId))) {
+      sameProject.push(w);
+    } else {
+      otherProject.push(w);
+    }
+  }
+
+  return { sameProject, otherProject };
+}
+
+function openMergePicker(sig: SignalCapture): void {
+  if (store.workItems.length === 0) return;
+  if (mergingSignalId.value === sig.id) {
+    cancelMerge();
+    return;
+  }
+  mergingSignalId.value = sig.id;
+  mergeSearch.value = '';
+  const firstSameActive = sig.projectId
+    ? store.workItems.find(
+        (w) =>
+          w.status !== '已完成' &&
+          w.status !== '已终止' &&
+          (w.projectId === sig.projectId || w.relatedProjectIds.includes(sig.projectId))
+      )
+    : undefined;
+  mergeTargetId.value = firstSameActive ? firstSameActive.id : '';
+}
+
+function cancelMerge(): void {
+  mergingSignalId.value = null;
+  mergeTargetId.value = '';
+  mergeSearch.value = '';
+}
+
+function confirmMerge(signalId: string): void {
+  if (!mergeTargetId.value) return;
+  const merged = store.appendSignalToExistingItem(signalId, mergeTargetId.value);
+  if (merged) {
+    cancelMerge();
+  }
+}
+
+function formatMergeOption(w: WorkItem): string {
+  const projName = store.getProject(w.projectId)?.name;
+  const projSuffix = projName ? ` · ${projName}` : '';
+  return `[${w.status}] ${w.id} · ${w.title}${projSuffix}`;
+}
+
+watch(mergeSearch, () => {
+  if (!mergingSignalId.value || !mergeTargetId.value) return;
+  const sig = store.signals.find((s) => s.id === mergingSignalId.value);
+  if (!sig) return;
+  const groups = getMergeCandidateGroups(sig);
+  const allVisible = [...groups.sameProject, ...groups.otherProject];
+  if (!allVisible.some((w) => w.id === mergeTargetId.value)) {
+    mergeTargetId.value = '';
+  }
+});
+
+function parseRichText(text: string): RichSegment[] {
+  const segments: RichSegment[] = [];
+  const regex = /(@[^\s，。；、:：)）]+|#(WI-\d+))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null = regex.exec(text);
+
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ type: 'text', text: text.slice(lastIndex, match.index) });
+    }
+    const token = match[0];
+    if (token.startsWith('@')) {
+      const nameQuery = token.slice(1);
+      const person = store.people.find((p) => p.name.startsWith(nameQuery) || p.short === nameQuery);
+      segments.push({ type: 'mention', text: token, id: person?.id });
+    } else if (match[2]) {
+      segments.push({ type: 'itemRef', text: token, id: match[2] });
+    } else {
+      segments.push({ type: 'text', text: token });
+    }
+    lastIndex = match.index + token.length;
+    match = regex.exec(text);
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', text: text.slice(lastIndex) });
+  }
+  return segments;
+}
+
+function submitInlineSignal(): void {
+  const raw = inlineInput.value.trim();
+  if (!raw) return;
+
+  // Detect #project tag
+  let detectedProjectId = store.activeTab.projectId || '';
+  const hashMatches = raw.match(/#([^\s#]+)/g) || [];
+  for (const hm of hashMatches) {
+    const key = hm.slice(1).toLowerCase();
+    const matchedProj = store.projects.find(
+      (p) => p.name.toLowerCase().includes(key) || p.code.toLowerCase().includes(key)
+    );
+    if (matchedProj) {
+      detectedProjectId = matchedProj.id;
+      break;
+    }
+  }
+
+  // Detect @mentions
+  const mentions: string[] = [];
+  const mentionMatches = raw.match(/@([^\s，。；、:：)）]+)/g) || [];
+  for (const mm of mentionMatches) {
+    const nameKey = mm.slice(1);
+    const person = store.people.find((p) => p.name.startsWith(nameKey) || p.short === nameKey);
+    if (person && !mentions.includes(person.id)) {
+      mentions.push(person.id);
+    }
+  }
+
+  store.addSignal(raw, detectedProjectId, mentions);
+  inlineInput.value = '';
+}
+</script>
+
+<template>
+  <div>
+    <div class="view-header">
+      <div>
+        <div class="view-title-row">
+          <h1 class="view-title">信息收件箱 · 待梳理信号</h1>
+          <span class="pill accent">{{ store.signals.length }} 条待整理</span>
+        </div>
+        <p class="view-subtitle">
+          领导随口提的想法、群聊截图、临时灵感先全部扔进这里，不强迫当场填表；梳理时再决定建为新事项、并入已有事项，或搁置。
+        </p>
+      </div>
+      <div class="view-toolbar">
+        <button type="button" class="btn-primary" @click="store.quickCaptureOpen = true">
+          + 随手记一条 (⌃Space)
+        </button>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <div class="inline-add-bar">
+        <span>⚡</span>
+        <input
+          v-model="inlineInput"
+          type="text"
+          class="inline-add-input"
+          placeholder="直接输入一句话灵感、领导要求或待跟进原话（支持 @姓名 #项目），按 Enter 立即入箱..."
+          @keydown.enter.prevent="submitInlineSignal"
+        />
+        <span style="font-size: 11px; color: var(--text-muted); white-space: nowrap">
+          <kbd>Enter</kbd> 保存
+        </span>
+      </div>
+
+      <div class="panel-body">
+        <template v-if="store.signals.length">
+          <div
+            v-for="sig in store.signals"
+            :key="sig.id"
+            class="radar-item"
+            style="cursor: default; padding: 13px 15px"
+          >
+            <div style="flex: 1; min-width: 0">
+              <div
+                style="display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 11.5px; color: var(--text-muted); flex-wrap: wrap"
+              >
+                <span class="mono">{{ sig.id }}</span>
+                <span class="pill slate pill-square">{{ sig.sourceHint }}</span>
+                <span>{{ sig.createdAt }}</span>
+                <span v-if="store.getProject(sig.projectId)" class="pill accent">
+                  归属建议：{{ store.getProject(sig.projectId)?.name }}
+                </span>
+              </div>
+
+              <div style="font-size: 13.5px; line-height: 1.55; margin-bottom: 7px">
+                <template v-for="(seg, idx) in parseRichText(sig.raw)" :key="idx">
+                  <span
+                    v-if="seg.type === 'mention'"
+                    class="mention-tag"
+                    @click.stop="seg.id && store.openInspector('person', seg.id)"
+                  >{{ seg.text }}</span>
+                  <span
+                    v-else-if="seg.type === 'itemRef'"
+                    class="item-ref-tag"
+                    @click.stop="seg.id && store.openInspector('item', seg.id)"
+                  >{{ seg.text }}</span>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </div>
+
+              <div
+                v-if="sig.aiSuggestion"
+                style="font-size: 11.5px; color: var(--violet); background: var(--violet-soft); padding: 5px 9px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 6px"
+              >
+                <span>✦ {{ sig.aiSuggestion }}</span>
+              </div>
+
+              <!-- Inline Target Picker for Merging into an Existing Work Item -->
+              <div
+                v-if="mergingSignalId === sig.id"
+                style="margin-top: 10px; padding: 9px 10px; border-radius: var(--radius-sm); background: var(--bg-surface-2); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 7px"
+              >
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
+                  <span style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
+                    选择要并入的目标事项（将作为推进记录与来源原文追加）
+                  </span>
+                  <input
+                    v-if="store.workItems.length >= 4"
+                    v-model="mergeSearch"
+                    type="text"
+                    class="mini-input"
+                    style="width: 175px; height: 25px; font-size: 11.5px"
+                    placeholder="筛选编号 / 标题 / 项目..."
+                    aria-label="筛选目标事项"
+                  />
+                </div>
+                <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
+                  <select
+                    v-model="mergeTargetId"
+                    class="mini-select"
+                    style="flex: 1; min-width: 220px"
+                    aria-label="选择目标事项"
+                  >
+                    <option value="">-- 请选择要并入的目标事项 --</option>
+                    <optgroup
+                      v-if="getMergeCandidateGroups(sig).sameProject.length > 0"
+                      label="同项目事项"
+                    >
+                      <option
+                        v-for="w in getMergeCandidateGroups(sig).sameProject"
+                        :key="w.id"
+                        :value="w.id"
+                      >
+                        {{ formatMergeOption(w) }}
+                      </option>
+                    </optgroup>
+                    <optgroup
+                      v-if="getMergeCandidateGroups(sig).otherProject.length > 0"
+                      label="其他项目事项"
+                    >
+                      <option
+                        v-for="w in getMergeCandidateGroups(sig).otherProject"
+                        :key="w.id"
+                        :value="w.id"
+                      >
+                        {{ formatMergeOption(w) }}
+                      </option>
+                    </optgroup>
+                  </select>
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    style="height: 28px; font-size: 11.5px"
+                    :disabled="!mergeTargetId"
+                    @click="confirmMerge(sig.id)"
+                  >
+                    确认并入
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost"
+                    style="height: 28px; font-size: 11.5px"
+                    @click="cancelMerge"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 6px; flex-shrink: 0">
+              <button
+                type="button"
+                class="btn-primary"
+                style="height: 26px; font-size: 11.5px"
+                @click="store.promoteSignalToWorkItem(sig.id)"
+              >
+                转为新事项
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                style="height: 26px; font-size: 11.5px"
+                :disabled="store.workItems.length === 0"
+                :title="store.workItems.length === 0 ? '暂无已有事项，请先「转为新事项」' : '选择已有事项并入记录'"
+                :style="
+                  store.workItems.length === 0
+                    ? { opacity: 0.5, cursor: 'not-allowed' }
+                    : mergingSignalId === sig.id
+                      ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
+                      : undefined
+                "
+                @click="openMergePicker(sig)"
+              >
+                {{ mergingSignalId === sig.id ? '收起选择' : '并入已有事项' }}
+              </button>
+              <button
+                type="button"
+                class="btn-ghost"
+                style="height: 24px; font-size: 11px"
+                @click="store.dropSignal(sig.id)"
+              >
+                忽略归档
+              </button>
+            </div>
+          </div>
+        </template>
+        <div v-else style="padding: 36px; text-align: center; color: var(--text-muted)">
+          收件箱已清空，所有原始信息均已结构化入账。
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

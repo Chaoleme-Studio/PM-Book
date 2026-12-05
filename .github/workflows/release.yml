@@ -1,0 +1,160 @@
+name: Build Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    if: ${{ startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'V') }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-latest
+            platform: darwin
+            arch: arm64
+          - name: Windows x64
+            runner: windows-latest
+            platform: win32
+            arch: x64
+          - name: Linux x64
+            runner: ubuntu-latest
+            platform: linux
+            arch: x64
+          - name: Linux arm64
+            runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+
+    steps:
+      - name: Check out the released tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Validate release version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[vV][0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag must be a version such as v1.0.0 or v1.0.0-rc.1."
+            exit 1
+          fi
+          echo "RELEASE_VERSION=${RELEASE_TAG:1}" >> "$GITHUB_ENV"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Build and package application
+        run: pnpm run pack
+
+      - name: Sign and verify macOS bundle
+        if: matrix.platform == 'darwin'
+        shell: bash
+        run: |
+          app='build/release/PM-Book-darwin-arm64/PM Book.app'
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+
+      - name: Smoke-test packaged runtime on macOS and Linux
+        if: matrix.platform != 'win32'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$PLATFORM" == 'darwin' ]]; then
+            executable='build/release/PM-Book-darwin-arm64/PM Book.app/Contents/MacOS/PM Book'
+            launcher='build/release/PM-Book-darwin-arm64/pmbook'
+            package_json='build/release/PM-Book-darwin-arm64/PM Book.app/Contents/Resources/app/package.json'
+          else
+            executable="build/release/PM-Book-linux-$ARCH/pm-book"
+            launcher="build/release/PM-Book-linux-$ARCH/pmbook"
+            package_json="build/release/PM-Book-linux-$ARCH/resources/app/package.json"
+          fi
+          ELECTRON_RUN_AS_NODE=1 "$executable" -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)'); if (db.prepare('SELECT v FROM t').get().v !== 7) process.exit(1); db.close();"
+          PACKAGE_JSON="$package_json" node -e "const p = require(process.env.PACKAGE_JSON.startsWith('/') ? process.env.PACKAGE_JSON : './' + process.env.PACKAGE_JSON); if (p.version !== process.env.RELEASE_VERSION) process.exit(1)"
+          "$launcher" projects create --name 'CI smoke' --data "$RUNNER_TEMP/pmbook-smoke.db" --json > "$RUNNER_TEMP/pmbook-smoke.json"
+          node -e "const fs = require('node:fs'); const result = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/pmbook-smoke.json', 'utf8')); if (!result.ok) process.exit(1)"
+
+      - name: Smoke-test packaged runtime on Windows
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          & 'build/release/PM-Book-win32-x64/PM Book.exe' -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)'); if (db.prepare('SELECT v FROM t').get().v !== 7) process.exit(1); db.close();"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = Get-Content -Raw 'build/release/PM-Book-win32-x64/resources/app/package.json' | ConvertFrom-Json
+          if ($package.version -ne $env:RELEASE_VERSION) { throw 'Packaged application version does not match release tag.' }
+          $result = & 'build/release/PM-Book-win32-x64/pmbook.cmd' projects create --name 'CI smoke' --data "$env:RUNNER_TEMP\pmbook-smoke.db" --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($result | ConvertFrom-Json).ok) { throw 'Packaged CLI smoke test failed.' }
+
+      - name: Archive macOS bundle
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          archive="PM-Book-${RELEASE_TAG}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent 'build/release/PM-Book-darwin-arm64' "build/release/$archive"
+          (cd build/release && shasum -a 256 "$archive" > "$archive.sha256")
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Archive Windows bundle
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $archive = "PM-Book-$env:RELEASE_TAG-windows-x64.zip"
+          $archivePath = "build/release/$archive"
+          Compress-Archive -LiteralPath 'build/release/PM-Book-win32-x64' -DestinationPath $archivePath -CompressionLevel Fastest
+          $hash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$archivePath.sha256" -Value "$hash  $archive" -Encoding ascii
+          "ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Archive Linux bundle
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          archive="PM-Book-${RELEASE_TAG}-linux-${ARCH}.tar.gz"
+          tar -czf "build/release/$archive" -C build/release "PM-Book-linux-$ARCH"
+          (cd build/release && sha256sum "$archive" > "$archive.sha256")
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Attach package and checksum to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" "build/release/$ARCHIVE" "build/release/$ARCHIVE.sha256" --clobber
