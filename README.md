@@ -9,8 +9,9 @@
 ## 快速启动
 
 ```bash
-# 1. 安装依赖
+# 1. 使用 Node.js 24 或更高版本安装依赖和 Electron 运行时
 pnpm install
+pnpm run electron:install
 
 # 2. （可选）从根目录 icon.jpg 重新生成全平台正方形与应用/托盘图标到 public/branding/
 pnpm run icons
@@ -28,7 +29,18 @@ pnpm test
 # 6. 运行同源本地 CLI
 pnpm run pmbook -- help
 pnpm run pmbook -- items stale --days 14
+
+# 7. 构建当前平台的便携包到 build/release/
+pnpm run pack
 ```
+
+---
+
+## 发布
+
+普通分支或标签推送不会触发 GitHub Actions。发布带 `v` 版本号的 GitHub Release（例如 `v1.0.0` 或 `v1.0.0-rc.1`）后，工作流会验证代码并构建 macOS arm64、Windows x64、Linux x64 和 Linux arm64 便携包，将压缩包及 SHA-256 校验文件附到该 Release。
+
+macOS 包使用本地临时签名，尚未进行 Apple 开发者签名和公证。
 
 ---
 
