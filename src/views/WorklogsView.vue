@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { todayStr, usePmBookStore } from '@/stores/pmbook';
+import { Check, Pencil, Trash2, X } from 'lucide-vue-next';
+import { usePmBookStore } from '@/stores/pmbook';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
-import type { WorkItem, Worklog } from '@/types/pmbook';
+import type { WorkItem, Worklog, WorklogEntryType } from '@/types/pmbook';
 
 type StatPeriod = 'day' | 'week' | 'month' | 'all';
 
@@ -14,13 +15,16 @@ const PERIOD_OPTIONS: Array<{ key: StatPeriod; label: string }> = [
 ];
 
 const store = usePmBookStore();
+const today = computed(() => store.currentDate);
 
 // Quick Composer state
-const logDate = ref<string>(todayStr());
+const logDate = ref<string>(store.currentDate);
 const personId = ref<string>('U-ME');
 const projectId = ref<string>(store.scopedProject?.id ?? '');
 const itemId = ref<string>('');
 const hoursInput = ref<string>('');
+const workCategory = ref<string>('');
+const entryType = ref<WorklogEntryType | ''>('');
 const note = ref<string>('');
 
 // Period & preview state
@@ -35,19 +39,27 @@ const editPersonId = ref<string>('U-ME');
 const editProjectId = ref<string>('');
 const editItemId = ref<string>('');
 const editHoursInput = ref<string>('');
+const editWorkCategory = ref<string>('');
+const editEntryType = ref<WorklogEntryType | ''>('');
 const editNote = ref<string>('');
 
-const weekRange = computed(() => getWeekRange(todayStr()));
+function entryTypeBadge(t?: WorklogEntryType): { label: string; tone: string } | null {
+  if (t === 'actual') return { label: '实际', tone: 'ok' };
+  if (t === 'planned') return { label: '计划', tone: 'violet' };
+  if (t === 'prefill') return { label: '预填', tone: 'warn' };
+  return null;
+}
+
+const weekRange = computed(() => getWeekRange(today.value));
 
 const periodLabel = computed<string>(() => {
   return PERIOD_OPTIONS.find((p) => p.key === statPeriod.value)?.label ?? '本周';
 });
 
 const periodRangeHint = computed<string>(() => {
-  const today = todayStr();
-  if (statPeriod.value === 'day') return today;
+  if (statPeriod.value === 'day') return today.value;
   if (statPeriod.value === 'week') return `${weekRange.value.start} ~ ${weekRange.value.end}`;
-  if (statPeriod.value === 'month') return `${today.slice(0, 7)} 全月`;
+  if (statPeriod.value === 'month') return `${today.value.slice(0, 7)} 全月`;
   return '全部历史';
 });
 
@@ -63,14 +75,19 @@ watch(
 );
 
 const selectableItems = computed<WorkItem[]>(() => {
-  const active = store.workItems.filter(
-    (w) => w.status !== '已完成' && w.status !== '已终止'
-  );
-  if (!projectId.value) return active;
-  return active.filter(
+  if (!projectId.value) return store.workItems;
+  return store.workItems.filter(
     (w) => w.projectId === projectId.value || w.relatedProjectIds.includes(projectId.value)
   );
 });
+
+const activeSelectableItems = computed<WorkItem[]>(() =>
+  selectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+);
+
+const closedSelectableItems = computed<WorkItem[]>(() =>
+  selectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+);
 
 const editSelectableItems = computed<WorkItem[]>(() => {
   const base = !editProjectId.value
@@ -85,10 +102,93 @@ const editSelectableItems = computed<WorkItem[]>(() => {
   return base;
 });
 
+const editActiveSelectableItems = computed<WorkItem[]>(() =>
+  editSelectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+);
+
+const editClosedSelectableItems = computed<WorkItem[]>(() =>
+  editSelectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+);
+
 watch(projectId, () => {
   if (itemId.value && !selectableItems.value.some((w) => w.id === itemId.value)) {
     itemId.value = '';
   }
+});
+
+watch(itemId, (iid) => {
+  if (iid && !projectId.value) {
+    const linked = store.workItems.find((w) => w.id === iid);
+    if (linked?.projectId) {
+      projectId.value = linked.projectId;
+    }
+  }
+});
+
+watch(editItemId, (iid) => {
+  if (iid && !editProjectId.value) {
+    const linked = store.workItems.find((w) => w.id === iid);
+    if (linked?.projectId) {
+      editProjectId.value = linked.projectId;
+    }
+  }
+});
+
+watch(
+  () => store.activePeople.map((p) => p.id).join(','),
+  () => {
+    if (personId.value && !store.activePeople.some((p) => p.id === personId.value)) {
+      personId.value = store.activePeople[0]?.id ?? 'U-ME';
+    }
+  }
+);
+
+const composerArchivedProject = computed(() => {
+  if (!projectId.value) return null;
+  const found = store.getProject(projectId.value);
+  return found?.archived ? found : null;
+});
+
+const editingWorklog = computed<Worklog | null>(() =>
+  editingId.value ? store.worklogs.find((w) => w.id === editingId.value) ?? null : null
+);
+
+const editPersonOptions = computed(() => {
+  const activeIds = new Set(store.activePeople.map((p) => p.id));
+  const opts = store.activePeople.map((p) => ({ id: p.id, label: p.name }));
+  const extraIds = new Set<string>();
+  if (editingWorklog.value?.personId && !activeIds.has(editingWorklog.value.personId)) {
+    extraIds.add(editingWorklog.value.personId);
+  }
+  if (editPersonId.value && !activeIds.has(editPersonId.value)) {
+    extraIds.add(editPersonId.value);
+  }
+  for (const pid of extraIds) {
+    const found = store.people.find((p) => p.id === pid);
+    if (found) {
+      opts.push({ id: found.id, label: `${found.name} (已停用)` });
+    }
+  }
+  return opts;
+});
+
+const editProjectOptions = computed(() => {
+  const activeIds = new Set(store.activeProjects.map((p) => p.id));
+  const opts = store.activeProjects.map((p) => ({ id: p.id, label: p.name }));
+  const extraIds = new Set<string>();
+  if (editingWorklog.value?.projectId && !activeIds.has(editingWorklog.value.projectId)) {
+    extraIds.add(editingWorklog.value.projectId);
+  }
+  if (editProjectId.value && !activeIds.has(editProjectId.value)) {
+    extraIds.add(editProjectId.value);
+  }
+  for (const projId of extraIds) {
+    const found = store.projects.find((p) => p.id === projId);
+    if (found) {
+      opts.push({ id: found.id, label: `${found.name} (已归档)` });
+    }
+  }
+  return opts;
 });
 
 function parseOptionalHours(rawVal: string): { valid: boolean; value: number | null } {
@@ -101,11 +201,11 @@ function parseOptionalHours(rawVal: string): { valid: boolean; value: number | n
   return { valid: true, value: num };
 }
 
-function matchesPeriod(dateStr: string, period: StatPeriod, today: string): boolean {
+function matchesPeriod(dateStr: string, period: StatPeriod, refDate: string): boolean {
   if (period === 'all') return true;
-  if (period === 'day') return dateStr === today;
-  if (period === 'week') return isDateInWeek(dateStr, today);
-  if (period === 'month') return dateStr.slice(0, 7) === today.slice(0, 7);
+  if (period === 'day') return dateStr === refDate;
+  if (period === 'week') return isDateInWeek(dateStr, refDate);
+  if (period === 'month') return dateStr.slice(0, 7) === refDate.slice(0, 7);
   return true;
 }
 
@@ -116,13 +216,11 @@ const scopedLogs = computed<Worklog[]>(() => {
 });
 
 const scopedWeekLogs = computed<Worklog[]>(() => {
-  const today = todayStr();
-  return scopedLogs.value.filter((wl) => isDateInWeek(wl.date, today));
+  return scopedLogs.value.filter((wl) => isDateInWeek(wl.date, today.value));
 });
 
 const visibleLogs = computed<Worklog[]>(() => {
-  const today = todayStr();
-  return scopedLogs.value.filter((wl) => matchesPeriod(wl.date, statPeriod.value, today));
+  return scopedLogs.value.filter((wl) => matchesPeriod(wl.date, statPeriod.value, today.value));
 });
 
 const visibleTotalHours = computed<number>(() =>
@@ -134,17 +232,16 @@ const visiblePendingCount = computed<number>(() =>
 );
 
 const todayMyHours = computed<number>(() => {
-  const today = todayStr();
   return store.worklogs
-    .filter((wl) => wl.personId === 'U-ME' && wl.date === today)
+    .filter((wl) => wl.personId === 'U-ME' && wl.date === today.value)
     .reduce((sum, x) => sum + (x.hours ?? 0), 0);
 });
 
 function dateBadge(dateStr: string): { label: string; tone: string } {
-  const today = todayStr();
-  if (dateStr === today) return { label: '今日', tone: 'ok' };
-  if (dateStr > today) return { label: '排期', tone: 'violet' };
-  if (isDateInWeek(dateStr, today)) return { label: '本周', tone: 'accent' };
+  const cur = today.value;
+  if (dateStr === cur) return { label: '今日', tone: 'ok' };
+  if (dateStr > cur) return { label: '排期', tone: 'violet' };
+  if (isDateInWeek(dateStr, cur)) return { label: '本周', tone: 'accent' };
   return { label: '历史', tone: 'slate' };
 }
 
@@ -236,16 +333,25 @@ function onEditHoursInput(event: Event): void {
 function submitWorklog(): void {
   const cleanNote = note.value.trim();
   if (!canSubmit.value || !cleanNote) return;
+  const effectiveProjId =
+    projectId.value ||
+    (itemId.value ? store.workItems.find((w) => w.id === itemId.value)?.projectId || '' : '');
   store.addWorklog(
-    projectId.value,
+    effectiveProjId,
     itemId.value,
     composerHoursCheck.value.value,
     cleanNote,
-    logDate.value || todayStr(),
-    personId.value || 'U-ME'
+    logDate.value || store.currentDate,
+    personId.value || 'U-ME',
+    true,
+    {
+      workCategory: workCategory.value || undefined,
+      entryType: entryType.value || undefined,
+    }
   );
   note.value = '';
   hoursInput.value = '';
+  // Keep last selected workCategory for effortless consecutive logging!
 }
 
 function startEdit(wl: Worklog): void {
@@ -255,6 +361,8 @@ function startEdit(wl: Worklog): void {
   editProjectId.value = wl.projectId;
   editItemId.value = wl.itemId;
   editHoursInput.value = wl.hours !== null ? String(wl.hours) : '';
+  editWorkCategory.value = wl.workCategory ?? '';
+  editEntryType.value = wl.entryType ?? '';
   editNote.value = wl.note;
 }
 
@@ -274,20 +382,46 @@ function saveEdit(worklogId: string): void {
     store.pushToast('工时须留空或填写 0 ~ 24 之间的正数', 'warn');
     return;
   }
+  const existing = store.worklogs.find((wl) => wl.id === worklogId);
+  const selectedItem = editItemId.value
+    ? store.workItems.find((item) => item.id === editItemId.value)
+    : undefined;
+  const effectiveEditProjectId = editProjectId.value || selectedItem?.projectId || '';
+  if (
+    existing && selectedItem && effectiveEditProjectId &&
+    (existing.projectId !== effectiveEditProjectId || existing.itemId !== editItemId.value) &&
+    selectedItem.projectId !== effectiveEditProjectId &&
+    !selectedItem.relatedProjectIds.includes(effectiveEditProjectId)
+  ) {
+    store.pushToast('所选事项未关联该项目，请选择该项目的事项或先解除事项关联', 'warn');
+    return;
+  }
   store.updateWorklog(worklogId, {
-    date: editDate.value || todayStr(),
+    date: editDate.value || store.currentDate,
     personId: editPersonId.value || 'U-ME',
-    projectId: editProjectId.value,
+    projectId: effectiveEditProjectId,
     itemId: editItemId.value,
     hours: editHoursCheck.value.value,
+    workCategory: editWorkCategory.value,
+    entryType: editEntryType.value,
     note: cleanNote,
   });
   editingId.value = null;
 }
 
-function removeWorklog(worklogId: string): void {
-  if (editingId.value === worklogId) editingId.value = null;
-  store.deleteWorklog(worklogId);
+function removeWorklog(wl: Worklog): void {
+  const projName = wl.projectId ? store.getProject(wl.projectId)?.name ?? wl.projectId : '日常跨项目协调';
+  const hrsLabel = wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补工时';
+  store.openConfirmDialog({
+    title: '确认删除工作记录',
+    message: `确定要删除 ${wl.date} · ${store.getPerson(wl.personId).name}（${projName} · ${hrsLabel}）的工作记录「${wl.note}」吗？删除后将同步重算项目已用人天。`,
+    confirmText: '确认删除',
+    danger: true,
+    onConfirm: () => {
+      if (editingId.value === wl.id) editingId.value = null;
+      store.deleteWorklog(wl.id);
+    },
+  });
 }
 
 function isSnapshotExpanded(id: string): boolean {
@@ -340,7 +474,7 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
         <button
           type="button"
           class="btn-primary"
-          @click="store.freezeWeeklySnapshot(store.activeTab.projectId)"
+          @click="store.freezeWeeklySnapshot(store.activeTab.projectId, today)"
         >
           🔒 冻结本周报快照
         </button>
@@ -372,96 +506,135 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
       </div>
     </div>
 
-    <!-- Quick Worklog Composer: Arbitrary Date + Any Person + Optional Hours -->
-    <form class="panel-card" @submit.prevent="submitWorklog">
-      <div class="panel-head">
-        <div class="panel-title">
-          ⏱ 快速登记工作与工时（支持补录历史/预填排期、代填成员，工时可留空后续补填）
+    <!-- Vertical Worklog Stack: Composer -> Full-width Table -> Summary & Snapshots -->
+    <div class="worklog-stack">
+      <!-- Top: Quick Worklog Composer: Arbitrary Date + Any Person + Optional Hours -->
+      <form class="panel-card" style="margin-bottom: 0" @submit.prevent="submitWorklog">
+        <div class="panel-head">
+          <div class="panel-title">
+            ⏱ 快速登记工作与工时（支持补录历史/预填排期、代填成员，工时可留空后续补填）
+          </div>
+          <span style="font-size: 11px; color: var(--text-muted)">
+            折算口径：按 {{ store.hoursPerDay }}h/人天
+          </span>
         </div>
-        <span style="font-size: 11px; color: var(--text-muted)">
-          折算口径：按 {{ store.hoursPerDay }}h/人天
-        </span>
-      </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center"
-      >
-        <input
-          v-model="logDate"
-          type="date"
-          class="mini-input mono tabular"
-          style="width: 136px"
-          aria-label="工作日期"
-          title="支持任意过去、今天或未来日期"
-        />
-
-        <select
-          v-model="personId"
-          class="mini-select"
-          style="width: 116px"
-          aria-label="执行人"
+        <div
+          class="panel-body padded"
+          style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center"
         >
-          <option v-for="person in store.people" :key="person.id" :value="person.id">
-            {{ person.name }}
-          </option>
-        </select>
-
-        <select
-          v-model="projectId"
-          class="mini-select"
-          style="width: 170px"
-          aria-label="归属项目"
-        >
-          <option value="">日常跨项目协调 (无归属项目)</option>
-          <option v-for="p in store.projects" :key="p.id" :value="p.id">
-            {{ p.name }}
-          </option>
-        </select>
-
-        <select
-          v-model="itemId"
-          class="mini-select"
-          style="width: 195px"
-          aria-label="关联事项"
-        >
-          <option value="">日常管理工作 (不绑具体事项)</option>
-          <option v-for="w in selectableItems" :key="w.id" :value="w.id">
-            {{ w.id }} · {{ w.title.slice(0, 14) }}
-          </option>
-        </select>
-
-        <div style="display: inline-flex; align-items: center; gap: 4px">
           <input
-            :value="hoursInput"
-            type="number"
-            class="mini-input tabular"
-            style="width: 84px"
-            step="0.5"
-            placeholder="可空/补填"
-            aria-label="投入工时（可选）"
-            @input="onHoursInput"
+            v-model="logDate"
+            type="date"
+            class="mini-input mono tabular"
+            style="width: 136px"
+            aria-label="工作日期"
+            title="支持任意过去、今天或未来日期"
           />
-          <span style="font-size: 12px; color: var(--text-muted)">h</span>
+
+          <select
+            v-model="personId"
+            class="mini-select"
+            style="width: 116px"
+            aria-label="执行人"
+          >
+            <option v-for="person in store.activePeople" :key="person.id" :value="person.id">
+              {{ person.name }}
+            </option>
+          </select>
+
+          <select
+            v-model="projectId"
+            class="mini-select"
+            style="width: 170px"
+            aria-label="归属项目"
+          >
+            <option value="">日常跨项目协调 (无归属项目)</option>
+            <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+            <option v-if="composerArchivedProject" :value="composerArchivedProject.id">
+              {{ composerArchivedProject.name }} (已归档)
+            </option>
+          </select>
+
+          <select
+            v-model="itemId"
+            class="mini-select"
+            style="width: 195px"
+            aria-label="关联事项"
+          >
+            <option value="">日常管理工作 (不绑具体事项)</option>
+            <optgroup v-if="activeSelectableItems.length > 0" label="活跃事项">
+              <option v-for="w in activeSelectableItems" :key="w.id" :value="w.id">
+                {{ w.id }} · {{ w.title.slice(0, 14) }}
+              </option>
+            </optgroup>
+            <optgroup
+              v-if="closedSelectableItems.length > 0"
+              label="已完成 / 已终止（可补录历史工时）"
+            >
+              <option v-for="w in closedSelectableItems" :key="w.id" :value="w.id">
+                {{ w.id }} · [{{ w.status }}] {{ w.title.slice(0, 12) }}
+              </option>
+            </optgroup>
+          </select>
+
+          <select
+            v-model="workCategory"
+            class="mini-select"
+            style="width: 118px"
+            aria-label="工作类别（可选）"
+            title="可选工作类别（用于按活动维度统计，默认继承上次选择）"
+          >
+            <option value="">类别：未分类</option>
+            <option v-for="cat in store.allWorkCategories" :key="cat" :value="cat">
+              {{ cat }}
+            </option>
+          </select>
+
+          <select
+            v-model="entryType"
+            class="mini-select"
+            style="width: 102px"
+            aria-label="记录性质（可选）"
+            title="可选标记为实际、计划或预填（留空不自动猜测）"
+          >
+            <option value="">性质：未标</option>
+            <option value="actual">实际投入</option>
+            <option value="planned">计划排期</option>
+            <option value="prefill">预填记录</option>
+          </select>
+
+          <div style="display: inline-flex; align-items: center; gap: 4px">
+            <input
+              :value="hoursInput"
+              type="number"
+              class="mini-input tabular"
+              style="width: 84px"
+              step="0.5"
+              placeholder="可空/补填"
+              aria-label="投入工时（可选）"
+              @input="onHoursInput"
+            />
+            <span style="font-size: 12px; color: var(--text-muted)">h</span>
+          </div>
+
+          <input
+            v-model="note"
+            type="text"
+            class="mini-input"
+            style="flex: 1; min-width: 210px"
+            placeholder="做了什么具体推进？先记内容、工时留空也可保存..."
+          />
+
+          <button type="submit" class="btn-primary" :disabled="!canSubmit">
+            {{ hoursInput.trim() ? '记入工时' : '保存工作记录' }}
+          </button>
         </div>
+      </form>
 
-        <input
-          v-model="note"
-          type="text"
-          class="mini-input"
-          style="flex: 1; min-width: 210px"
-          placeholder="做了什么具体推进？先记内容、工时留空也可保存..."
-        />
-
-        <button type="submit" class="btn-primary" :disabled="!canSubmit">
-          {{ hoursInput.trim() ? '记入工时' : '保存工作记录' }}
-        </button>
-      </div>
-    </form>
-
-    <!-- 2-Column Cockpit Grid -->
-    <div class="cockpit-grid">
-      <!-- Left: Worklogs Table with Day/Week/Month/All Filter & Inline Edit/Delete -->
-      <div class="panel-card">
+      <!-- Middle: Full-width Worklogs Table with Day/Week/Month/All Filter & Inline Edit/Delete -->
+      <div class="panel-card" style="margin-bottom: 0">
         <div class="panel-head" style="flex-wrap: wrap">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <div class="panel-title">工作流水明细 ({{ visibleLogs.length }} 条)</div>
@@ -491,12 +664,12 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
           <table class="dense-table">
             <thead>
               <tr>
-                <th>日期</th>
-                <th>执行人</th>
-                <th>归属项目 / 事项</th>
-                <th>工作内容说明</th>
-                <th>已登记工时</th>
-                <th style="text-align: right">操作</th>
+                <th style="white-space: nowrap">日期</th>
+                <th style="white-space: nowrap">执行人</th>
+                <th style="white-space: nowrap">归属项目 / 事项</th>
+                <th class="cell-wrap">工作内容说明</th>
+                <th style="white-space: nowrap">已登记工时</th>
+                <th style="text-align: right; white-space: nowrap">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -523,8 +696,8 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                       style="width: 96px; height: 25px; font-size: 11.5px"
                       aria-label="编辑执行人"
                     >
-                      <option v-for="p in store.people" :key="p.id" :value="p.id">
-                        {{ p.name }}
+                      <option v-for="p in editPersonOptions" :key="p.id" :value="p.id">
+                        {{ p.label }}
                       </option>
                     </select>
                   </td>
@@ -537,8 +710,8 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                         aria-label="编辑归属项目"
                       >
                         <option value="">日常跨项目协调</option>
-                        <option v-for="p in store.projects" :key="p.id" :value="p.id">
-                          {{ p.name }}
+                        <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
+                          {{ p.label }}
                         </option>
                       </select>
                       <select
@@ -548,22 +721,58 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                         aria-label="编辑关联事项"
                       >
                         <option value="">不绑具体事项</option>
-                        <option v-for="w in editSelectableItems" :key="w.id" :value="w.id">
-                          {{ w.id }} · {{ w.title.slice(0, 12) }}
-                        </option>
+                        <optgroup v-if="editActiveSelectableItems.length > 0" label="活跃事项">
+                          <option v-for="w in editActiveSelectableItems" :key="w.id" :value="w.id">
+                            {{ w.id }} · {{ w.title.slice(0, 12) }}
+                          </option>
+                        </optgroup>
+                        <optgroup
+                          v-if="editClosedSelectableItems.length > 0"
+                          label="已完成 / 已终止（可补录历史工时）"
+                        >
+                          <option v-for="w in editClosedSelectableItems" :key="w.id" :value="w.id">
+                            {{ w.id }} · [{{ w.status }}] {{ w.title.slice(0, 10) }}
+                          </option>
+                        </optgroup>
                       </select>
                     </div>
                   </td>
-                  <td>
-                    <input
-                      v-model="editNote"
-                      type="text"
-                      class="mini-input"
-                      style="width: 100%; min-width: 150px; height: 25px; font-size: 11.5px"
-                      aria-label="编辑工作内容"
-                      @keydown.enter.prevent="saveEdit(wl.id)"
-                      @keydown.esc.prevent="cancelEdit"
-                    />
+                  <td class="cell-wrap">
+                    <div style="display: flex; flex-direction: column; gap: 4px">
+                      <input
+                        v-model="editNote"
+                        type="text"
+                        class="mini-input"
+                        style="width: 100%; height: 25px; font-size: 11.5px"
+                        aria-label="编辑工作内容"
+                        @keydown.enter.prevent="saveEdit(wl.id)"
+                        @keydown.esc.prevent="cancelEdit"
+                      />
+                      <div style="display: flex; gap: 5px; flex-wrap: wrap">
+                        <select
+                          v-model="editWorkCategory"
+                          class="mini-select"
+                          style="height: 23px; font-size: 11px; width: 112px"
+                          aria-label="编辑工作类别"
+                        >
+                          <option value="">未分类</option>
+                          <option v-for="cat in store.allWorkCategories" :key="cat" :value="cat">
+                            {{ cat }}
+                          </option>
+                        </select>
+                        <select
+                          v-model="editEntryType"
+                          class="mini-select"
+                          style="height: 23px; font-size: 11px; width: 96px"
+                          aria-label="编辑记录性质"
+                        >
+                          <option value="">性质未标</option>
+                          <option value="actual">实际</option>
+                          <option value="planned">计划</option>
+                          <option value="prefill">预填</option>
+                        </select>
+                      </div>
+                    </div>
                   </td>
                   <td style="white-space: nowrap">
                     <input
@@ -579,22 +788,22 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                     />
                   </td>
                   <td style="white-space: nowrap; text-align: right">
-                    <div style="display: inline-flex; gap: 4px">
+                    <div class="row-icon-actions">
                       <button
                         type="button"
-                        class="btn-primary"
-                        style="height: 24px; padding: 0 8px; font-size: 11px"
+                        class="row-icon-btn active"
+                        title="保存修改"
                         @click="saveEdit(wl.id)"
                       >
-                        保存
+                        <Check :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 24px; padding: 0 7px; font-size: 11px"
+                        class="row-icon-btn"
+                        title="取消编辑"
                         @click="cancelEdit"
                       >
-                        取消
+                        <X :size="13" />
                       </button>
                     </div>
                   </td>
@@ -638,7 +847,26 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                       </span>
                     </div>
                   </td>
-                  <td>{{ wl.note }}</td>
+                  <td class="cell-wrap">
+                    <div style="display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap">
+                      <span
+                        v-if="wl.workCategory"
+                        class="pill slate pill-square"
+                        style="font-size: 10px; padding: 1px 5px"
+                      >
+                        {{ wl.workCategory }}
+                      </span>
+                      <span
+                        v-if="entryTypeBadge(wl.entryType)"
+                        class="pill"
+                        :class="entryTypeBadge(wl.entryType)!.tone"
+                        style="font-size: 10px; padding: 1px 5px"
+                      >
+                        {{ entryTypeBadge(wl.entryType)!.label }}
+                      </span>
+                      <span>{{ wl.note }}</span>
+                    </div>
+                  </td>
                   <td class="mono tabular" style="white-space: nowrap">
                     <span v-if="wl.hours !== null" style="font-weight: 650">
                       {{ wl.hours.toFixed(1) }}h
@@ -654,21 +882,22 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                     </span>
                   </td>
                   <td style="white-space: nowrap; text-align: right">
-                    <div style="display: inline-flex; gap: 6px; align-items: center">
+                    <div class="row-icon-actions">
                       <button
                         type="button"
-                        class="text-btn"
+                        class="row-icon-btn"
+                        title="编辑该条工作记录"
                         @click="startEdit(wl)"
                       >
-                        编辑
+                        <Pencil :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="text-btn"
-                        style="color: var(--danger)"
-                        @click="removeWorklog(wl.id)"
+                        class="row-icon-btn danger"
+                        title="删除该条工作记录"
+                        @click="removeWorklog(wl)"
                       >
-                        删除
+                        <Trash2 :size="13" />
                       </button>
                     </div>
                   </td>
@@ -688,9 +917,9 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
         </div>
       </div>
 
-      <!-- Right: Project Hours Breakdown + Frozen Weekly Report Snapshots -->
-      <div>
-        <div class="panel-card">
+      <!-- Bottom: 2-Column Summary Grid (Project Hours Breakdown + Frozen Weekly Report Snapshots) -->
+      <div class="worklog-summary-grid">
+        <div class="panel-card" style="margin-bottom: 0">
           <div class="panel-head" style="flex-wrap: wrap">
             <div>
               <div class="panel-title">各项目已登记工时与人天汇总</div>
@@ -745,7 +974,7 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
           </div>
         </div>
 
-        <div class="panel-card">
+        <div class="panel-card" style="margin-bottom: 0">
           <div class="panel-head">
             <div class="panel-title">
               🔒 已冻结历史周报快照 ({{ store.reportSnapshots.length }})

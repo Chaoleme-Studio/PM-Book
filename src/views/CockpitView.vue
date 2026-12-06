@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { daysBetween, todayStr, usePmBookStore } from '@/stores/pmbook';
+import { Clock, FolderPlus, Zap } from 'lucide-vue-next';
+import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import type { Meeting, MeetingCandidate, Project, ProjectHealth, ProjectRole, SemanticTone, WorkItem } from '@/types/pmbook';
 
@@ -20,7 +21,7 @@ const store = usePmBookStore();
 const viewMode = ref<'matrix' | 'cards'>('matrix');
 const onlyAlert = ref(false);
 
-const today = computed(() => todayStr());
+const today = computed(() => store.currentDate);
 const weekNumber = computed(() => getWeekRange(today.value).isoWeek);
 const isEmptyWorkspace = computed(() => store.projects.length === 0 && store.workItems.length === 0);
 
@@ -45,19 +46,28 @@ function itemMatchesProject(item: WorkItem, projectId: string | null): boolean {
   return item.projectId === projectId || item.relatedProjectIds.includes(projectId);
 }
 
-function getStaleDays(item: WorkItem): number {
-  return daysBetween(item.lastMovedAt || item.raisedAt, today.value) ?? 0;
+function getStaleDays(item: WorkItem): number | null {
+  return store.getItemStaleDays(item, today.value);
 }
 
-function getAgeDays(item: WorkItem): number {
-  return daysBetween(item.raisedAt, today.value) ?? 0;
+function getAgeDays(item: WorkItem): number | null {
+  if (item.raisedPrecision === 'unknown') return null;
+  return daysBetween(item.raisedAt, today.value);
+}
+
+function getAgeLabel(item: WorkItem): string {
+  if (item.raisedPrecision === 'unknown') return '提出时间不明';
+  const days = getAgeDays(item);
+  if (days === null) return '—';
+  return item.raisedPrecision === 'month' ? `存续 约 ${days}天` : `存续 ${days}天`;
 }
 
 function isAttentionItem(item: WorkItem): boolean {
   if (!isActiveItem(item)) return false;
   const stale = getStaleDays(item);
   const followDue = Boolean(item.nextFollowUpAt && item.nextFollowUpAt <= today.value);
-  return item.status === '已阻塞' || item.status === '待反馈' || followDue || stale >= 14;
+  const reviewDue = Boolean(item.reviewAt && item.reviewAt <= today.value);
+  return item.status === '已阻塞' || item.status === '待反馈' || followDue || reviewDue || (stale ?? 0) >= 14;
 }
 
 function getUnresolvedMeetingActions(projectId: string | null): UnresolvedMeetingAction[] {
@@ -85,6 +95,18 @@ function getProjectMeetingLeftoversCount(projectId: string): number {
   return getUnresolvedMeetingActions(projectId).length;
 }
 
+function getProjectNextMilestone(project: Project): string {
+  const projectMilestones = store.milestones.filter((milestone) => milestone.projectId === project.id);
+  const next = projectMilestones
+    .filter((milestone) => milestone.status !== '已完成')
+    .sort((a, b) => (a.targetDate || '9999').localeCompare(b.targetDate || '9999'))[0];
+  if (next) return `${next.title}${next.targetDate ? ` · ${next.targetDate}` : ''}`;
+  if (projectMilestones.length > 0) return '暂无未完成里程碑';
+  return project.nextMilestone && project.nextMilestone !== '待设定阶段里程碑'
+    ? `项目档案：${project.nextMilestone}`
+    : '待设定阶段里程碑';
+}
+
 function getPersonStats(personId: string): {
   projects: Project[];
   items: WorkItem[];
@@ -93,9 +115,19 @@ function getPersonStats(personId: string): {
 } {
   const projects = store.activeProjects.filter((p) => p.members.some((m) => m.personId === personId));
   const items = store.workItems.filter(
-    (w) => isActiveItem(w) && (w.ownerId === personId || w.actions.some((a) => a.ownerId === personId))
+    (w) =>
+      isActiveItem(w) &&
+      (w.ownerId === personId ||
+        Boolean(w.participantIds?.includes(personId)) ||
+        Boolean(w.assignments?.some((a) => a.personId === personId)) ||
+        w.actions.some((a) => a.ownerId === personId && !a.done))
   );
-  const waitingItems = items.filter((w) => w.status === '待反馈' || w.status === '已阻塞');
+  const waitingItems = items.filter(
+    (w) =>
+      w.status === '待反馈' ||
+      w.status === '已阻塞' ||
+      Boolean(w.assignments?.some((a) => a.personId === personId && a.status === '已阻塞'))
+  );
   const hours = store.worklogs
     .filter((wl) => wl.personId === personId && isDateInWeek(wl.date, today.value))
     .reduce((acc, wl) => acc + (wl.hours ?? 0), 0);
@@ -139,33 +171,67 @@ const visibleProjs = computed<Project[]>(() =>
   onlyAlert.value ? allProjs.value.filter((p) => p.health !== '正常') : allProjs.value
 );
 
-const roleGroups = computed(() =>
-  roleOrder
+const roleGroups = computed(() => {
+  const orderedRoles: string[] = [...roleOrder];
+  for (const p of visibleProjs.value) {
+    const r = (p.myRole || '').trim();
+    if (r && !orderedRoles.includes(r)) {
+      orderedRoles.push(r);
+    }
+  }
+  const groups = orderedRoles
     .map((role) => ({
       role,
-      projects: visibleProjs.value.filter((p) => p.myRole === role),
+      projects: visibleProjs.value.filter((p) => (p.myRole || '').trim() === role),
     }))
-    .filter((g) => g.projects.length > 0)
-);
+    .filter((g) => g.projects.length > 0);
+  const uncategorized = visibleProjs.value.filter((p) => !(p.myRole || '').trim());
+  if (uncategorized.length > 0) {
+    groups.push({ role: '未指定角色', projects: uncategorized });
+  }
+  return groups;
+});
 
 const leadCount = computed(
   () => store.activeProjects.filter((p) => p.myRole === '项目经理' || p.myRole === '项目负责人').length
 );
 
-const activeItems = computed(() =>
-  store.workItems.filter((w) => itemMatchesProject(w, store.activeTab.projectId) && isActiveItem(w))
-);
+const archivedProjectIds = computed(() => new Set(store.archivedProjects.map((p) => p.id)));
 
-const maxAgeDays = computed(() => {
-  if (activeItems.value.length === 0) return 0;
-  return activeItems.value.reduce((max, w) => Math.max(max, getAgeDays(w)), 0);
+function isOnlyInArchivedProjects(item: WorkItem): boolean {
+  if (!item.projectId || !archivedProjectIds.value.has(item.projectId)) return false;
+  return !item.relatedProjectIds.some((rid) => !archivedProjectIds.value.has(rid));
+}
+
+const activeItems = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.workItems.filter(
+    (w) =>
+      itemMatchesProject(w, pid) &&
+      (Boolean(pid) || !isOnlyInArchivedProjects(w)) &&
+      isActiveItem(w)
+  );
 });
 
-const attentionList = computed(() =>
-  store.workItems
-    .filter((w) => itemMatchesProject(w, store.activeTab.projectId) && isAttentionItem(w))
-    .sort((a, b) => getStaleDays(b) - getStaleDays(a))
-);
+const maxAgeDays = computed<number | null>(() => {
+  const known = activeItems.value
+    .map((w) => getAgeDays(w))
+    .filter((d): d is number => d !== null);
+  if (known.length === 0) return null;
+  return known.reduce((max, d) => Math.max(max, d), 0);
+});
+
+const attentionList = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.workItems
+    .filter(
+      (w) =>
+        itemMatchesProject(w, pid) &&
+        (Boolean(pid) || !isOnlyInArchivedProjects(w)) &&
+        isAttentionItem(w)
+    )
+    .sort((a, b) => (getStaleDays(b) ?? -1) - (getStaleDays(a) ?? -1));
+});
 
 const meetingLeftovers = computed(() => getUnresolvedMeetingActions(store.activeTab.projectId));
 
@@ -222,10 +288,12 @@ function getMeetingElapsedDays(dateStr: string): number {
         </div>
         <div class="view-toolbar">
           <button type="button" class="btn-secondary" @click="store.quickCaptureOpen = true">
-            ⚡ 随手记一条 (⌃Space)
+            <Zap :size="13" />
+            <span>随手记一条 (⌃Space)</span>
           </button>
           <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
-            + 新建项目并绑定本地文件夹
+            <FolderPlus :size="13" />
+            <span>新建项目并绑定本地文件夹</span>
           </button>
         </div>
       </div>
@@ -246,7 +314,8 @@ function getMeetingElapsedDays(dateStr: string): number {
           </p>
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
             <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
-              + 新建项目并绑定本地文件夹
+              <FolderPlus :size="13" />
+              <span>新建项目并绑定本地文件夹</span>
             </button>
             <button type="button" class="btn-secondary" @click="store.navigate('people')">
               维护共享人员池
@@ -329,10 +398,12 @@ function getMeetingElapsedDays(dateStr: string): number {
         </div>
         <div class="view-toolbar">
           <button type="button" class="btn-secondary" @click="store.quickCaptureOpen = true">
-            ⚡ 随手记一条 (⌃Space)
+            <Zap :size="13" />
+            <span>随手记一条 (⌃Space)</span>
           </button>
           <button type="button" class="btn-primary" @click="store.navigate('worklogs')">
-            + 记今日工时 (本周 {{ myWeekHours.toFixed(1) }}h)
+            <Clock :size="13" />
+            <span>记今日工时 (本周 {{ myWeekHours.toFixed(1) }}h)</span>
           </button>
         </div>
       </div>
@@ -344,12 +415,15 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span class="pill accent">多角色</span>
           </div>
           <div class="signal-val">
-            {{ store.projects.length }}
+            {{ store.activeProjects.length }}
             <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">个项目</span>
           </div>
           <div class="signal-sub">
             <span>主责/负责 {{ leadCount }}</span> ·
-            <span>参与/顾问 {{ store.projects.length - leadCount }}</span>
+            <span>参与/顾问 {{ Math.max(0, store.activeProjects.length - leadCount) }}</span>
+            <template v-if="store.archivedProjects.length > 0">
+              · <span>已归档 {{ store.archivedProjects.length }}</span>
+            </template>
           </div>
         </div>
 
@@ -363,7 +437,8 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">活跃事项</span>
           </div>
           <div class="signal-sub">
-            <span>跨月留存最久 {{ maxAgeDays }} 天</span> ·
+            <span v-if="maxAgeDays !== null">跨月留存最久 {{ maxAgeDays }} 天</span>
+            <span v-else>提出时间待补</span> ·
             <span>收件箱 {{ store.signals.length }} 待梳</span>
           </div>
         </div>
@@ -385,19 +460,19 @@ function getMeetingElapsedDays(dateStr: string): number {
         <div class="signal-card" @click="store.navigate('worklogs')">
           <div class="signal-top">
             <span>本周已记录投入</span>
-            <span class="pill ok">8h = 1人天</span>
+            <span class="pill ok">{{ store.hoursPerDay }}h = 1人天</span>
           </div>
           <div class="signal-val">
-            {{ (teamWeekHours / 8).toFixed(1) }}
+            {{ store.hoursToManDays(teamWeekHours).toFixed(1) }}
             <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">人天</span>
           </div>
           <div class="signal-sub">
-            <span>本人 {{ myWeekHours.toFixed(1) }}h ({{ (myWeekHours / 8).toFixed(2) }}人天)</span>
+            <span>本人 {{ myWeekHours.toFixed(1) }}h ({{ store.hoursToManDays(myWeekHours).toFixed(2) }}人天)</span>
           </div>
         </div>
       </section>
 
-      <div class="cockpit-grid">
+      <div class="cockpit-grid" :class="{ 'inspector-open': Boolean(store.inspector) }">
         <div>
           <!-- Focus Projects Matrix / Cards -->
           <div class="panel-card">
@@ -477,7 +552,9 @@ function getMeetingElapsedDays(dateStr: string): number {
                           {{ getProjectAttentionCount(p.id) }}
                         </strong>
                       </span>
-                      <span class="tabular">{{ p.usedDays }}/{{ p.budgetDays }}人天</span>
+                      <span class="tabular">
+                        {{ store.getProjectUsedDays(p.id).toFixed(2) }} / {{ p.budgetDays && p.budgetDays > 0 ? `${p.budgetDays}人天` : '—（未设预算）' }}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -559,9 +636,9 @@ function getMeetingElapsedDays(dateStr: string): number {
                           </td>
                           <td
                             style="max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-secondary)"
-                            :title="p.nextMilestone"
+                            :title="getProjectNextMilestone(p)"
                           >
-                            {{ p.nextMilestone }}
+                            {{ getProjectNextMilestone(p) }}
                           </td>
                         </tr>
                       </template>
@@ -579,7 +656,7 @@ function getMeetingElapsedDays(dateStr: string): number {
               >
                 <span>高密度视角默认按角色折叠展示重点项目，避免50个项目铺满屏幕。</span>
                 <button type="button" class="text-btn" @click="store.navigate('projects')">
-                  打开完整 {{ store.projects.length }} 项目矩阵 →
+                  打开完整 {{ store.activeProjects.length }} 项目矩阵 →
                 </button>
               </div>
             </template>
@@ -696,15 +773,17 @@ function getMeetingElapsedDays(dateStr: string): number {
                       </span>
                       <span>{{ store.getProject(w.projectId)?.name || '未归属项目' }}</span>
                       <span>@ {{ store.getPerson(w.ownerId).name.split(' ')[0] || '待定' }}</span>
-                      <span>存续 {{ getAgeDays(w) }}天</span>
+                      <span>{{ getAgeLabel(w) }}</span>
                       <span
+                        v-if="getStaleDays(w) !== null"
                         :style="{
-                          color: getStaleDays(w) >= 14 ? 'var(--danger)' : 'var(--warn)',
+                          color: (getStaleDays(w) ?? 0) >= 14 ? 'var(--danger)' : 'var(--warn)',
                           fontWeight: 600,
                         }"
                       >
                         {{ getStaleDays(w) }}天未推进
                       </span>
+                      <span v-else>未记录推进时间</span>
                     </div>
                   </div>
                   <button
@@ -714,7 +793,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                     title="快速追加今日跟进"
                     @click.stop="quickBumpItem(w.id)"
                   >
-                    + 推进
+                    推进
                   </button>
                 </div>
               </template>

@@ -1,35 +1,96 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
-import { FileAudio, FolderSearch, Plus, X } from 'lucide-vue-next';
+import { computed, ref, watch } from 'vue';
+import {
+  Check,
+  ExternalLink,
+  FileAudio,
+  FileText,
+  FolderSearch,
+  Plus,
+  Trash2,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { Meeting, WorkItem } from '@/types/pmbook';
+import type { Meeting, MeetingMediaFile, WorkItem } from '@/types/pmbook';
 
 const store = usePmBookStore();
 
-const waveHeights: number[] = [
-  6, 12, 9, 17, 14, 7, 19, 15, 11, 18, 20, 12, 8, 16, 13, 19, 10, 14, 17, 9, 12, 16, 11, 8, 15, 18,
-  13, 10, 14, 7,
-];
+// Explicit in-view project filter ('ALL' or projectId)
+const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
 
 const showCreateForm = ref(false);
 const newTitle = ref('');
-const newProjectId = ref<string>(store.scopedProject?.id ?? store.projects[0]?.id ?? '');
+const newMeetingDate = ref<string>(store.currentDate);
+const newMeetingTime = ref<string>('');
+const newProjectId = ref<string>(store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
 const newLocation = ref('');
 const newAudioFile = ref('');
+const newAudioMeta = ref<{ name: string; path: string; size?: string } | null>(null);
 const newNotes = ref('');
 
-const transcriptOpen = ref(false);
-const audioPlaying = ref(false);
-const audioPos = ref(11);
-let audioTimer: ReturnType<typeof setInterval> | null = null;
+const editingDateMeetingId = ref<string | null>(null);
+const editMeetingDateDraft = ref<string>('');
+const editMeetingTimeDraft = ref<string>('');
 
-const candOwnerId = ref<string>(store.people[0]?.id ?? 'U-ME');
+function startEditMeetingDate(mtg: Meeting): void {
+  editingDateMeetingId.value = mtg.id;
+  const parts = (mtg.date || '').trim().split(/\s+/);
+  editMeetingDateDraft.value = /^\d{4}-\d{2}-\d{2}$/.test(parts[0] || '') ? parts[0] : store.currentDate;
+  editMeetingTimeDraft.value = parts[1] && /^\d{2}:\d{2}/.test(parts[1]) ? parts[1].slice(0, 5) : '';
+}
+
+function saveEditMeetingDate(mtgId: string): void {
+  const d = editMeetingDateDraft.value.trim();
+  if (!d) return;
+  const t = editMeetingTimeDraft.value.trim();
+  store.updateMeeting(mtgId, { date: t ? `${d} ${t}` : d });
+  editingDateMeetingId.value = null;
+}
+
+const transcriptOpen = ref(true);
+const transcriptDraft = ref('');
+
+const candOwnerId = ref<string>(store.activePeople[0]?.id ?? store.people[0]?.id ?? 'U-ME');
 const candText = ref('');
 const candTargetItemId = ref('');
 
+watch(
+  () => store.activeTab.projectId,
+  (pid) => {
+    selectedProjectFilter.value = pid ?? 'ALL';
+  }
+);
+
+watch(
+  () => store.selectedMeetingId,
+  (mtgId) => {
+    if (!mtgId || selectedProjectFilter.value === 'ALL') return;
+    const mtg = store.meetings.find((m) => m.id === mtgId);
+    if (mtg && mtg.projectId !== selectedProjectFilter.value && !mtg.relatedProjectIds.includes(selectedProjectFilter.value)) {
+      selectedProjectFilter.value = mtg.projectId || 'ALL';
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [store.scopedProject?.id, store.activeProjects.length, selectedProjectFilter.value],
+  () => {
+    if (selectedProjectFilter.value !== 'ALL') {
+      newProjectId.value = selectedProjectFilter.value;
+    } else if (store.scopedProject) {
+      newProjectId.value = store.scopedProject.id;
+    } else if (!newProjectId.value || !store.projects.some((p) => p.id === newProjectId.value)) {
+      newProjectId.value = store.activeProjects[0]?.id ?? store.projects[0]?.id ?? '';
+    }
+  }
+);
+
 const scopedMeetings = computed<Meeting[]>(() => {
-  const pid = store.activeTab.projectId;
-  if (!pid) return store.meetings;
+  const pid = selectedProjectFilter.value;
+  if (!pid || pid === 'ALL') return store.meetings;
   return store.meetings.filter((m) => m.projectId === pid || m.relatedProjectIds.includes(pid));
 });
 
@@ -50,24 +111,42 @@ const selectableWorkItems = computed(() => {
   return scoped.length > 0 ? scoped : store.workItems;
 });
 
-const hasRealAudioPath = computed(() => {
-  const audio = currentMeeting.value?.audioFile ?? '';
-  return Boolean(audio && audio !== '暂未关联本地录音文件');
-});
+function detectMediaKind(fileNameOrPath: string): MeetingMediaFile['kind'] {
+  const clean = fileNameOrPath.split(/[?#]/)[0];
+  const ext = clean.includes('.') ? clean.slice(clean.lastIndexOf('.') + 1).toLowerCase() : '';
+  if (['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext)) return 'video';
+  if (['m4a', 'mp3', 'wav', 'aac', 'ogg', 'flac'].includes(ext)) return 'audio';
+  return 'doc';
+}
 
-const formattedAudioTime = computed(() => {
-  const mins = Math.floor((audioPos.value / waveHeights.length) * 85);
-  return `${String(mins).padStart(2, '0')}:00 / 85:00`;
-});
+function isAbsolutePath(filePath: string): boolean {
+  const trimmed = filePath.trim();
+  if (!trimmed) return false;
+  return /^(\/|\\|[a-zA-Z]:[\\/])/.test(trimmed);
+}
 
-watch(
-  () => [store.scopedProject?.id, store.projects.length],
-  () => {
-    if (!newProjectId.value || !store.projects.some((p) => p.id === newProjectId.value)) {
-      newProjectId.value = store.scopedProject?.id ?? store.projects[0]?.id ?? '';
-    }
-  }
-);
+function baseFileName(filePath: string): string {
+  const parts = filePath.split(/[/\\]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+function mediaSrc(filePath: string): string {
+  return `pmbook-media://local?path=${encodeURIComponent(filePath)}`;
+}
+
+function mediaKindLabel(kind: MeetingMediaFile['kind']): string {
+  if (kind === 'video') return '录屏视频';
+  if (kind === 'audio') return '会议录音';
+  return '会议文档';
+}
+
+function mediaKindTone(kind: MeetingMediaFile['kind']): string {
+  if (kind === 'video') return 'violet';
+  if (kind === 'audio') return 'accent';
+  return 'slate';
+}
+
+const activeMediaList = computed<MeetingMediaFile[]>(() => currentMeeting.value?.mediaFiles ?? []);
 
 watch(
   currentMeeting,
@@ -75,36 +154,52 @@ watch(
     if (mtg && store.selectedMeetingId !== mtg.id) {
       store.selectedMeetingId = mtg.id;
     }
-    stopAudioPlayback();
   },
   { immediate: true }
 );
 
-onUnmounted(() => {
-  stopAudioPlayback();
+watch(
+  () => currentMeeting.value?.id,
+  () => {
+    candTargetItemId.value = '';
+    editingDateMeetingId.value = null;
+  }
+);
+
+watch(
+  () => [currentMeeting.value?.id, currentMeeting.value?.transcriptSnippet] as const,
+  ([, snippet]) => {
+    transcriptDraft.value = snippet ?? '';
+  },
+  { immediate: true }
+);
+
+watch(showCreateForm, (open) => {
+  if (open) {
+    newMeetingDate.value = store.currentDate;
+  }
 });
 
-function stopAudioPlayback(): void {
-  audioPlaying.value = false;
-  if (audioTimer) {
-    clearInterval(audioTimer);
-    audioTimer = null;
-  }
+const transcriptDirty = computed<boolean>(() =>
+  Boolean(currentMeeting.value && transcriptDraft.value !== (currentMeeting.value.transcriptSnippet ?? ''))
+);
+
+function saveTranscriptDraft(): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) return;
+  if (transcriptDraft.value === (mtg.transcriptSnippet ?? '')) return;
+  store.updateMeeting(mtg.id, { transcriptSnippet: transcriptDraft.value });
 }
 
-function toggleAudioPlayback(): void {
-  if (audioPlaying.value) {
-    stopAudioPlayback();
-    return;
-  }
-  audioPlaying.value = true;
-  audioTimer = setInterval(() => {
-    audioPos.value = (audioPos.value + 1) % waveHeights.length;
-  }, 650);
-}
-
-function seekAudio(idx: number): void {
-  audioPos.value = idx;
+function confirmDeleteMeeting(mtg: Meeting): void {
+  const mtgId = mtg.id;
+  store.openConfirmDialog({
+    title: '确认删除会议',
+    message: `确定要删除会议「${mtg.title}」（${mtg.date}）吗？已转化的事项与推进历史将完整保留。`,
+    danger: true,
+    confirmText: '确认删除',
+    onConfirm: () => store.deleteMeeting(mtgId),
+  });
 }
 
 function unresolvedCount(meeting: Meeting): number {
@@ -127,16 +222,61 @@ function linkedItemStatus(itemId: string): { status: WorkItem['status']; tone: s
 
 async function pickAudioOrDocFile(): Promise<void> {
   if (!window.desktop?.selectFiles) {
-    store.pushToast('本地文件选择器仅在 Electron 桌面端可用，你也可以手动输入文件路径');
+    store.pushToast('本地文件选择器仅在 Electron 桌面端可用，你也可以手动输入文件路径', 'info');
     return;
   }
   try {
     const picked = await window.desktop.selectFiles();
     if (picked.length > 0) {
-      newAudioFile.value = picked[0].absolutePath || picked[0].name;
+      const first = picked[0];
+      newAudioFile.value = first.absolutePath || first.name;
+      newAudioMeta.value = {
+        name: first.name,
+        path: first.absolutePath || first.name,
+        size: first.size,
+      };
     }
   } catch {
-    store.pushToast('选取文件失败，请重试');
+    store.pushToast('选取文件失败，请重试', 'error');
+  }
+}
+
+async function addMediaFilesToActiveMeeting(): Promise<void> {
+  const activeMeeting = currentMeeting.value;
+  if (!activeMeeting) return;
+  if (!window.desktop?.selectFiles) {
+    store.pushToast('本地录音 / 录屏视频选取与内嵌播放仅在 Electron 桌面端可用', 'info');
+    return;
+  }
+  try {
+    const picked = await window.desktop.selectFiles();
+    if (picked.length === 0) return;
+    for (const file of picked) {
+      store.addMeetingMediaFile(activeMeeting.id, {
+        name: file.name,
+        kind: detectMediaKind(file.name),
+        path: file.absolutePath || file.name,
+        size: file.size,
+      });
+    }
+  } catch {
+    store.pushToast('选取录音或录屏文件失败，请重试', 'error');
+  }
+}
+
+async function openMediaPath(pathStr: string): Promise<void> {
+  if (!pathStr || pathStr === '暂未关联本地录音文件') return;
+  if (window.desktop?.openLocalPath) {
+    try {
+      const errMsg = await window.desktop.openLocalPath(pathStr);
+      if (errMsg) {
+        store.pushToast(`无法打开该文件：${errMsg}`, 'error');
+      }
+    } catch {
+      store.pushToast('调用系统默认应用打开失败，请检查文件是否存在', 'error');
+    }
+  } else {
+    store.pushToast('用系统应用打开本地文件仅在 Electron 桌面端可用', 'info');
   }
 }
 
@@ -146,26 +286,51 @@ async function revealAudioFile(pathStr: string): Promise<void> {
     try {
       await window.desktop.revealLocalPath(pathStr);
     } catch {
-      store.pushToast('未能定位该本地路径');
+      store.pushToast('未能定位该本地路径', 'error');
     }
   } else {
-    store.pushToast('本地路径定位仅在 Electron 桌面端可用');
+    store.pushToast('本地路径定位仅在 Electron 桌面端可用', 'info');
   }
 }
 
 function submitCreateMeeting(): void {
   const title = newTitle.value.trim();
   if (!title) return;
-  store.createMeeting({
+  const trimmedAudio = newAudioFile.value.trim();
+  if (trimmedAudio && !isAbsolutePath(trimmedAudio)) {
+    store.pushToast('请填写本地文件的绝对路径、使用文件选择器，或留空', 'warn');
+    return;
+  }
+  const datePart = newMeetingDate.value.trim() || store.currentDate;
+  const timePart = newMeetingTime.value.trim();
+  const meetingDateStr = timePart ? `${datePart} ${timePart}` : datePart;
+  const created = store.createMeeting({
     projectId: newProjectId.value,
     title,
+    date: meetingDateStr,
     location: newLocation.value,
-    audioFile: newAudioFile.value,
     notes: newNotes.value,
   });
+  if (newAudioMeta.value && newAudioMeta.value.path === trimmedAudio) {
+    store.addMeetingMediaFile(created.id, {
+      name: newAudioMeta.value.name,
+      kind: detectMediaKind(newAudioMeta.value.name),
+      path: newAudioMeta.value.path,
+      size: newAudioMeta.value.size,
+    });
+  } else if (trimmedAudio && isAbsolutePath(trimmedAudio)) {
+    store.addMeetingMediaFile(created.id, {
+      name: baseFileName(trimmedAudio),
+      kind: detectMediaKind(trimmedAudio),
+      path: trimmedAudio,
+    });
+  }
   newTitle.value = '';
+  newMeetingDate.value = store.currentDate;
+  newMeetingTime.value = '';
   newLocation.value = '';
   newAudioFile.value = '';
+  newAudioMeta.value = null;
   newNotes.value = '';
   showCreateForm.value = false;
 }
@@ -187,18 +352,28 @@ function submitCandidate(): void {
 
 <template>
   <div>
-    <!-- View Header (1:1 app.js renderMeetings) -->
+    <!-- View Header -->
     <div class="view-header">
       <div>
         <div class="view-title-row">
-          <h1 class="view-title">会议中心 · 录音、纪要与事项双向打通</h1>
+          <h1 class="view-title">会议中心 · 录音、录屏、纪要与事项双向打通</h1>
           <span class="pill slate tabular">{{ scopedMeetings.length }} 场会议</span>
         </div>
         <p class="view-subtitle">
-          会议中的每句话可直接关联已有事项（自动沉淀进该事项的历史）或转为新事项，@人员仅建立责任关系而不自动骚扰。
+          会议中的每句话可直接关联已有事项（自动沉淀进该事项的历史）或转为新事项，支持本地录音与录屏视频直接内嵌播放。
         </p>
       </div>
       <div class="view-toolbar">
+        <select
+          v-model="selectedProjectFilter"
+          class="mini-select"
+          aria-label="按项目筛选会议"
+        >
+          <option value="ALL">全部会议</option>
+          <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
+            {{ p.name }}
+          </option>
+        </select>
         <button
           type="button"
           class="btn-primary"
@@ -206,7 +381,7 @@ function submitCandidate(): void {
         >
           <X v-if="showCreateForm" :size="13" />
           <Plus v-else :size="13" />
-          <span>{{ showCreateForm ? '收起表单' : '+ 新建会议' }}</span>
+          <span>{{ showCreateForm ? '收起表单' : '新建会议' }}</span>
         </button>
       </div>
     </div>
@@ -214,7 +389,7 @@ function submitCandidate(): void {
     <!-- Production Inline Create Meeting Form -->
     <form v-if="showCreateForm" class="panel-card" @submit.prevent="submitCreateMeeting">
       <div class="panel-head">
-        <span class="panel-title">新建会议纪要与本地录音 / 文档索引</span>
+        <span class="panel-title">新建会议纪要与本地录音 / 录屏 / 文档索引</span>
         <button type="button" class="text-btn" @click="showCreateForm = false">关闭</button>
       </div>
       <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px">
@@ -243,6 +418,27 @@ function submitCandidate(): void {
 
         <div class="form-grid-2">
           <div class="field-group">
+            <label class="field-label" for="mtg-date">实际会议日期与时间（默认今天，支持补录历史会议）</label>
+            <div style="display: flex; gap: 6px; align-items: center">
+              <input
+                id="mtg-date"
+                v-model="newMeetingDate"
+                type="date"
+                class="field-input mono tabular"
+                style="flex: 1"
+                required
+              />
+              <input
+                v-model="newMeetingTime"
+                type="time"
+                class="field-input mono tabular"
+                style="width: 112px"
+                aria-label="会议时间（可选）"
+                title="可选会议开始时间"
+              />
+            </div>
+          </div>
+          <div class="field-group">
             <label class="field-label" for="mtg-loc">会议地点 / 线上频道</label>
             <input
               id="mtg-loc"
@@ -252,22 +448,23 @@ function submitCandidate(): void {
               placeholder="例如：主楼 1102 会议室 / 腾讯会议"
             />
           </div>
-          <div class="field-group">
-            <label class="field-label" for="mtg-audio">关联本地录音 / 文档路径（可选）</label>
-            <div style="display: flex; gap: 6px; align-items: center">
-              <input
-                id="mtg-audio"
-                v-model="newAudioFile"
-                type="text"
-                class="field-input mono"
-                style="flex: 1"
-                placeholder="点击右侧按钮选取本地录音或附件..."
-              />
-              <button type="button" class="btn-secondary" @click="pickAudioOrDocFile">
-                <FileAudio :size="13" />
-                <span>选取本地文件</span>
-              </button>
-            </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="mtg-audio">关联本地录音 / 录屏 / 文档路径（可选）</label>
+          <div style="display: flex; gap: 6px; align-items: center">
+            <input
+              id="mtg-audio"
+              v-model="newAudioFile"
+              type="text"
+              class="field-input mono"
+              style="flex: 1"
+              placeholder="点击右侧按钮选取本地录音、录屏或附件..."
+            />
+            <button type="button" class="btn-secondary" @click="pickAudioOrDocFile">
+              <FileAudio :size="13" />
+              <span>选取本地文件</span>
+            </button>
           </div>
         </div>
 
@@ -297,18 +494,30 @@ function submitCandidate(): void {
         class="panel-body padded"
         style="padding: 40px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px"
       >
-        <div style="font-size: 14px; font-weight: 650">尚无会议纪要记录</div>
-        <div style="font-size: 12px; color: var(--text-muted); max-width: 460px">
-          记录项目周例会、评审会或甲方沟通会，可挂接本地录音/文档，并将待确认行动项一键写入事项台账。
+        <div style="font-size: 14px; font-weight: 650">
+          {{ selectedProjectFilter === 'ALL' ? '尚无会议纪要记录' : '当前筛选项目下暂无会议记录' }}
         </div>
-        <button type="button" class="btn-primary" @click="showCreateForm = true">
-          <Plus :size="13" />
-          <span>新建首场会议纪要</span>
-        </button>
+        <div style="font-size: 12px; color: var(--text-muted); max-width: 460px">
+          记录项目周例会、评审会或甲方沟通会，可挂接本地录音/录屏视频直接内嵌播放，并将待确认行动项一键写入事项台账。
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center">
+          <button
+            v-if="selectedProjectFilter !== 'ALL'"
+            type="button"
+            class="btn-secondary"
+            @click="selectedProjectFilter = 'ALL'"
+          >
+            查看全部会议
+          </button>
+          <button type="button" class="btn-primary" @click="showCreateForm = true">
+            <Plus :size="13" />
+            <span>新建会议</span>
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- 1:1 Split Meeting Workspace -->
+    <!-- Split Meeting Workspace -->
     <div v-else class="meeting-layout">
       <!-- Left: Meeting List Card -->
       <div class="meeting-list-card">
@@ -345,9 +554,56 @@ function submitCandidate(): void {
           <div class="panel-head">
             <div>
               <div style="font-size: 15px; font-weight: 680">{{ currentMeeting.title }}</div>
-              <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px">
-                <span class="tabular">{{ currentMeeting.date }}</span> ·
-                {{ currentMeeting.location }} · 主项目：
+              <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <template v-if="editingDateMeetingId === currentMeeting.id">
+                  <input
+                    v-model="editMeetingDateDraft"
+                    type="date"
+                    class="mini-input mono tabular"
+                    style="height: 22px; font-size: 11px; width: 126px"
+                    aria-label="修改实际会议日期"
+                  />
+                  <input
+                    v-model="editMeetingTimeDraft"
+                    type="time"
+                    class="mini-input mono tabular"
+                    style="height: 22px; font-size: 11px; width: 92px"
+                    aria-label="修改实际会议时间"
+                  />
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    style="height: 22px; padding: 0 7px; font-size: 11px"
+                    @click="saveEditMeetingDate(currentMeeting.id)"
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost"
+                    style="height: 22px; padding: 0 6px; font-size: 11px"
+                    @click="editingDateMeetingId = null"
+                  >
+                    取消
+                  </button>
+                </template>
+                <template v-else>
+                  <span
+                    class="tabular"
+                    style="cursor: pointer; text-decoration: underline dotted"
+                    title="点击修改实际会议日期（不影响记录创建时间）"
+                    @click="startEditMeetingDate(currentMeeting)"
+                  >
+                    {{ currentMeeting.date }}
+                  </span>
+                  <span
+                    v-if="currentMeeting.createdAt && currentMeeting.createdAt !== currentMeeting.date"
+                    style="font-size: 10.5px; color: var(--text-faint)"
+                  >
+                    (录入于 {{ currentMeeting.createdAt }})
+                  </span>
+                </template>
+                <span>· {{ currentMeeting.location }} · 主项目：</span>
                 <strong>{{ store.getProject(currentMeeting.projectId)?.name || '未归属项目' }}</strong>
                 <template v-if="currentMeeting.relatedProjectIds.length > 0">
                   · 关联：
@@ -362,57 +618,179 @@ function submitCandidate(): void {
                 </template>
               </div>
             </div>
-            <div style="display: flex; gap: 6px; flex-shrink: 0">
+            <div style="display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap">
+              <button
+                type="button"
+                class="btn-secondary"
+                @click="addMediaFilesToActiveMeeting"
+              >
+                <Video :size="13" />
+                <span>添加录音 / 录屏视频</span>
+              </button>
               <button
                 type="button"
                 class="btn-secondary"
                 @click="transcriptOpen = !transcriptOpen"
               >
-                {{ transcriptOpen ? '隐藏过程稿' : '查看录音过程稿' }}
+                {{ transcriptOpen ? '收起转写区' : '展开语音转写与逐字稿' }}
               </button>
               <button
-                v-if="hasRealAudioPath"
                 type="button"
-                class="btn-secondary"
-                @click="revealAudioFile(currentMeeting.audioFile)"
+                class="btn-ghost"
+                style="color: var(--danger)"
+                title="删除当前会议"
+                aria-label="删除当前会议"
+                @click="confirmDeleteMeeting(currentMeeting)"
               >
-                <FolderSearch :size="13" />
-                <span>定位文件</span>
+                <Trash2 :size="13" />
+                <span>删除会议</span>
               </button>
             </div>
           </div>
 
           <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 12px">
-            <!-- Audio Bar -->
-            <div class="audio-bar">
-              <button
-                type="button"
-                class="btn-secondary"
-                style="height: 26px"
-                @click="toggleAudioPlayback"
-              >
-                {{ audioPlaying ? '⏸ 暂停' : '▶ 播放录音' }}
-              </button>
-              <span
-                class="mono"
-                style="font-size: 11.5px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                :title="currentMeeting.audioFile"
-              >
-                {{ currentMeeting.audioFile }}
-              </span>
-              <div class="waveform-bars">
-                <div
-                  v-for="(h, idx) in waveHeights"
-                  :key="idx"
-                  class="wave-bar"
-                  :class="{ played: idx <= audioPos }"
-                  :style="{ height: `${h}px` }"
-                  @click="seekAudio(idx)"
-                />
+            <!-- Embedded Audio & Screen-Recording Video Player Section -->
+            <div>
+              <div class="section-block-title">
+                <span>🎬 录音与录屏视频内嵌播放区（本地直读，不复制原文件）</span>
+                <span class="pill slate tabular">{{ activeMediaList.length }} 份媒体</span>
               </div>
-              <span class="mono tabular" style="font-size: 11px; color: var(--text-muted)">
-                {{ formattedAudioTime }}
-              </span>
+
+              <div v-if="activeMediaList.length > 0">
+                <div
+                  v-for="m in activeMediaList"
+                  :key="m.id"
+                  class="media-player-card"
+                >
+                  <div
+                    style="display: flex; align-items: center; justify-content: space-between; gap: 8px"
+                  >
+                    <div
+                      style="display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1"
+                    >
+                      <Video
+                        v-if="m.kind === 'video'"
+                        :size="15"
+                        style="color: var(--violet); flex-shrink: 0"
+                      />
+                      <Volume2
+                        v-else-if="m.kind === 'audio'"
+                        :size="15"
+                        style="color: var(--accent); flex-shrink: 0"
+                      />
+                      <FileText
+                        v-else
+                        :size="15"
+                        style="color: var(--text-secondary); flex-shrink: 0"
+                      />
+                      <span
+                        class="mono"
+                        style="font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                        :title="m.path"
+                      >
+                        {{ m.name }}
+                      </span>
+                      <span class="pill" :class="mediaKindTone(m.kind)">
+                        {{ mediaKindLabel(m.kind) }}
+                      </span>
+                      <span
+                        v-if="m.size"
+                        class="tabular"
+                        style="font-size: 11px; color: var(--text-muted); flex-shrink: 0"
+                      >
+                        {{ m.size }}
+                      </span>
+                    </div>
+
+                    <div class="row-icon-actions">
+                      <button
+                        v-if="m.path"
+                        type="button"
+                        class="row-icon-btn"
+                        title="用系统默认应用打开"
+                        aria-label="系统打开"
+                        @click="openMediaPath(m.path)"
+                      >
+                        <ExternalLink :size="13" />
+                      </button>
+                      <button
+                        v-if="m.path"
+                        type="button"
+                        class="row-icon-btn"
+                        title="在文件夹中定位"
+                        aria-label="定位文件"
+                        @click="revealAudioFile(m.path)"
+                      >
+                        <FolderSearch :size="13" />
+                      </button>
+                      <button
+                        type="button"
+                        class="row-icon-btn danger"
+                        title="移除关联（不删除本地原文件）"
+                        aria-label="移除媒体关联"
+                        @click="store.removeMeetingMediaFile(currentMeeting.id, m.id)"
+                      >
+                        <X :size="13" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <video
+                    v-if="m.kind === 'video' && m.path"
+                    controls
+                    preload="metadata"
+                    :src="mediaSrc(m.path)"
+                  />
+                  <audio
+                    v-else-if="m.kind === 'audio' && m.path"
+                    controls
+                    preload="metadata"
+                    :src="mediaSrc(m.path)"
+                  />
+                  <div
+                    v-else
+                    style="margin-top: 6px; font-size: 11.5px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px"
+                  >
+                    <span
+                      class="mono"
+                      style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                      :title="m.path"
+                    >
+                      {{ m.path || '示例文件，尚未关联本地路径' }}
+                    </span>
+                    <button
+                      v-if="m.path"
+                      type="button"
+                      class="text-btn"
+                      @click="openMediaPath(m.path)"
+                    >
+                      系统打开
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                v-else
+                class="audio-bar"
+                style="justify-content: space-between; flex-wrap: wrap"
+              >
+                <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1">
+                  <FileAudio :size="15" style="color: var(--text-muted); flex-shrink: 0" />
+                  <span style="font-size: 12px; color: var(--text-muted)">
+                    暂未关联本地录音或录屏视频（支持 mp4 / mov / webm / m4a / mp3 / wav 直接内嵌播放）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 26px; font-size: 11.5px"
+                  @click="addMediaFilesToActiveMeeting"
+                >
+                  <Video :size="12" />
+                  <span>添加录音 / 录屏视频</span>
+                </button>
+              </div>
             </div>
 
             <!-- Attendees -->
@@ -430,22 +808,57 @@ function submitCandidate(): void {
               </span>
             </div>
 
-            <!-- Transcript Snippet Block -->
+            <!-- Reserved AI Voice Transcription & Manual Transcript Editor Section -->
             <div
               v-if="transcriptOpen"
               class="section-block"
-              style="background: var(--bg-surface-2)"
+              style="background: var(--bg-surface-2); display: flex; flex-direction: column; gap: 8px"
             >
-              <div class="section-block-title">
-                <span>🎙 会议录音原始转录过程稿</span>
-                <span style="font-weight: 400; color: var(--text-muted)">
-                  本地保留原始音频与逐字稿
-                </span>
+              <div class="section-block-title" style="margin-bottom: 0; flex-wrap: wrap; gap: 8px">
+                <span>🎙 AI 语音转写与逐字稿（预留扩展区）</span>
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                  <span
+                    style="font-size: 11px"
+                    :style="{ color: transcriptDirty ? 'var(--warn)' : 'var(--text-muted)' }"
+                  >
+                    {{ transcriptDirty ? '● 未保存（失焦自动保存）' : '✓ 失焦自动持久化' }}
+                  </span>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    :disabled="!transcriptDirty"
+                    @click="saveTranscriptDraft"
+                  >
+                    <Check :size="12" />
+                    <span>保存逐字稿</span>
+                  </button>
+                  <span class="pill violet">Phase 2 · 即将支持</span>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    style="height: 24px; font-size: 11px; padding: 0 8px; opacity: 0.6; cursor: not-allowed"
+                    disabled
+                    title="二期将支持本地 Whisper / 云端语音转写 API 自动识别录音与说话人分段"
+                  >
+                    自动转写（本地 Whisper / API · 即将开放）
+                  </button>
+                </div>
               </div>
-              <pre
-                class="mono"
-                style="margin: 0; font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--text-secondary)"
-              >{{ currentMeeting.transcriptSnippet }}</pre>
+              <textarea
+                v-model="transcriptDraft"
+                rows="4"
+                class="field-textarea mono"
+                style="font-size: 12px; line-height: 1.6; resize: vertical"
+                placeholder="当前支持手工粘贴或编辑会议录音逐字稿；Phase 2 接入本地 Whisper / 语音转写 API 后将自动提取说话人与时间戳并直接同步至此区域..."
+                aria-label="会议逐字稿手工编辑与 AI 转写预留区"
+                @change="saveTranscriptDraft"
+                @blur="saveTranscriptDraft"
+              />
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap">
+                <span>支持在此直接补充或修正逐字稿文本，作为后续结构化纪要与行动项提取的原始依据。</span>
+                <span class="mono tabular">{{ transcriptDraft.length }} 字</span>
+              </div>
             </div>
 
             <!-- Candidate Action Items Block (AI / Manual Confirmation Queue) -->
@@ -508,11 +921,10 @@ function submitCandidate(): void {
                       </template>
                       <span
                         v-else
-                        class="pill ok"
-                        style="cursor: pointer"
-                        @click="cand.targetItemId && store.openInspector('item', cand.targetItemId, 'timeline')"
+                        class="pill warn"
+                        title="关联事项不存在，请核对会议行动项"
                       >
-                        已确认入账
+                        关联事项缺失
                       </span>
                     </template>
                     <button
@@ -534,7 +946,7 @@ function submitCandidate(): void {
                 当前会议暂无待确认行动项，可在下方快速录入并指派责任人。
               </div>
 
-              <!-- Inline + 添加行动项 Bar -->
+              <!-- Inline Add Action Item Bar -->
               <form class="progress-composer" @submit.prevent="submitCandidate">
                 <textarea
                   v-model="candText"
@@ -571,7 +983,8 @@ function submitCandidate(): void {
                     class="btn-primary"
                     :disabled="!candText.trim()"
                   >
-                    + 添加行动项
+                    <Plus :size="12" />
+                    <span>添加行动项</span>
                   </button>
                 </div>
               </form>

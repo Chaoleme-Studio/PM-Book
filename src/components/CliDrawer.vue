@@ -65,9 +65,14 @@ function cycleHistory(dir: 1 | -1): void {
 
 <template>
   <section v-if="store.cliOpen" class="cli-drawer" aria-label="PM Book 本地 CLI 控制台">
-    <div class="cli-head">
-      <div style="display: flex; align-items: center; gap: 10px; overflow-x: auto">
-        <span><strong>pmbook-cli</strong> (与当前 GUI 共享同一本地核心用例与状态)</span>
+    <div class="cli-head" style="flex-wrap: wrap; row-gap: 4px; column-gap: 10px">
+      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0">
+        <span style="color: #f8fafc"><strong>pmbook-cli</strong></span>
+        <span style="color: #94a3b8">
+          内置快捷查询面板（只读预览 · 完整写入与批处理请在终端运行 <code style="color: #bae6fd">pnpm run pmbook</code>）
+        </span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0; overflow-x: auto">
         <button
           v-for="item in quickCommands"
           :key="item.cmd"
@@ -78,8 +83,6 @@ function cycleHistory(dir: 1 | -1): void {
         >
           {{ item.label }}
         </button>
-      </div>
-      <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0">
         <button
           type="button"
           class="text-btn"

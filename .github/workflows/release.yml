@@ -158,3 +158,40 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$RELEASE_TAG" "build/release/$ARCHIVE" "build/release/$ARCHIVE.sha256" --clobber
+
+  publish-manifest:
+    name: Publish update.json manifest
+    needs: build
+    if: ${{ startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'V') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the released tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download release checksums and generate update.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-sha"
+          gh release download "$RELEASE_TAG" -p '*.sha256' -D "$RUNNER_TEMP/release-sha"
+          node scripts/generate-update-manifest.mjs \
+            --tag "$RELEASE_TAG" \
+            --repo "$GH_REPO" \
+            --dir "$RUNNER_TEMP/release-sha" \
+            --out "$RUNNER_TEMP/update.json" \
+            --prerelease "$IS_PRERELEASE" \
+            --notes "$RELEASE_BODY"
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/update.json" --clobber

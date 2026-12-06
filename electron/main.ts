@@ -1,31 +1,48 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell, Tray } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeFileQuickHash,
   exportDatabaseBackup,
   getDbPath,
   listBackups,
-  migrateLegacyJsonIfNeeded,
   openDatabase,
   readWorkspaceFromDb,
   runDailyBackupIfNeeded,
-  writeWorkspaceToDb,
+  saveWorkspaceSafe,
 } from './db';
 import {
   batchRelocateProjectFiles,
   checkPathsExist,
   initProjectFolders,
+  listProjectSubfolders,
+  listProjectSubfoldersWithStats,
   moveOrRenameDiskFile,
   scanProjectDirectory,
+  scanProjectDirectoryWithStats,
   type TrackedFileInput,
 } from './filesystem';
 import { defaultSettings, isSettingForPlatform, readSettings, writeSettings, type SettingKey, type Settings } from './settings';
+import { checkForUpdates, DEFAULT_UPDATE_REPO, isAllowedReleaseUrl } from './updater';
 
 const appName = 'PM Book';
 const rendererDirectory = path.join(__dirname, '..', 'dist');
-const brandingDirectory = path.join(rendererDirectory, 'branding');
+const isDevelopment = process.env.PMBOOK_DEV_MODE === '1' || !app.isPackaged;
+const devServerUrl = (() => {
+  if (!isDevelopment || !process.env.PMBOOK_DEV_SERVER_URL) return '';
+  try {
+    const url = new URL(process.env.PMBOOK_DEV_SERVER_URL);
+    if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port && !url.username && !url.password) return url.href;
+  } catch {
+    // Invalid URL format falls through to explicit error below
+  }
+  throw new Error('开发服务器地址无效，必须使用本机 HTTP 地址。');
+})();
+const brandingDirectory = devServerUrl
+  ? path.join(app.getAppPath(), 'public', 'branding')
+  : path.join(rendererDirectory, 'branding');
 let mainWindow: BrowserWindow | undefined;
 let tray: Tray | undefined;
 let settings: Settings = { ...defaultSettings };
@@ -36,16 +53,24 @@ let activeSampleMode = false;
 let activeDbPath = '';
 let lastOwnWriteMs = 0;
 let dbWatcher: fs.FSWatcher | null = null;
-let projectWatcher: fs.FSWatcher | null = null;
-let watchedProjectPath = '';
 
-app.setName(app.isPackaged ? appName : `${appName} Dev`);
+app.setName(isDevelopment ? `${appName} Dev` : appName);
 if (typeof app.setAboutPanelOptions === 'function') {
   app.setAboutPanelOptions({ applicationName: appName, applicationVersion: app.getVersion() });
 }
 if (process.platform === 'win32') {
-  app.setAppUserModelId(app.isPackaged ? 'com.pmbook.app' : 'com.pmbook.app.dev');
+  app.setAppUserModelId(isDevelopment ? 'com.pmbook.app.dev' : 'com.pmbook.app');
 }
+if (process.platform === 'linux') {
+  app.setDesktopName(isDevelopment ? 'com.pmbook.app.dev.desktop' : 'com.pmbook.app.desktop');
+}
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'pmbook-media',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+  },
+]);
 
 function getEffectiveDataDir(): string {
   if (settings.dbDir && settings.dbDir.trim()) {
@@ -58,30 +83,32 @@ function closeActiveDb(): void {
   if (dbWatcher) {
     try {
       dbWatcher.close();
-    } catch {}
+    } catch {
+      // Ignore already-closed watcher during shutdown
+    }
     dbWatcher = null;
   }
   if (activeDb) {
     try {
       activeDb.close();
-    } catch {}
+    } catch {
+      // Ignore already-closed SQLite handle during shutdown
+    }
     activeDb = null;
   }
 }
 
-function ensureActiveDb(sampleMode: boolean): { db: DatabaseSync; dbPath: string; migration: ReturnType<typeof migrateLegacyJsonIfNeeded> } {
+function ensureActiveDb(sampleMode: boolean): { db: DatabaseSync; dbPath: string } {
   const dataDir = getEffectiveDataDir();
   const targetPath = getDbPath(dataDir, sampleMode);
 
   if (activeDb && activeDbPath === targetPath && activeSampleMode === sampleMode) {
-    return { db: activeDb, dbPath: targetPath, migration: { migrated: false } };
+    return { db: activeDb, dbPath: targetPath };
   }
 
   closeActiveDb();
   const db = openDatabase(targetPath);
-  let migration: ReturnType<typeof migrateLegacyJsonIfNeeded> = { migrated: false };
   if (!sampleMode) {
-    migration = migrateLegacyJsonIfNeeded(dataDir, db);
     try {
       runDailyBackupIfNeeded(dataDir, db, 14);
     } catch (err) {
@@ -110,33 +137,70 @@ function ensureActiveDb(sampleMode: boolean): { db: DatabaseSync; dbPath: string
     /* directory watch is best-effort */
   }
 
-  return { db, dbPath: targetPath, migration };
+  return { db, dbPath: targetPath };
+}
+
+const projectWatchers = new Map<string, { rootPath: string; watchers: fs.FSWatcher[] }>();
+
+function closeProjectWatchers(): void {
+  for (const entry of projectWatchers.values()) {
+    for (const w of entry.watchers) {
+      try {
+        w.close();
+      } catch {
+        // Ignore already-closed project watcher
+      }
+    }
+  }
+  projectWatchers.clear();
 }
 
 function watchProjectDirectory(projectId: string, rootPath: string): void {
-  if (watchedProjectPath === rootPath && projectWatcher) return;
-  if (projectWatcher) {
-    try {
-      projectWatcher.close();
-    } catch {}
-    projectWatcher = null;
+  const existing = projectWatchers.get(projectId);
+  if (existing && existing.rootPath === rootPath) return;
+  if (existing) {
+    for (const w of existing.watchers) {
+      try {
+        w.close();
+      } catch {
+        // Ignore already-closed project watcher
+      }
+    }
+    projectWatchers.delete(projectId);
   }
-  watchedProjectPath = '';
   if (!rootPath || !fs.existsSync(rootPath)) return;
 
+  const watchers: fs.FSWatcher[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const trigger = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('fs:project-changed', { projectId, rootPath });
+      }
+    }, 600);
+  };
+
   try {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    projectWatcher = fs.watch(rootPath, { recursive: process.platform !== 'linux' }, () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('fs:project-changed', { projectId, rootPath });
+    if (process.platform !== 'linux') {
+      watchers.push(fs.watch(rootPath, { recursive: true }, trigger));
+    } else {
+      // Linux fallback: watch root + discovered subdirectories (up to 64 dirs)
+      watchers.push(fs.watch(rootPath, trigger));
+      const subdirs = listProjectSubfolders(rootPath, 4, 64);
+      for (const rel of subdirs) {
+        try {
+          watchers.push(fs.watch(path.join(rootPath, rel), trigger));
+        } catch {
+          // Skip unwatched subdir (permissions or inotify limit)
         }
-      }, 600);
-    });
-    watchedProjectPath = rootPath;
+      }
+    }
+    if (watchers.length > 0) {
+      projectWatchers.set(projectId, { rootPath, watchers });
+    }
   } catch {
-    /* ignore unsupported recursive watch errors */
+    /* ignore unsupported watch errors */
   }
 }
 
@@ -261,7 +325,8 @@ function createWindow(): void {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
 
-  void win.loadFile(path.join(rendererDirectory, 'index.html')).catch((error) => {
+  const load = devServerUrl ? win.loadURL(devServerUrl) : win.loadFile(path.join(rendererDirectory, 'index.html'));
+  void load.catch((error) => {
     console.error('无法加载应用界面。', error);
     app.quit();
   });
@@ -299,9 +364,11 @@ function registerIpc(): void {
     } catch (error) {
       try {
         applySetting(key, settings[key]);
-      } catch {}
+      } catch {
+        // Best-effort rollback of live OS setting after persistence failure
+      }
       console.error('无法保存设置。', error);
-      throw new Error('无法保存设置，请检查应用数据目录权限。');
+      throw new Error('无法保存设置，请检查应用数据目录权限。', { cause: error });
     }
   });
 
@@ -309,24 +376,35 @@ function registerIpc(): void {
   ipcMain.handle('workspace:load', (event, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
     const sampleMode = Boolean((options as { sampleMode?: boolean } | undefined)?.sampleMode);
-    const { db, dbPath, migration } = ensureActiveDb(sampleMode);
+    const { db, dbPath } = ensureActiveDb(sampleMode);
     const data = readWorkspaceFromDb(db);
     return {
       data,
       storagePath: dbPath,
       sampleMode,
-      migration,
       backups: listBackups(getEffectiveDataDir()),
     };
   });
 
   ipcMain.handle('workspace:save', (event, data: unknown, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
-    const sampleMode = Boolean((options as { sampleMode?: boolean } | undefined)?.sampleMode);
+    const opts = (options as { sampleMode?: boolean; baseRevision?: number; baseSnapshot?: unknown } | undefined) ?? {};
+    const sampleMode = Boolean(opts.sampleMode);
     const { db } = ensureActiveDb(sampleMode);
     lastOwnWriteMs = Date.now();
-    writeWorkspaceToDb(db, data);
-    return { ok: true, savedAt: new Date().toISOString() };
+    const res = saveWorkspaceSafe(db, data, {
+      baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
+      baseSnapshot: opts.baseSnapshot,
+    });
+    return {
+      ok: true,
+      savedAt: new Date().toISOString(),
+      revision: res.revision,
+      merged: res.merged,
+      conflicts: res.conflicts,
+      ...(res.idRemaps ? { idRemaps: res.idRemaps } : {}),
+      data: res.data,
+    };
   });
 
   ipcMain.handle('workspace:reset', (event, options?: unknown) => {
@@ -339,13 +417,17 @@ function registerIpc(): void {
       try {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         exportDatabaseBackup(activeDb, path.join(dataDir, 'backups', `pmbook-before-reset-${stamp}.db`));
-      } catch {}
+      } catch (backupErr) {
+        console.warn('重置工作区前的安全备份失败:', backupErr);
+      }
     }
     closeActiveDb();
     for (const suffix of ['', '-wal', '-shm']) {
       try {
         if (fs.existsSync(targetPath + suffix)) fs.unlinkSync(targetPath + suffix);
-      } catch {}
+      } catch {
+        // Ignore missing or already-removed WAL/SHM sidecar files
+      }
     }
     ensureActiveDb(sampleMode);
     return { ok: true };
@@ -383,9 +465,10 @@ function registerIpc(): void {
 
     const { db } = ensureActiveDb(false);
     const newDbPath = getDbPath(newDir, false);
-    if (!fs.existsSync(newDbPath)) {
-      exportDatabaseBackup(db, newDbPath);
+    if (fs.existsSync(newDbPath)) {
+      throw new Error('目标目录已存在 pmbook.db 数据库文件。为防止覆盖已有数据，已取消迁移；请选择空目录或先移走目标目录中的旧库。');
     }
+    exportDatabaseBackup(db, newDbPath);
     closeActiveDb();
     const nextSettings: Settings = { ...settings, dbDir: newDir };
     writeSettings(app.getPath('userData'), nextSettings);
@@ -432,7 +515,34 @@ function registerIpc(): void {
 
   ipcMain.handle('fs:scan-directory', (event, rootPath: unknown) => {
     if (!isMainFrame(event) || typeof rootPath !== 'string') throw new Error('非法路径参数。');
+    const resolved = path.resolve(rootPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`路径不是有效的本地目录：${rootPath}`);
+    }
     return scanProjectDirectory(rootPath);
+  });
+
+  ipcMain.handle('fs:scan-directory-stats', (event, rootPath: unknown) => {
+    if (!isMainFrame(event) || typeof rootPath !== 'string') throw new Error('非法路径参数。');
+    const resolved = path.resolve(rootPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`路径不是有效的本地目录：${rootPath}`);
+    }
+    return scanProjectDirectoryWithStats(rootPath);
+  });
+
+  ipcMain.handle('fs:list-subfolders', (event, rootPath: unknown) => {
+    if (!isMainFrame(event) || typeof rootPath !== 'string') throw new Error('非法路径参数。');
+    return listProjectSubfolders(rootPath);
+  });
+
+  ipcMain.handle('fs:list-subfolders-stats', (event, rootPath: unknown) => {
+    if (!isMainFrame(event) || typeof rootPath !== 'string') throw new Error('非法路径参数。');
+    const resolved = path.resolve(rootPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      throw new Error(`路径不是有效的本地目录：${rootPath}`);
+    }
+    return listProjectSubfoldersWithStats(rootPath);
   });
 
   ipcMain.handle('fs:batch-relocate', (event, newRootPath: unknown, trackedFiles: unknown) => {
@@ -464,9 +574,12 @@ function registerIpc(): void {
     watchProjectDirectory(projectId, rootPath);
   });
 
-  ipcMain.handle('fs:init-folders', (event, rootPath: unknown) => {
+  ipcMain.handle('fs:init-folders', (event, rootPath: unknown, customFolders?: unknown) => {
     if (!isMainFrame(event) || typeof rootPath !== 'string') throw new Error('非法路径参数。');
-    return initProjectFolders(rootPath);
+    const folders = Array.isArray(customFolders)
+      ? customFolders.filter((f): f is string => typeof f === 'string')
+      : undefined;
+    return initProjectFolders(rootPath, folders);
   });
 
   ipcMain.handle('fs:check-paths', (event, paths: unknown) => {
@@ -483,12 +596,85 @@ function registerIpc(): void {
     if (!isMainFrame(event) || typeof targetPath !== 'string') throw new Error('非法路径参数。');
     shell.showItemInFolder(targetPath);
   });
+
+  // App Version & GitHub Releases Update Check
+  ipcMain.handle('app:get-version', (event) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    return app.getVersion();
+  });
+
+  ipcMain.handle('app:check-update', async (event, options?: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    const opts = (options as { includePrerelease?: boolean; token?: string } | undefined) ?? {};
+    const token =
+      typeof opts.token === 'string' && opts.token.trim()
+        ? opts.token.trim()
+        : (process.env.PMBOOK_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+    return checkForUpdates({
+      currentVersion: app.getVersion(),
+      includePrerelease: Boolean(opts.includePrerelease),
+      token: token || undefined,
+      platform: process.platform,
+      arch: process.arch,
+      repo: DEFAULT_UPDATE_REPO,
+      fetchFn: (input, init) => net.fetch(String(input), init as RequestInit),
+    });
+  });
+
+  ipcMain.handle('app:open-external', async (event, rawUrl: unknown) => {
+    if (!isMainFrame(event) || typeof rawUrl !== 'string') throw new Error('非法链接参数。');
+    if (!isAllowedReleaseUrl(rawUrl, DEFAULT_UPDATE_REPO)) {
+      throw new Error('仅允许打开 PM Book 官方 GitHub Releases 链接（已拦截非官方路径或路径遍历）。');
+    }
+    await shell.openExternal(rawUrl.trim());
+  });
 }
 
 const hasLock = app.requestSingleInstanceLock();
 if (!hasLock) {
   app.quit();
 } else {
+  if (devServerUrl && typeof process.send === 'function') {
+    let restarting = false;
+    // Ctrl+C reaches both processes in a terminal; let the launcher stop the app.
+    process.on('SIGINT', () => { if (!process.connected) app.quit(); });
+    process.once('disconnect', () => app.quit());
+    process.on('message', (message: unknown) => {
+      if (!message || typeof message !== 'object' || !('type' in message)) return;
+      if (message.type === 'pmbook-dev-exit') {
+        app.quit();
+        return;
+      }
+      if (message.type !== 'pmbook-dev-restart' || restarting) return;
+      restarting = true;
+      void (async () => {
+        const win = mainWindow;
+        if (win && !win.isDestroyed()) {
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const ready = await Promise.race([
+              win.webContents.executeJavaScript(
+                'typeof window.__pmbookPrepareDevRestart === "function" ? window.__pmbookPrepareDevRestart() : false'
+              ),
+              new Promise<boolean>((resolve) => { timeout = setTimeout(() => resolve(false), 10000); }),
+            ]);
+            if (ready !== true) throw new Error('界面未就绪或待保存的数据写入失败。');
+          } catch (error) {
+            if (!win.isDestroyed()) {
+              void win.webContents.executeJavaScript('document.documentElement.inert = false').catch(() => {});
+            }
+            restarting = false;
+            if (process.connected) process.send?.({ type: 'pmbook-dev-restart-cancelled' });
+            console.error('未重启开发应用：', error);
+            return;
+          } finally {
+            if (timeout) clearTimeout(timeout);
+          }
+        }
+        app.quit();
+      })();
+    });
+  }
   app.on('second-instance', () => {
     if (app.isReady() && !quitting) openWindow();
   });
@@ -497,11 +683,7 @@ if (!hasLock) {
   });
   app.on('before-quit', () => {
     quitting = true;
-    if (projectWatcher) {
-      try {
-        projectWatcher.close();
-      } catch {}
-    }
+    closeProjectWatchers();
     closeActiveDb();
   });
   app.on('window-all-closed', () => {
@@ -525,6 +707,20 @@ if (!hasLock) {
         Menu.setApplicationMenu(null);
       }
       applySetting('showTray', settings.showTray);
+      protocol.handle('pmbook-media', (request) => {
+        try {
+          const url = new URL(request.url);
+          const rawPath = url.searchParams.get('path');
+          if (!rawPath) return new Response('Missing path', { status: 400 });
+          const resolved = path.resolve(rawPath);
+          if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+            return new Response('File not found', { status: 404 });
+          }
+          return net.fetch(pathToFileURL(resolved).href);
+        } catch {
+          return new Response('Invalid media request', { status: 400 });
+        }
+      });
       registerIpc();
       createWindow();
     })

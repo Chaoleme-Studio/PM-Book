@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { FolderOpen } from 'lucide-vue-next';
+import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { ProjectRole } from '@/types/pmbook';
+import type { Project, ProjectRole } from '@/types/pmbook';
 
 const store = usePmBookStore();
 
-const roles: ProjectRole[] = ['项目经理', '项目负责人', '主管', '项目参与者', '技术顾问'];
 const phasePresets = ['启动筹备', '需求调研', '方案设计', '实施开发', '联调测试', '初验交付', '终验归档', '运维保障'];
 
 const name = ref('');
@@ -14,14 +14,31 @@ const code = ref('');
 const client = ref('');
 const myRole = ref<ProjectRole>('项目经理');
 const phase = ref('启动筹备');
-const budgetDays = ref<number>(100);
+const budgetDaysInput = ref<string>('');
 const rootPath = ref('');
-const initFolders = ref(false);
+const initFolders = ref(store.workspaceConfig.defaultAutoInitFolders);
 const submitting = ref(false);
+const retryingInit = ref(false);
 const pickingDir = ref(false);
 const formError = ref('');
+const createdProject = ref<Project | null>(null);
+const initFolderError = ref('');
 
 const nameInputRef = ref<HTMLInputElement | null>(null);
+
+const configuredFolderTemplates = computed(() =>
+  store.workspaceConfig.folderTemplates.length > 0
+    ? store.workspaceConfig.folderTemplates
+    : PM_LIFECYCLE_FOLDERS
+);
+
+const folderTemplateCount = computed(() => configuredFolderTemplates.value.length);
+
+const folderTemplatePreview = computed(() => {
+  const list = configuredFolderTemplates.value;
+  if (list.length <= 2) return list.join('、');
+  return `${list[0]} ~ ${list[list.length - 1]}`;
+});
 
 watch(
   () => store.newProjectModalOpen,
@@ -32,11 +49,14 @@ watch(
       client.value = '';
       myRole.value = '项目经理';
       phase.value = '启动筹备';
-      budgetDays.value = 100;
+      budgetDaysInput.value = '';
       rootPath.value = '';
-      initFolders.value = false;
+      initFolders.value = store.workspaceConfig.defaultAutoInitFolders;
       formError.value = '';
+      createdProject.value = null;
+      initFolderError.value = '';
       submitting.value = false;
+      retryingInit.value = false;
       await nextTick();
       nameInputRef.value?.focus();
     }
@@ -44,7 +64,7 @@ watch(
 );
 
 function close(): void {
-  if (submitting.value) return;
+  if (submitting.value || retryingInit.value) return;
   store.newProjectModalOpen = false;
 }
 
@@ -66,29 +86,99 @@ async function handleSelectDirectory(): Promise<void> {
   }
 }
 
+async function runFolderInitForCreated(proj: Project, targetRoot: string): Promise<boolean> {
+  initFolderError.value = '';
+  try {
+    const res = await store.initFoldersForProject(targetRoot);
+    if (res) {
+      await store.syncProjectFilesFromDisk(proj.id).catch(() => {});
+      void window.desktop?.watchProjectDir?.(proj.id, targetRoot);
+      store.pushToast(
+        res.created.length > 0
+          ? `已按配置模板在本地初始化创建 ${res.created.length} 个目录`
+          : `已校验本地目录，配置模板中的 ${folderTemplateCount.value} 个目录均已就绪`,
+        'success'
+      );
+      return true;
+    }
+    return true;
+  } catch (err) {
+    initFolderError.value = err instanceof Error ? err.message : '无法在指定路径创建项目目录，请检查路径有效性或权限。';
+    return false;
+  }
+}
+
+async function handleRetryInitFolders(): Promise<void> {
+  const proj = createdProject.value;
+  const cleanRoot = rootPath.value.trim();
+  if (!proj || !cleanRoot) return;
+  retryingInit.value = true;
+  try {
+    if (cleanRoot !== proj.rootPath) {
+      store.updateProjectRootPath(proj.id, cleanRoot);
+    }
+    const ok = await runFolderInitForCreated(proj, cleanRoot);
+    if (ok) {
+      store.newProjectModalOpen = false;
+    }
+  } finally {
+    retryingInit.value = false;
+  }
+}
+
 async function handleSubmit(): Promise<void> {
+  // Never allow duplicate project creation if Step 1 already succeeded
+  if (createdProject.value) {
+    await handleRetryInitFolders();
+    return;
+  }
   const trimmedName = name.value.trim();
   if (!trimmedName) {
     formError.value = '请输入项目名称。';
     nameInputRef.value?.focus();
     return;
   }
+  const rawBudget = String(budgetDaysInput.value ?? '').trim();
+  let parsedBudget: number | null = null;
+  if (rawBudget !== '') {
+    const n = Number(rawBudget);
+    if (!Number.isFinite(n) || n <= 0) {
+      formError.value = '预算人天请输入大于 0 的数字，或留空表示暂未确定。';
+      return;
+    }
+    parsedBudget = n;
+  }
+
   formError.value = '';
+  initFolderError.value = '';
   submitting.value = true;
+  const cleanRoot = rootPath.value.trim();
+  const willInitFolders = Boolean(cleanRoot && initFolders.value);
   try {
-    await store.createProject({
+    // Step 1: Create project record cleanly (defer disk scan when folder init is requested so messages never contradict)
+    const proj = await store.createProject({
       name: trimmedName,
       code: code.value.trim() || undefined,
       client: client.value.trim() || undefined,
-      myRole: myRole.value,
+      myRole: myRole.value.trim() || '项目经理',
       phase: phase.value.trim() || '启动筹备',
-      budgetDays: Number(budgetDays.value) || 100,
-      rootPath: rootPath.value.trim() || undefined,
-      initFolders: Boolean(rootPath.value.trim() && initFolders.value),
+      budgetDays: parsedBudget,
+      rootPath: cleanRoot || undefined,
+      initFolders: false,
+      skipInitialScan: willInitFolders,
     });
+    createdProject.value = proj;
+
+    // Step 2: Optionally initialize local folders — if this fails, keep project created and offer retry
+    if (willInitFolders) {
+      const ok = await runFolderInitForCreated(proj, cleanRoot);
+      if (!ok) {
+        return;
+      }
+    }
     store.newProjectModalOpen = false;
-  } catch {
-    formError.value = '创建项目失败，请检查输入或本地目录权限。';
+  } catch (err) {
+    formError.value = err instanceof Error ? `创建项目失败：${err.message}` : '创建项目失败，请重试。';
   } finally {
     submitting.value = false;
   }
@@ -170,11 +260,17 @@ async function handleSubmit(): Promise<void> {
 
         <div class="field-group">
           <label for="np-role" class="field-label">我的角色</label>
-          <select id="np-role" v-model="myRole" class="field-select">
-            <option v-for="role in roles" :key="role" :value="role">
-              {{ role }}
-            </option>
-          </select>
+          <input
+            id="np-role"
+            v-model="myRole"
+            type="text"
+            list="pmbook-role-presets"
+            class="field-input"
+            placeholder="如：项目经理 / 架构师 / 交付经理..."
+          />
+          <datalist id="pmbook-role-presets">
+            <option v-for="role in store.allProjectRoles" :key="role" :value="role" />
+          </datalist>
         </div>
 
         <div class="field-group">
@@ -193,15 +289,16 @@ async function handleSubmit(): Promise<void> {
         </div>
 
         <div class="field-group">
-          <label for="np-budget" class="field-label">预算人天</label>
+          <label for="np-budget" class="field-label">预算人天 (选填)</label>
           <input
             id="np-budget"
-            v-model.number="budgetDays"
+            v-model="budgetDaysInput"
             type="number"
-            min="1"
-            step="1"
+            min="0"
+            step="any"
             class="field-input tabular"
-            placeholder="100"
+            :disabled="Boolean(createdProject)"
+            placeholder="留空表示暂未确定预算"
           />
         </div>
       </div>
@@ -235,6 +332,7 @@ async function handleSubmit(): Promise<void> {
         </div>
 
         <div
+          v-if="rootPath.trim()"
           style="
             display: flex;
             align-items: center;
@@ -246,10 +344,10 @@ async function handleSubmit(): Promise<void> {
         >
           <div style="min-width: 0">
             <div style="font-size: 12px; font-weight: 600; color: var(--text-primary)">
-              自动初始化 13 段生命周期文件夹
+              创建项目后立即按配置模板初始化本地文件夹（共 {{ folderTemplateCount }} 个目录）
             </div>
             <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
-              按需创建 01-前期对接 ~ 12-结项归档 及 99-未归档（默认关闭以保持现有目录原貌）
+              将按系统配置模板创建（{{ folderTemplatePreview }}），可在「系统配置 → 业务模板与目录配置」中自定义。
             </div>
           </div>
           <button
@@ -257,8 +355,7 @@ async function handleSubmit(): Promise<void> {
             role="switch"
             class="pm-switch"
             :aria-checked="initFolders"
-            aria-label="自动初始化 13 段生命周期文件夹"
-            :disabled="!rootPath.trim()"
+            :aria-label="`创建项目后立即按配置模板初始化本地文件夹（共 ${folderTemplateCount} 个目录）`"
             @click="initFolders = !initFolders"
           >
             <span class="pm-switch-thumb" />
@@ -267,7 +364,33 @@ async function handleSubmit(): Promise<void> {
       </div>
 
       <div
-        v-if="formError"
+        v-if="createdProject && initFolderError"
+        role="alert"
+        style="
+          padding: 10px 12px;
+          border-radius: var(--radius-sm);
+          background: var(--warn-soft);
+          border: 1px solid var(--warn);
+          color: var(--text-primary);
+          font-size: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        "
+      >
+        <div style="font-weight: 650; color: var(--ok)">
+          ✓ 项目「{{ createdProject.name }}」({{ createdProject.id }}) 已创建成功（不会重复创建）
+        </div>
+        <div style="color: var(--danger)">
+          本地目录初始化失败：{{ initFolderError }}
+        </div>
+        <div style="font-size: 11px; color: var(--text-secondary)">
+          你可以修改上方的本地目录路径后点击「重试初始化目录」，或直接关闭窗口先进入项目。
+        </div>
+      </div>
+
+      <div
+        v-else-if="formError"
         role="alert"
         style="
           padding: 8px 10px;
@@ -281,14 +404,29 @@ async function handleSubmit(): Promise<void> {
       </div>
 
       <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
-        <button type="button" class="btn-ghost" :disabled="submitting" @click="close">取消</button>
-        <button
-          type="submit"
-          class="btn-primary"
-          :disabled="submitting || !name.trim()"
-        >
-          {{ submitting ? '创建中...' : '创建项目' }}
-        </button>
+        <template v-if="createdProject">
+          <button type="button" class="btn-secondary" :disabled="retryingInit" @click="close">
+            先进入项目
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="retryingInit || !rootPath.trim()"
+            @click="handleRetryInitFolders"
+          >
+            {{ retryingInit ? '重试初始化中...' : '重试初始化目录' }}
+          </button>
+        </template>
+        <template v-else>
+          <button type="button" class="btn-ghost" :disabled="submitting" @click="close">取消</button>
+          <button
+            type="submit"
+            class="btn-primary"
+            :disabled="submitting || !name.trim()"
+          >
+            {{ submitting ? '创建中...' : '创建项目' }}
+          </button>
+        </template>
       </div>
     </form>
   </div>

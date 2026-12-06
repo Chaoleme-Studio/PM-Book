@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { Zap } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import type { SignalCapture, WorkItem } from '@/types/pmbook';
 
@@ -176,7 +177,8 @@ function submitInlineSignal(): void {
       </div>
       <div class="view-toolbar">
         <button type="button" class="btn-primary" @click="store.quickCaptureOpen = true">
-          + 随手记一条 (⌃Space)
+          <Zap :size="13" />
+          <span>随手记一条 (⌃Space)</span>
         </button>
       </div>
     </div>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { Pencil } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
-import { daysBetween, todayStr, usePmBookStore } from '@/stores/pmbook';
+import { daysBetween, usePmBookStore } from '@/stores/pmbook';
+import { resolveContractNavigation } from '@/utils/contracts';
 import { isDateInWeek } from '@/utils/week';
 import type {
   ActivityEntry,
@@ -10,6 +12,7 @@ import type {
   LocalFileRef,
   Person,
   Project,
+  SourceRef,
   WorkItem,
   WorkItemAssignment,
   WorkItemStatus,
@@ -23,15 +26,42 @@ type DesktopFileBridge = NonNullable<Window['desktop']> & {
 
 const store = usePmBookStore();
 const progressDraft = ref('');
-const progressHours = ref<number>(0);
+const progressHours = ref<string | number>(0);
 const isResizing = ref(false);
 
 const ASSIGNMENT_STATUSES: AssignmentStatus[] = ['未开始', '进行中', '待反馈', '已阻塞', '已完成'];
+const SOURCE_TYPES: SourceRef['type'][] = ['手工记录', '客户反馈', '会议原文', '合同条款', '本地文件'];
+const titleDraft = ref('');
+const summaryDraft = ref('');
+const plannedAtDraft = ref('');
+const nextFollowUpAtDraft = ref('');
+const fileToLink = ref('');
+const itemToLinkForFile = ref('');
 const participantToAdd = ref('');
 const relatedProjectToAdd = ref('');
 const asgPersonId = ref('U-ME');
 const asgTaskDraft = ref('');
+const asgDueDateDraft = ref('');
 const devStageDraft = ref('');
+const raisedPrecisionDraft = ref<WorkItem['raisedPrecision']>('day');
+const raisedAtDraft = ref('');
+const scheduleStartDraft = ref('');
+const scheduleEndDraft = ref('');
+const waitingOnDraft = ref('');
+const nextActionDraft = ref('');
+const reviewAtDraft = ref('');
+const estimatedHoursDraft = ref('');
+const linkedItemToAdd = ref('');
+const addingSource = ref(false);
+const sourceTypeDraft = ref<SourceRef['type']>('手工记录');
+const sourceRefIdDraft = ref('');
+const sourceLabelDraft = ref('');
+const sourceQuoteDraft = ref('');
+const editingSourceIdx = ref<number | null>(null);
+const editSourceType = ref<SourceRef['type']>('手工记录');
+const editSourceRefId = ref('');
+const editSourceLabel = ref('');
+const editSourceQuote = ref('');
 
 const desktopBridge = computed(() => window.desktop as DesktopFileBridge | undefined);
 
@@ -42,7 +72,7 @@ const activeItem = computed<WorkItem | null>(() => {
 
 const activePerson = computed<Person | null>(() => {
   if (store.inspector?.type !== 'person') return null;
-  return store.getPerson(store.inspector.id);
+  return store.people.find((p) => p.id === store.inspector?.id) ?? null;
 });
 
 const activeFile = computed<LocalFileRef | null>(() => {
@@ -70,12 +100,18 @@ const itemIsActive = computed<boolean>(() => {
   return activeItem.value.status !== '已完成' && activeItem.value.status !== '已终止';
 });
 
-const itemAgeDays = computed<number>(() =>
-  activeItem.value ? (daysBetween(activeItem.value.raisedAt) ?? 0) : 0
+const itemAgeDays = computed<number | null>(() => {
+  const item = activeItem.value;
+  if (!item || item.raisedPrecision === 'unknown') return null;
+  return daysBetween(item.raisedAt, store.currentDate);
+});
+
+const itemEffectiveLastMovedAt = computed<string>(() =>
+  activeItem.value ? store.getItemEffectiveLastMovedAt(activeItem.value, store.currentDate) : ''
 );
 
-const itemStaleDays = computed<number>(() =>
-  activeItem.value ? (daysBetween(activeItem.value.lastMovedAt) ?? 0) : 0
+const itemStaleDays = computed<number | null>(() =>
+  activeItem.value ? store.getItemStaleDays(activeItem.value, store.currentDate) : null
 );
 
 const itemDoneActionCount = computed<number>(() =>
@@ -107,7 +143,7 @@ const itemParticipants = computed<Person[]>(() => {
 
 const availableParticipants = computed<Person[]>(() => {
   const existing = new Set(activeItem.value?.participantIds ?? []);
-  return store.people.filter((p) => !existing.has(p.id));
+  return store.activePeople.filter((p) => !existing.has(p.id));
 });
 
 const itemAssignments = computed<WorkItemAssignment[]>(() => activeItem.value?.assignments ?? []);
@@ -116,16 +152,107 @@ const availableRelatedProjects = computed<Project[]>(() => {
   const item = activeItem.value;
   if (!item) return [];
   const excluded = new Set([item.projectId, ...item.relatedProjectIds]);
-  return store.projects.filter((p) => !excluded.has(p.id));
+  return store.activeProjects.filter((p) => !excluded.has(p.id));
+});
+
+const itemOwnerOptions = computed<Person[]>(() => {
+  const active = store.activePeople;
+  const owner = itemOwner.value;
+  if (!owner || active.some((p) => p.id === owner.id)) return active;
+  return [owner, ...active];
+});
+
+const itemProjectOptions = computed<Project[]>(() => {
+  const active = store.activeProjects;
+  const cur = itemProject.value;
+  if (!cur || active.some((p) => p.id === cur.id)) return active;
+  return [cur, ...active];
+});
+
+const availableFilesToLinkForItem = computed<LocalFileRef[]>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  const linkedSet = new Set(itemLinkedFiles.value.map((f) => f.id));
+  return store.files
+    .filter((f) => !linkedSet.has(f.id))
+    .sort((a, b) => {
+      const aSame = a.projectId === item.projectId ? 2 : item.relatedProjectIds.includes(a.projectId) ? 1 : 0;
+      const bSame = b.projectId === item.projectId ? 2 : item.relatedProjectIds.includes(b.projectId) ? 1 : 0;
+      if (bSame !== aSame) return bSame - aSame;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
 });
 
 watch(
-  () => [activeItem.value?.id, activeItem.value?.devStage],
+  () => [
+    activeItem.value?.id,
+    activeItem.value?.title,
+    activeItem.value?.summary,
+    activeItem.value?.plannedAt,
+    activeItem.value?.nextFollowUpAt,
+  ],
+  () => {
+    titleDraft.value = activeItem.value?.title ?? '';
+    summaryDraft.value = activeItem.value?.summary ?? '';
+    plannedAtDraft.value = activeItem.value?.plannedAt ?? '';
+    nextFollowUpAtDraft.value = activeItem.value?.nextFollowUpAt ?? '';
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [activeItem.value?.id, activeItem.value?.devStage, activeItem.value?.ownerId],
   () => {
     devStageDraft.value = activeItem.value?.devStage ?? '';
-    asgPersonId.value = activeItem.value?.ownerId || 'U-ME';
+    const owner = activeItem.value?.ownerId ? store.getPerson(activeItem.value.ownerId) : null;
+    asgPersonId.value =
+      owner && !owner.archived
+        ? owner.id
+        : store.activePeople[0]?.id || 'U-ME';
     participantToAdd.value = '';
     relatedProjectToAdd.value = '';
+    fileToLink.value = '';
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [activeItem.value?.id, activeItem.value?.raisedAt, activeItem.value?.raisedPrecision],
+  () => {
+    const prec = activeItem.value?.raisedPrecision ?? 'day';
+    const raw = activeItem.value?.raisedAt ?? '';
+    raisedPrecisionDraft.value = prec;
+    if (prec === 'month') {
+      const m = raw.match(/^(\d{4}-\d{2})/);
+      raisedAtDraft.value = m ? m[1] : '';
+    } else {
+      raisedAtDraft.value = raw;
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => [
+    activeItem.value?.id,
+    activeItem.value?.startDate,
+    activeItem.value?.endDate,
+    activeItem.value?.waitingOn,
+    activeItem.value?.nextAction,
+    activeItem.value?.reviewAt,
+    activeItem.value?.estimatedHours,
+  ],
+  () => {
+    scheduleStartDraft.value = activeItem.value?.startDate ?? '';
+    scheduleEndDraft.value = activeItem.value?.endDate ?? '';
+    waitingOnDraft.value = activeItem.value?.waitingOn ?? '';
+    nextActionDraft.value = activeItem.value?.nextAction ?? '';
+    reviewAtDraft.value = activeItem.value?.reviewAt ?? '';
+    estimatedHoursDraft.value =
+      activeItem.value?.estimatedHours !== null && activeItem.value?.estimatedHours !== undefined
+        ? String(activeItem.value.estimatedHours)
+        : '';
+    linkedItemToAdd.value = '';
   },
   { immediate: true }
 );
@@ -144,7 +271,29 @@ const personMemberships = computed(() => {
 const personOwnedItems = computed<WorkItem[]>(() => {
   const person = activePerson.value;
   if (!person) return [];
-  return store.workItems.filter((w) => w.ownerId === person.id);
+  return store.workItems.filter(
+    (w) =>
+      w.ownerId === person.id ||
+      Boolean(w.participantIds?.includes(person.id)) ||
+      Boolean(w.assignments?.some((a) => a.personId === person.id)) ||
+      w.actions.some((a) => a.ownerId === person.id)
+  );
+});
+
+function isPersonActivelyInvolved(w: WorkItem, personId: string): boolean {
+  if (w.status === '已完成' || w.status === '已终止') return false;
+  return (
+    w.ownerId === personId ||
+    Boolean(w.participantIds?.includes(personId)) ||
+    Boolean(w.assignments?.some((a) => a.personId === personId)) ||
+    w.actions.some((a) => a.ownerId === personId && !a.done)
+  );
+}
+
+const personActiveItemCount = computed<number>(() => {
+  const person = activePerson.value;
+  if (!person) return 0;
+  return personOwnedItems.value.filter((w) => isPersonActivelyInvolved(w, person.id)).length;
 });
 
 const personWorklogs = computed<Worklog[]>(() => {
@@ -158,14 +307,14 @@ const personTotalHours = computed<number>(() =>
 );
 
 const personWeekHours = computed<number>(() => {
-  const today = todayStr();
+  const today = store.currentDate;
   return personWorklogs.value
     .filter((l) => isDateInWeek(l.date, today))
     .reduce((sum, l) => sum + (l.hours ?? 0), 0);
 });
 
 function isCurrentWeekWorklog(dateStr: string): boolean {
-  return isDateInWeek(dateStr, todayStr());
+  return isDateInWeek(dateStr, store.currentDate);
 }
 
 const fileLinkedWorkItems = computed<WorkItem[]>(() => {
@@ -175,6 +324,27 @@ const fileLinkedWorkItems = computed<WorkItem[]>(() => {
     (w) => file.linkedItems.includes(w.id) || w.fileIds.includes(file.id)
   );
 });
+
+const availableItemsToLinkForFile = computed<WorkItem[]>(() => {
+  const file = activeFile.value;
+  if (!file) return [];
+  const linkedSet = new Set(fileLinkedWorkItems.value.map((w) => w.id));
+  return store.workItems
+    .filter((w) => !linkedSet.has(w.id))
+    .sort((a, b) => {
+      const aSame = a.projectId === file.projectId ? 2 : a.relatedProjectIds.includes(file.projectId) ? 1 : 0;
+      const bSame = b.projectId === file.projectId ? 2 : b.relatedProjectIds.includes(file.projectId) ? 1 : 0;
+      if (bSame !== aSame) return bSame - aSame;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+});
+
+watch(
+  () => activeFile.value?.id,
+  () => {
+    itemToLinkForFile.value = '';
+  }
+);
 
 function pillTone(tone: string): string {
   return tone === 'indigo' ? 'violet' : tone;
@@ -207,8 +377,404 @@ function submitAssignment(): void {
   const item = activeItem.value;
   const task = asgTaskDraft.value.trim();
   if (!item || !task) return;
-  store.addWorkItemAssignment(item.id, asgPersonId.value || item.ownerId, task);
+  store.addWorkItemAssignment(item.id, asgPersonId.value || item.ownerId, task, asgDueDateDraft.value);
   asgTaskDraft.value = '';
+  asgDueDateDraft.value = '';
+}
+
+function handleAssignmentDueDateChange(assignmentId: string, event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  store.updateWorkItemAssignmentDueDate(item.id, assignmentId, (event.target as HTMLInputElement).value);
+}
+
+const availableLinkedItems = computed<WorkItem[]>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  const existing = new Set([item.id, ...(item.linkedItemIds ?? [])]);
+  return store.workItems.filter((w) => !existing.has(w.id));
+});
+
+const contractClauseOptions = computed(() => {
+  const item = activeItem.value;
+  const list: Array<{
+    key: string;
+    contractId: string;
+    version: string;
+    clauseNo: string;
+    label: string;
+    isSameProject: boolean;
+  }> = [];
+  for (const ct of store.contracts) {
+    const isSameProject = Boolean(
+      item && (ct.projectId === item.projectId || item.relatedProjectIds.includes(ct.projectId))
+    );
+    const ctPrefix = ct.code || ct.name || ct.id;
+    for (const cl of ct.clauses ?? []) {
+      list.push({
+        key: `${ct.id}\u0000${cl.no}`,
+        contractId: ct.id,
+        version: ct.version || 'v1.0',
+        clauseNo: cl.no,
+        label: `${ctPrefix} · ${cl.no} ${cl.title}`,
+        isSameProject,
+      });
+    }
+  }
+  return list.sort((a, b) => Number(b.isSameProject) - Number(a.isSameProject));
+});
+
+const selectedContractClauseKey = computed<string>(() => {
+  const refVal = activeItem.value?.contractRef;
+  if (!refVal) return '';
+  return `${refVal.contractId}\u0000${refVal.clause.trim()}`;
+});
+
+const activeContractSummary = computed<string>(() => {
+  const refVal = activeItem.value?.contractRef;
+  if (!refVal) return '';
+  const ct = store.contracts.find((c) => c.id === refVal.contractId);
+  const cl = ct?.clauses?.find((c) => c.no.trim() === refVal.clause.trim());
+  if (ct && cl) {
+    return `${ct.code || ct.name} (${refVal.version}) · ${cl.no} ${cl.title}`;
+  }
+  return `${refVal.version} · ${refVal.clause}`;
+});
+
+const sortedMeetingsForSource = computed(() => {
+  const item = activeItem.value;
+  return [...store.meetings].sort((a, b) => {
+    const aSame = item && (a.projectId === item.projectId || item.relatedProjectIds.includes(a.projectId)) ? 1 : 0;
+    const bSame = item && (b.projectId === item.projectId || item.relatedProjectIds.includes(b.projectId)) ? 1 : 0;
+    if (bSame !== aSame) return bSame - aSame;
+    return String(b.date || '').localeCompare(String(a.date || ''));
+  });
+});
+
+const sortedFilesForSource = computed(() => {
+  const item = activeItem.value;
+  return [...store.files].sort((a, b) => {
+    const aSame = item && (a.projectId === item.projectId || item.relatedProjectIds.includes(a.projectId)) ? 1 : 0;
+    const bSame = item && (b.projectId === item.projectId || item.relatedProjectIds.includes(b.projectId)) ? 1 : 0;
+    if (bSame !== aSame) return bSame - aSame;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+});
+
+watch(
+  () => activeItem.value?.id,
+  () => {
+    addingSource.value = false;
+    sourceRefIdDraft.value = '';
+    sourceLabelDraft.value = '';
+    sourceQuoteDraft.value = '';
+    editingSourceIdx.value = null;
+  }
+);
+
+watch(sourceTypeDraft, () => {
+  sourceRefIdDraft.value = '';
+});
+
+watch(editSourceType, (nextType) => {
+  if (!editSourceRefId.value) return;
+  if (nextType === '会议原文' && !store.meetings.some((m) => m.id === editSourceRefId.value)) {
+    editSourceRefId.value = '';
+  } else if (nextType === '本地文件' && !store.files.some((f) => f.id === editSourceRefId.value)) {
+    editSourceRefId.value = '';
+  } else if (nextType !== '会议原文' && nextType !== '本地文件' && nextType !== '合同条款') {
+    editSourceRefId.value = '';
+  }
+});
+
+function handleNewSourceObjectPick(): void {
+  const refId = sourceRefIdDraft.value;
+  if (!refId) return;
+  if (sourceTypeDraft.value === '会议原文') {
+    const mtg = store.meetings.find((m) => m.id === refId);
+    if (mtg && !sourceLabelDraft.value.trim()) {
+      sourceLabelDraft.value = `${mtg.title} · ${mtg.date}`;
+    }
+  } else if (sourceTypeDraft.value === '本地文件') {
+    const f = store.files.find((x) => x.id === refId);
+    if (f && !sourceLabelDraft.value.trim()) {
+      sourceLabelDraft.value = f.relativePath || `${f.folder}/${f.name}`;
+    }
+  }
+}
+
+function startEditSource(idx: number, src: SourceRef): void {
+  editingSourceIdx.value = idx;
+  editSourceType.value = src.type;
+  editSourceRefId.value = src.refId || '';
+  editSourceLabel.value = src.label || '';
+  editSourceQuote.value = src.quote || '';
+}
+
+function cancelEditSource(): void {
+  editingSourceIdx.value = null;
+  editSourceRefId.value = '';
+  editSourceLabel.value = '';
+  editSourceQuote.value = '';
+}
+
+function handleEditSourceObjectPick(): void {
+  const refId = editSourceRefId.value;
+  if (!refId) return;
+  if (editSourceType.value === '会议原文') {
+    const mtg = store.meetings.find((m) => m.id === refId);
+    if (mtg && !editSourceLabel.value.trim()) {
+      editSourceLabel.value = `${mtg.title} · ${mtg.date}`;
+    }
+  } else if (editSourceType.value === '本地文件') {
+    const f = store.files.find((x) => x.id === refId);
+    if (f && !editSourceLabel.value.trim()) {
+      editSourceLabel.value = f.relativePath || `${f.folder}/${f.name}`;
+    }
+  }
+}
+
+function saveEditSource(idx: number): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const rawRefId = editSourceRefId.value.trim();
+  const refId =
+    editSourceType.value === '会议原文'
+      ? store.meetings.some((m) => m.id === rawRefId)
+        ? rawRefId
+        : ''
+      : editSourceType.value === '本地文件'
+        ? store.files.some((f) => f.id === rawRefId)
+          ? rawRefId
+          : ''
+        : editSourceType.value === '合同条款'
+          ? rawRefId
+          : '';
+  let label = String(editSourceLabel.value ?? '').trim();
+  const quote = String(editSourceQuote.value ?? '').trim();
+  if (!label && refId) {
+    if (editSourceType.value === '会议原文') {
+      const mtg = store.meetings.find((m) => m.id === refId);
+      if (mtg) label = `${mtg.title} · ${mtg.date}`;
+    } else if (editSourceType.value === '本地文件') {
+      const f = store.files.find((x) => x.id === refId);
+      if (f) label = f.relativePath || `${f.folder}/${f.name}`;
+    }
+  }
+  if (!label && !quote && !refId) return;
+  store.updateWorkItemSource(item.id, idx, {
+    type: editSourceType.value,
+    refId,
+    label,
+    quote,
+  });
+  cancelEditSource();
+}
+
+function canJumpSource(src: SourceRef): 'meeting' | 'file' | null {
+  if (!src.refId) return null;
+  if (src.type === '会议原文' && store.meetings.some((m) => m.id === src.refId)) return 'meeting';
+  if (src.type === '本地文件' && store.files.some((f) => f.id === src.refId)) return 'file';
+  return null;
+}
+
+function jumpToSource(src: SourceRef): void {
+  const kind = canJumpSource(src);
+  if (kind === 'meeting') {
+    store.openMeeting(src.refId);
+  } else if (kind === 'file') {
+    store.openInspector('file', src.refId);
+  }
+}
+
+function handleRaisedPrecisionChange(): void {
+  const nextPrecision = raisedPrecisionDraft.value;
+  const cur = String(raisedAtDraft.value ?? '').trim();
+  if (nextPrecision === 'day') {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cur)) {
+      raisedAtDraft.value = '';
+    }
+  } else if (nextPrecision === 'month') {
+    if (/^\d{4}-\d{2}/.test(cur)) {
+      raisedAtDraft.value = cur.slice(0, 7);
+    } else {
+      raisedAtDraft.value = '';
+    }
+  } else if (nextPrecision === 'unknown') {
+    if (/^\d{4}-\d{2}(-\d{2})?$/.test(cur)) {
+      raisedAtDraft.value = '时间不明';
+    }
+  }
+  commitRaisedMeta();
+}
+
+function commitRaisedMeta(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const nextPrecision = raisedPrecisionDraft.value;
+  let nextRaisedAt = String(raisedAtDraft.value ?? '').trim();
+  if (nextPrecision === 'month' && /^\d{4}-\d{2}-\d{2}$/.test(nextRaisedAt)) {
+    nextRaisedAt = nextRaisedAt.slice(0, 7);
+    raisedAtDraft.value = nextRaisedAt;
+  }
+  if (item.raisedPrecision === nextPrecision && (item.raisedAt ?? '') === nextRaisedAt) return;
+  store.updateWorkItem(item.id, {
+    raisedPrecision: nextPrecision,
+    raisedAt: nextRaisedAt,
+  });
+}
+
+function handleContractClauseChange(event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const key = String((event.target as HTMLSelectElement).value ?? '');
+  if (!key) {
+    store.setWorkItemContractRef(item.id, null);
+    return;
+  }
+  const opt = contractClauseOptions.value.find((o) => o.key === key);
+  if (!opt) return;
+  store.setWorkItemContractRef(item.id, {
+    contractId: opt.contractId,
+    version: opt.version,
+    clause: opt.clauseNo,
+  });
+}
+
+function submitWorkItemSource(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const refId =
+    sourceTypeDraft.value === '会议原文' || sourceTypeDraft.value === '本地文件'
+      ? sourceRefIdDraft.value.trim()
+      : '';
+  let label = String(sourceLabelDraft.value ?? '').trim();
+  const quote = String(sourceQuoteDraft.value ?? '').trim();
+  if (!label && refId) {
+    if (sourceTypeDraft.value === '会议原文') {
+      const mtg = store.meetings.find((m) => m.id === refId);
+      if (mtg) label = `${mtg.title} · ${mtg.date}`;
+    } else if (sourceTypeDraft.value === '本地文件') {
+      const f = store.files.find((x) => x.id === refId);
+      if (f) label = f.relativePath || `${f.folder}/${f.name}`;
+    }
+  }
+  if (!label && !quote && !refId) return;
+  store.addWorkItemSource(item.id, {
+    type: sourceTypeDraft.value,
+    refId,
+    label,
+    quote,
+  });
+  sourceRefIdDraft.value = '';
+  sourceLabelDraft.value = '';
+  sourceQuoteDraft.value = '';
+  addingSource.value = false;
+}
+
+function commitItemTitle(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const next = titleDraft.value.trim();
+  if (!next) {
+    store.pushToast('事项标题不能为空', 'warn');
+    titleDraft.value = item.title;
+    return;
+  }
+  if (next === item.title) return;
+  store.updateWorkItem(item.id, { title: next });
+}
+
+function commitItemSummary(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const next = summaryDraft.value.trim();
+  if (next === (item.summary ?? '')) return;
+  store.updateWorkItem(item.id, { summary: next });
+}
+
+function handleItemOwnerChange(event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const nextOwnerId = (event.target as HTMLSelectElement).value;
+  if (!nextOwnerId || nextOwnerId === item.ownerId) return;
+  store.updateWorkItem(item.id, { ownerId: nextOwnerId });
+}
+
+function handleItemProjectChange(event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const nextProjectId = (event.target as HTMLSelectElement).value;
+  if (nextProjectId === (item.projectId ?? '')) return;
+  store.updateWorkItem(item.id, { projectId: nextProjectId });
+}
+
+function commitPlannedAndFollowUp(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const nextPlanned = plannedAtDraft.value.trim();
+  const nextFollowUp = nextFollowUpAtDraft.value.trim();
+  if ((item.plannedAt ?? '') === nextPlanned && (item.nextFollowUpAt ?? '') === nextFollowUp) return;
+  store.updateWorkItem(item.id, {
+    plannedAt: nextPlanned,
+    nextFollowUpAt: nextFollowUp,
+  });
+}
+
+function handleLinkFileToItem(): void {
+  const item = activeItem.value;
+  const fid = fileToLink.value;
+  if (!item || !fid) return;
+  store.toggleWorkItemFileLink(item.id, fid);
+  fileToLink.value = '';
+}
+
+function handleLinkItemToFile(): void {
+  const file = activeFile.value;
+  const wid = itemToLinkForFile.value;
+  if (!file || !wid) return;
+  store.toggleWorkItemFileLink(wid, file.id);
+  itemToLinkForFile.value = '';
+}
+
+function commitFollowUpFields(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const rawEst = String(estimatedHoursDraft.value ?? '').trim();
+  const est = rawEst === '' ? null : Number(rawEst);
+  if (rawEst !== '' && (!Number.isFinite(est) || (est as number) <= 0)) {
+    store.pushToast('预计工时请填大于 0 的数字或留空', 'warn');
+    waitingOnDraft.value = item.waitingOn ?? '';
+    nextActionDraft.value = item.nextAction ?? '';
+    reviewAtDraft.value = item.reviewAt ?? '';
+    estimatedHoursDraft.value =
+      item.estimatedHours !== null && item.estimatedHours !== undefined
+        ? String(item.estimatedHours)
+        : '';
+    return;
+  }
+  store.updateWorkItem(item.id, {
+    waitingOn: String(waitingOnDraft.value ?? ''),
+    nextAction: String(nextActionDraft.value ?? ''),
+    reviewAt: String(reviewAtDraft.value ?? ''),
+    estimatedHours: est,
+  });
+}
+
+function handleAddLinkedItem(): void {
+  const item = activeItem.value;
+  const targetId = linkedItemToAdd.value;
+  if (!item || !targetId) return;
+  const next = [...new Set([...(item.linkedItemIds ?? []), targetId])];
+  store.updateWorkItem(item.id, { linkedItemIds: next });
+  linkedItemToAdd.value = '';
+}
+
+function removeLinkedItem(targetId: string): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const next = (item.linkedItemIds ?? []).filter((id) => id !== targetId);
+  store.updateWorkItem(item.id, { linkedItemIds: next });
 }
 
 function handleAssignmentStatusChange(assignmentId: string, event: Event): void {
@@ -224,6 +790,31 @@ function commitDevStage(): void {
   const next = devStageDraft.value.trim();
   if (next === (item.devStage ?? '')) return;
   store.updateWorkItemDevStage(item.id, next);
+}
+
+function commitScheduleDates(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const startDate = scheduleStartDraft.value.trim();
+  const endDate = scheduleEndDraft.value.trim();
+  if (startDate && endDate && startDate > endDate) {
+    store.pushToast('排期结束日期不能早于排期开始日期', 'warn');
+    scheduleStartDraft.value = item.startDate ?? '';
+    scheduleEndDraft.value = item.endDate ?? '';
+    return;
+  }
+  if ((item.startDate ?? '') === startDate && (item.endDate ?? '') === endDate) return;
+  store.updateWorkItem(item.id, { startDate, endDate });
+}
+
+function clearScheduleDates(): void {
+  const item = activeItem.value;
+  scheduleStartDraft.value = '';
+  scheduleEndDraft.value = '';
+  if (!item) return;
+  if (item.startDate || item.endDate) {
+    store.updateWorkItem(item.id, { startDate: '', endDate: '' });
+  }
 }
 
 function handleAddRelatedProject(): void {
@@ -261,7 +852,8 @@ function submitProgress(): void {
   const item = activeItem.value;
   if (!item) return;
   const text = progressDraft.value.trim();
-  const hrs = Number(progressHours.value) || 0;
+  const rawHrs = String(progressHours.value ?? '').trim();
+  const hrs = rawHrs === '' ? 0 : Number(rawHrs) || 0;
   if (!text && hrs <= 0) return;
 
   const note = text || '推进事项并同步登记工时';
@@ -285,9 +877,14 @@ function handleStatusChange(event: Event): void {
   }
 }
 
-function jumpToContract(contractId: string, projectId: string): void {
-  store.selectedContractId = contractId;
-  store.navigate('contracts', projectId);
+function jumpToContract(contractId: string): void {
+  const target = resolveContractNavigation(store.contracts, contractId);
+  if (!target) {
+    store.pushToast('关联的合同不存在，请检查合同条款依据', 'warn');
+    return;
+  }
+  store.selectedContractId = target.contractId;
+  store.navigate('contracts', target.projectId);
 }
 
 async function openLocalPath(path: string): Promise<void> {
@@ -414,7 +1011,7 @@ onUnmounted(() => {
           :class="{ active: store.inspector.tab === 'overview' }"
           @click="setInspectorTab('overview')"
         >
-          全貌与来源({{ activeItem.sources.length }})
+          全貌与来源({{ (activeItem.sources ?? []).length }})
         </button>
         <button
           type="button"
@@ -438,7 +1035,7 @@ onUnmounted(() => {
           :class="{ active: store.inspector.tab === 'time' }"
           @click="setInspectorTab('time')"
         >
-          工时({{ itemTotalHours.toFixed(0) }}h)
+          工时({{ itemTotalHours.toFixed(1) }}h)
         </button>
       </div>
 
@@ -461,33 +1058,211 @@ onUnmounted(() => {
             <div>原因：{{ activeItem.terminationReason || '明确不再开展' }}</div>
           </div>
 
+          <div class="section-block">
+            <div class="section-block-title" style="margin-bottom: 6px">
+              <span>事项核心信息与归属</span>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">事项标题</span>
+                <input
+                  v-model="titleDraft"
+                  type="text"
+                  class="mini-input"
+                  style="width: 100%; height: 27px; font-size: 12px; font-weight: 600"
+                  placeholder="输入事项标题..."
+                  aria-label="事项标题"
+                  @change="commitItemTitle"
+                  @keydown.enter.prevent="commitItemTitle"
+                />
+              </label>
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">摘要与背景说明</span>
+                <textarea
+                  v-model="summaryDraft"
+                  rows="2"
+                  class="field-textarea"
+                  style="min-height: 44px; font-size: 11.5px; padding: 5px 8px"
+                  placeholder="补充事项背景、验收口径或说明..."
+                  aria-label="事项摘要"
+                  @change="commitItemSummary"
+                />
+              </label>
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">主责人</span>
+                  <select
+                    :value="activeItem.ownerId"
+                    class="mini-select"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="主责人"
+                    @change="handleItemOwnerChange"
+                  >
+                    <option v-for="p in itemOwnerOptions" :key="p.id" :value="p.id">
+                      {{ p.name }}{{ p.archived ? ' (已停用)' : '' }}
+                    </option>
+                  </select>
+                </label>
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">归属主项目</span>
+                  <select
+                    :value="activeItem.projectId"
+                    class="mini-select"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="归属主项目"
+                    @change="handleItemProjectChange"
+                  >
+                    <option value="">无归属项目（日常管理）</option>
+                    <option v-for="proj in itemProjectOptions" :key="proj.id" :value="proj.id">
+                      {{ proj.name }}{{ proj.archived ? ' (已归档)' : '' }}
+                    </option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </div>
+
           <div class="kv-grid">
             <div class="kv-item">
               <span class="kv-label">提出时间 / 已存续</span>
               <span class="kv-val tabular">
-                {{ activeItem.raisedAt || '未记录' }} · <strong>{{ itemAgeDays }} 天</strong>
+                {{ activeItem.raisedAt || '未记录' }}
+                <template v-if="itemAgeDays !== null">
+                  · <strong>{{ activeItem.raisedPrecision === 'month' ? '约 ' : '' }}{{ itemAgeDays }} 天</strong>
+                </template>
               </span>
             </div>
             <div class="kv-item">
-              <span class="kv-label">最近推进 / 未动天数</span>
+              <span class="kv-label">最近有效推进 / 未动天数</span>
               <span class="kv-val tabular">
-                {{ activeItem.lastMovedAt }} ·
+                {{ itemEffectiveLastMovedAt || '未记录' }}
                 <strong
+                  v-if="itemStaleDays !== null"
                   :style="{
                     color: itemStaleDays >= 14 && itemIsActive ? 'var(--danger)' : 'inherit',
                   }"
                 >
-                  {{ itemStaleDays }} 天
+                  · {{ itemStaleDays }} 天
                 </strong>
               </span>
             </div>
             <div class="kv-item">
               <span class="kv-label">计划完成时间 (可空)</span>
-              <span class="kv-val tabular">{{ activeItem.plannedAt || '暂未设定' }}</span>
+              <input
+                v-model="plannedAtDraft"
+                type="date"
+                class="mini-input mono"
+                style="width: 100%; height: 25px; font-size: 11.5px"
+                aria-label="计划完成时间"
+                @change="commitPlannedAndFollowUp"
+              />
             </div>
             <div class="kv-item">
               <span class="kv-label">下次跟进提醒日期</span>
-              <span class="kv-val tabular">{{ activeItem.nextFollowUpAt || '未设定' }}</span>
+              <input
+                v-model="nextFollowUpAtDraft"
+                type="date"
+                class="mini-input mono"
+                style="width: 100%; height: 25px; font-size: 11.5px"
+                aria-label="下次跟进提醒日期"
+                @change="commitPlannedAndFollowUp"
+              />
+            </div>
+            <div
+              class="kv-item"
+              style="grid-column: 1 / -1; border-top: 1px solid var(--border-hairline); padding-top: 8px; margin-top: 2px"
+            >
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px">
+                <span class="kv-label">历史提出日期与精度（修改不影响最近推进时间）</span>
+              </div>
+              <div style="display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px">
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">提出时间精度</span>
+                  <select
+                    v-model="raisedPrecisionDraft"
+                    class="mini-select"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="提出时间精度"
+                    @change="handleRaisedPrecisionChange"
+                  >
+                    <option value="day">精确到日</option>
+                    <option value="month">精确到月</option>
+                    <option value="unknown">时间不明</option>
+                  </select>
+                </label>
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">提出时间</span>
+                  <input
+                    v-if="raisedPrecisionDraft === 'day'"
+                    v-model="raisedAtDraft"
+                    type="date"
+                    class="mini-input mono"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="提出日期"
+                    @change="commitRaisedMeta"
+                  />
+                  <input
+                    v-else-if="raisedPrecisionDraft === 'month'"
+                    v-model="raisedAtDraft"
+                    type="month"
+                    class="mini-input mono"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="提出月份"
+                    @change="commitRaisedMeta"
+                  />
+                  <input
+                    v-else
+                    v-model="raisedAtDraft"
+                    type="text"
+                    class="mini-input"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    placeholder="选填，如：时间不明 / 约去年底"
+                    aria-label="模糊提出时间说明"
+                    @change="commitRaisedMeta"
+                    @keydown.enter.prevent="commitRaisedMeta"
+                  />
+                </label>
+              </div>
+            </div>
+            <div
+              class="kv-item"
+              style="grid-column: 1 / -1; border-top: 1px solid var(--border-hairline); padding-top: 8px; margin-top: 2px"
+            >
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px">
+                <span class="kv-label">日历排期（用于日历跨天条）</span>
+                <button
+                  v-if="scheduleStartDraft || scheduleEndDraft || activeItem.startDate || activeItem.endDate"
+                  type="button"
+                  class="text-btn"
+                  @click="clearScheduleDates"
+                >
+                  清除排期
+                </button>
+              </div>
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">排期开始</span>
+                  <input
+                    v-model="scheduleStartDraft"
+                    type="date"
+                    class="mini-input mono"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="排期开始日期"
+                    @change="commitScheduleDates"
+                  />
+                </label>
+                <label style="display: flex; flex-direction: column; gap: 2px">
+                  <span class="kv-label">排期结束</span>
+                  <input
+                    v-model="scheduleEndDraft"
+                    type="date"
+                    class="mini-input mono"
+                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    aria-label="排期结束日期"
+                    @change="commitScheduleDates"
+                  />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -624,6 +1399,15 @@ onUnmounted(() => {
                     </span>
                   </div>
                   <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
+                    <input
+                      type="date"
+                      class="mini-input mono"
+                      style="width: 112px; height: 22px; font-size: 10.5px; padding: 0 4px"
+                      :value="asg.dueDate ?? ''"
+                      title="分工目标日期（可选）"
+                      aria-label="分工目标日期"
+                      @change="handleAssignmentDueDateChange(asg.id, $event)"
+                    />
                     <select
                       class="inline-status-select pill"
                       :class="assignmentStatusTone(asg.status)"
@@ -662,7 +1446,7 @@ onUnmounted(() => {
                 style="width: 105px; height: 26px; font-size: 11.5px"
                 aria-label="分工执行人"
               >
-                <option v-for="p in store.people" :key="p.id" :value="p.id">
+                <option v-for="p in store.activePeople" :key="p.id" :value="p.id">
                   {{ p.name }}
                 </option>
               </select>
@@ -670,8 +1454,16 @@ onUnmounted(() => {
                 v-model="asgTaskDraft"
                 type="text"
                 class="mini-input"
-                style="flex: 1; min-width: 130px; height: 26px; font-size: 11.5px"
+                style="flex: 1; min-width: 120px; height: 26px; font-size: 11.5px"
                 placeholder="输入具体分工内容..."
+              />
+              <input
+                v-model="asgDueDateDraft"
+                type="date"
+                class="mini-input mono"
+                style="width: 118px; height: 26px; font-size: 11px"
+                title="目标日期（可选）"
+                aria-label="分工目标日期（可选）"
               />
               <button
                 type="submit"
@@ -682,6 +1474,95 @@ onUnmounted(() => {
                 添加分工
               </button>
             </form>
+          </div>
+
+          <!-- Optional Actionable Follow-up, Estimate & Related Items -->
+          <div class="section-block">
+            <div class="section-block-title" style="margin-bottom: 6px">
+              <span>跟进动作、预计工时与关联事项（选填）</span>
+              <span v-if="activeItem.estimatedHours" class="pill slate tabular" style="font-size: 10.5px">
+                已录 {{ itemTotalHours.toFixed(1) }}h / 预计 {{ activeItem.estimatedHours }}h
+              </span>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px">
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">在等谁 / 等什么</span>
+                <input
+                  v-model="waitingOnDraft"
+                  type="text"
+                  class="mini-input"
+                  style="height: 25px; font-size: 11.5px"
+                  placeholder="如：等甲方确认报价"
+                  @change="commitFollowUpFields"
+                />
+              </label>
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">下一步具体动作</span>
+                <input
+                  v-model="nextActionDraft"
+                  type="text"
+                  class="mini-input"
+                  style="height: 25px; font-size: 11.5px"
+                  placeholder="如：周五电话跟进签字"
+                  @change="commitFollowUpFields"
+                />
+              </label>
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">下次回顾日期</span>
+                <input
+                  v-model="reviewAtDraft"
+                  type="date"
+                  class="mini-input mono"
+                  style="height: 25px; font-size: 11.5px"
+                  @change="commitFollowUpFields"
+                />
+              </label>
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">预计投入 (小时)</span>
+                <input
+                  v-model="estimatedHoursDraft"
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  class="mini-input tabular"
+                  style="height: 25px; font-size: 11.5px"
+                  placeholder="留空不设预计"
+                  @change="commitFollowUpFields"
+                />
+              </label>
+            </div>
+            <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
+              <span
+                v-for="lid in activeItem.linkedItemIds ?? []"
+                :key="lid"
+                class="pill slate pill-square"
+                style="gap: 4px"
+              >
+                <span style="cursor: pointer" @click="store.openInspector('item', lid)">
+                  依赖/关联：{{ lid }}
+                </span>
+                <button
+                  type="button"
+                  style="border: none; background: transparent; padding: 0; color: inherit; cursor: pointer"
+                  @click.stop="removeLinkedItem(lid)"
+                >
+                  ×
+                </button>
+              </span>
+              <select
+                v-if="availableLinkedItems.length > 0"
+                v-model="linkedItemToAdd"
+                class="mini-select"
+                style="height: 24px; font-size: 11px; max-width: 190px"
+                aria-label="关联其他事项"
+                @change="handleAddLinkedItem"
+              >
+                <option value="">+ 关联依赖/同源事项...</option>
+                <option v-for="w in availableLinkedItems" :key="w.id" :value="w.id">
+                  {{ w.id }} · {{ w.title.slice(0, 14) }}
+                </option>
+              </select>
+            </div>
           </div>
 
           <!-- Optional Dev Stage / Tag -->
@@ -707,54 +1588,304 @@ onUnmounted(() => {
           <div class="section-block">
             <div class="section-block-title">
               <span>合同条款依据 (按需关联，非强制)</span>
-              <button
-                v-if="activeItem.contractRef"
-                type="button"
-                class="text-btn"
-                @click="jumpToContract(activeItem.contractRef.contractId, activeItem.projectId)"
-              >
-                查看合同条款 →
-              </button>
+              <div v-if="activeItem.contractRef" style="display: flex; align-items: center; gap: 8px">
+                <button
+                  type="button"
+                  class="text-btn"
+                  @click="jumpToContract(activeItem.contractRef.contractId)"
+                >
+                  查看合同 →
+                </button>
+                <button
+                  type="button"
+                  class="text-btn"
+                  style="color: var(--text-muted)"
+                  @click="store.setWorkItemContractRef(activeItem.id, null)"
+                >
+                  解除关联
+                </button>
+              </div>
             </div>
             <div
-              :style="{
-                fontSize: '12px',
-                color: activeItem.contractRef ? 'var(--text-primary)' : 'var(--text-muted)',
-              }"
+              v-if="activeItem.contractRef"
+              style="font-size: 12px; color: var(--text-primary); margin-bottom: 6px"
             >
-              <template v-if="activeItem.contractRef">
-                📄 {{ activeItem.contractRef.version }} · {{ activeItem.contractRef.clause }}
-              </template>
-              <template v-else>
-                无合同挂靠（属客户优化 / 专项调研 / 内部需求）
-              </template>
+              📄 {{ activeContractSummary }}
+            </div>
+            <template v-if="contractClauseOptions.length > 0">
+              <select
+                class="mini-select"
+                style="width: 100%; height: 26px; font-size: 11.5px"
+                :value="selectedContractClauseKey"
+                aria-label="关联合同条款"
+                @change="handleContractClauseChange"
+              >
+                <option value="">
+                  {{ activeItem.contractRef ? '不关联合同条款（清除）' : '+ 选择要关联的合同条款...' }}
+                </option>
+                <option
+                  v-if="
+                    activeItem.contractRef &&
+                    !contractClauseOptions.some((o) => o.key === selectedContractClauseKey)
+                  "
+                  :value="selectedContractClauseKey"
+                >
+                  {{ activeContractSummary }}
+                </option>
+                <option v-for="opt in contractClauseOptions" :key="opt.key" :value="opt.key">
+                  {{ opt.label }}
+                </option>
+              </select>
+            </template>
+            <div
+              v-else
+              style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted)"
+            >
+              <span>暂无可选合同条款，可先在「合同与付款」中创建条款。</span>
+              <button
+                type="button"
+                class="text-btn"
+                style="flex-shrink: 0"
+                @click="store.navigate('contracts', activeItem.projectId)"
+              >
+                去创建 →
+              </button>
             </div>
           </div>
 
           <!-- Structured Sources -->
           <div class="section-block">
             <div class="section-block-title">
-              <span>结构化来源追溯 ({{ activeItem.sources.length }} 条)</span>
+              <span>结构化来源追溯 ({{ (activeItem.sources ?? []).length }} 条)</span>
+              <button
+                type="button"
+                class="text-btn"
+                @click="addingSource = !addingSource"
+              >
+                {{ addingSource ? '收起' : '+ 添加来源' }}
+              </button>
             </div>
+            <form
+              v-if="addingSource"
+              style="
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                margin-bottom: 8px;
+                padding: 8px;
+                border-radius: var(--radius-sm);
+                background: var(--bg-surface-2);
+                border: 1px solid var(--border-hairline);
+              "
+              @submit.prevent="submitWorkItemSource"
+            >
+              <div style="display: flex; gap: 6px; align-items: center">
+                <select
+                  v-model="sourceTypeDraft"
+                  class="mini-select"
+                  style="width: 102px; height: 25px; font-size: 11.5px; flex-shrink: 0"
+                  aria-label="来源类型"
+                >
+                  <option v-for="st in SOURCE_TYPES" :key="st" :value="st">
+                    {{ st }}
+                  </option>
+                </select>
+                <input
+                  v-model="sourceLabelDraft"
+                  type="text"
+                  class="mini-input"
+                  style="flex: 1; height: 25px; font-size: 11.5px"
+                  placeholder="来源标题/出处（如：甲方群沟通 / 评审邮件）"
+                  aria-label="来源标题"
+                />
+              </div>
+              <div
+                v-if="sourceTypeDraft === '会议原文' || sourceTypeDraft === '本地文件'"
+                style="display: flex; gap: 6px; align-items: center"
+              >
+                <select
+                  v-if="sourceTypeDraft === '会议原文'"
+                  v-model="sourceRefIdDraft"
+                  class="mini-select"
+                  style="width: 100%; height: 25px; font-size: 11.5px"
+                  aria-label="关联已有会议"
+                  @change="handleNewSourceObjectPick"
+                >
+                  <option value="">不关联具体会议（仅手工文字来源）</option>
+                  <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
+                    {{ m.date }} · {{ m.title }}
+                  </option>
+                </select>
+                <select
+                  v-else
+                  v-model="sourceRefIdDraft"
+                  class="mini-select"
+                  style="width: 100%; height: 25px; font-size: 11.5px"
+                  aria-label="关联已有本地文件"
+                  @change="handleNewSourceObjectPick"
+                >
+                  <option value="">不关联具体文件（仅手工文字来源）</option>
+                  <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
+                    {{ f.folder }}/{{ f.name }}
+                  </option>
+                </select>
+              </div>
+              <div style="display: flex; gap: 6px; align-items: center">
+                <input
+                  v-model="sourceQuoteDraft"
+                  type="text"
+                  class="mini-input"
+                  style="flex: 1; height: 25px; font-size: 11.5px"
+                  placeholder="原话摘录或要点依据（可留空）"
+                  aria-label="来源摘录"
+                />
+                <button
+                  type="submit"
+                  class="btn-secondary"
+                  style="height: 25px; font-size: 11.5px; flex-shrink: 0"
+                  :disabled="!sourceLabelDraft.trim() && !sourceQuoteDraft.trim() && !sourceRefIdDraft"
+                >
+                  保存来源
+                </button>
+              </div>
+            </form>
             <div class="source-chip-list">
-              <template v-if="activeItem.sources.length > 0">
+              <template v-if="(activeItem.sources ?? []).length > 0">
                 <div
-                  v-for="(src, idx) in activeItem.sources"
+                  v-for="(src, idx) in activeItem.sources ?? []"
                   :key="idx"
                   class="source-row"
-                  style="flex-direction: column; align-items: flex-start; gap: 3px"
+                  style="flex-direction: column; align-items: flex-start; gap: 4px"
                 >
-                  <div style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px">
-                    <span class="pill violet pill-square">{{ src.type }}</span>
-                    <span style="font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                      {{ src.label }}
-                    </span>
-                  </div>
-                  <div style="color: var(--text-secondary)">“{{ src.quote }}”</div>
+                  <template v-if="editingSourceIdx === idx">
+                    <div style="display: flex; width: 100%; gap: 6px; align-items: center">
+                      <select
+                        v-model="editSourceType"
+                        class="mini-select"
+                        style="width: 98px; height: 24px; font-size: 11px; flex-shrink: 0"
+                        aria-label="编辑来源类型"
+                      >
+                        <option v-for="st in SOURCE_TYPES" :key="st" :value="st">
+                          {{ st }}
+                        </option>
+                      </select>
+                      <input
+                        v-model="editSourceLabel"
+                        type="text"
+                        class="mini-input"
+                        style="flex: 1; height: 24px; font-size: 11px"
+                        placeholder="来源标题/出处"
+                        aria-label="编辑来源标题"
+                      />
+                    </div>
+                    <select
+                      v-if="editSourceType === '会议原文'"
+                      v-model="editSourceRefId"
+                      class="mini-select"
+                      style="width: 100%; height: 24px; font-size: 11px"
+                      aria-label="编辑关联会议"
+                      @change="handleEditSourceObjectPick"
+                    >
+                      <option value="">不关联具体会议</option>
+                      <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
+                        {{ m.date }} · {{ m.title }}
+                      </option>
+                    </select>
+                    <select
+                      v-else-if="editSourceType === '本地文件'"
+                      v-model="editSourceRefId"
+                      class="mini-select"
+                      style="width: 100%; height: 24px; font-size: 11px"
+                      aria-label="编辑关联文件"
+                      @change="handleEditSourceObjectPick"
+                    >
+                      <option value="">不关联具体文件</option>
+                      <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
+                        {{ f.folder }}/{{ f.name }}
+                      </option>
+                    </select>
+                    <div style="display: flex; width: 100%; gap: 6px; align-items: center">
+                      <input
+                        v-model="editSourceQuote"
+                        type="text"
+                        class="mini-input"
+                        style="flex: 1; height: 24px; font-size: 11px"
+                        placeholder="原话摘录或要点依据"
+                        aria-label="编辑来源摘录"
+                      />
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        style="height: 24px; padding: 0 8px; font-size: 11px"
+                        @click="saveEditSource(idx)"
+                      >
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-ghost"
+                        style="height: 24px; padding: 0 6px; font-size: 11px"
+                        @click="cancelEditSource"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px">
+                      <span class="pill violet pill-square" style="flex-shrink: 0">{{ src.type }}</span>
+                      <span
+                        style="
+                          flex: 1;
+                          min-width: 0;
+                          font-size: 11px;
+                          color: var(--text-muted);
+                          overflow: hidden;
+                          text-overflow: ellipsis;
+                          white-space: nowrap;
+                        "
+                      >
+                        {{ src.label }}
+                      </span>
+                      <button
+                        v-if="canJumpSource(src)"
+                        type="button"
+                        class="text-btn"
+                        style="font-size: 11px; flex-shrink: 0"
+                        @click="jumpToSource(src)"
+                      >
+                        {{ canJumpSource(src) === 'meeting' ? '打开会议 →' : '查看文件 →' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        style="width: 20px; height: 20px; flex-shrink: 0"
+                        title="编辑该条来源"
+                        aria-label="编辑该条来源"
+                        @click="startEditSource(idx, src)"
+                      >
+                        <Pencil :size="11" />
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-btn"
+                        style="width: 20px; height: 20px; font-size: 13px; flex-shrink: 0"
+                        title="移除该条来源"
+                        aria-label="移除该条来源"
+                        @click="
+                          if (editingSourceIdx === idx) cancelEditSource();
+                          store.removeWorkItemSource(activeItem.id, idx);
+                        "
+                      >
+                        ×
+                      </button>
+                    </div>
+                    <div v-if="src.quote" style="color: var(--text-secondary)">“{{ src.quote }}”</div>
+                  </template>
                 </div>
               </template>
               <div v-else style="font-size: 11.5px; color: var(--text-muted)">
-                暂无外部来源记录
+                暂无外部来源记录（可点击右上角「+ 添加来源」手工补录）
               </div>
             </div>
           </div>
@@ -808,7 +1939,7 @@ onUnmounted(() => {
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
-                  v-model.number="progressHours"
+                  v-model="progressHours"
                   type="number"
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
@@ -822,7 +1953,7 @@ onUnmounted(() => {
                 type="button"
                 class="btn-primary"
                 style="height: 26px; font-size: 11.5px"
-                :disabled="!progressDraft.trim() && progressHours <= 0"
+                :disabled="!progressDraft.trim() && (Number(String(progressHours ?? '').trim()) || 0) <= 0"
                 @click="submitProgress"
               >
                 追加推进记录 (⌘Enter)
@@ -844,7 +1975,7 @@ onUnmounted(() => {
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
-                  v-model.number="progressHours"
+                  v-model="progressHours"
                   type="number"
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
@@ -858,7 +1989,7 @@ onUnmounted(() => {
                 type="button"
                 class="btn-primary"
                 style="height: 26px; font-size: 11.5px"
-                :disabled="!progressDraft.trim() && progressHours <= 0"
+                :disabled="!progressDraft.trim() && (Number(String(progressHours ?? '').trim()) || 0) <= 0"
                 @click="submitProgress"
               >
                 追加推进记录 (⌘Enter)
@@ -903,6 +2034,24 @@ onUnmounted(() => {
                 去资料库管理 →
               </button>
             </div>
+            <div v-if="availableFilesToLinkForItem.length > 0" style="margin-bottom: 8px">
+              <select
+                v-model="fileToLink"
+                class="mini-select"
+                style="width: 100%; height: 26px; font-size: 11.5px"
+                aria-label="关联本地文件"
+                @change="handleLinkFileToItem"
+              >
+                <option value="">+ 选择要关联的本地资料 ({{ availableFilesToLinkForItem.length }})...</option>
+                <option v-for="f in availableFilesToLinkForItem" :key="f.id" :value="f.id">
+                  {{
+                    f.projectId && f.projectId !== activeItem.projectId
+                      ? `[${store.getProject(f.projectId)?.name || f.projectId}] `
+                      : ''
+                  }}{{ f.folder }}/{{ f.name }}
+                </option>
+              </select>
+            </div>
             <div class="source-chip-list">
               <template v-if="itemLinkedFiles.length > 0">
                 <div
@@ -912,7 +2061,7 @@ onUnmounted(() => {
                   style="cursor: pointer"
                   @click="store.openInspector('file', f.id)"
                 >
-                  <div style="min-width: 0">
+                  <div style="min-width: 0; flex: 1">
                     <div style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
                       {{ f.name }}
                     </div>
@@ -923,9 +2072,21 @@ onUnmounted(() => {
                       {{ f.absolutePath || `${f.folder}/${f.name}` }}
                     </div>
                   </div>
-                  <span class="pill" :class="f.status === 'missing' ? 'danger' : 'ok'">
-                    {{ f.status === 'missing' ? '路径失效' : f.size }}
-                  </span>
+                  <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
+                    <span class="pill" :class="f.status === 'missing' ? 'danger' : 'ok'">
+                      {{ f.status === 'missing' ? '路径失效' : f.size }}
+                    </span>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      style="width: 20px; height: 20px; font-size: 13px"
+                      title="解除该文件关联（不删除文件记录）"
+                      aria-label="解除该文件关联"
+                      @click.stop="store.toggleWorkItemFileLink(activeItem.id, f.id)"
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
               </template>
               <div v-else style="font-size: 12px; color: var(--text-muted)">
@@ -1049,7 +2210,9 @@ onUnmounted(() => {
 
         <div class="section-block">
           <div class="section-block-title">
-            <span>当前名下负责事项 ({{ personOwnedItems.length }})</span>
+            <span>
+              全部负责/参与/分工事项（活跃 {{ personActiveItemCount }} / 共 {{ personOwnedItems.length }}）
+            </span>
           </div>
           <div class="source-chip-list">
             <template v-if="personOwnedItems.length > 0">
@@ -1060,15 +2223,26 @@ onUnmounted(() => {
                 style="cursor: pointer"
                 @click="store.openInspector('item', w.id)"
               >
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">
                   {{ w.id }} · {{ w.title }}
                 </span>
-                <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
-                  {{ w.status }}
-                </span>
+                <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
+                  <span class="pill slate pill-square" style="font-size: 10px">
+                    {{
+                      w.ownerId === activePerson.id
+                        ? '主责'
+                        : w.assignments?.some((a) => a.personId === activePerson?.id)
+                          ? '分工'
+                          : '参与'
+                    }}
+                  </span>
+                  <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
+                    {{ w.status }}
+                  </span>
+                </div>
               </div>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无名下负责事项</div>
+            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无负责、参与或分工事项</div>
           </div>
         </div>
 
@@ -1247,6 +2421,20 @@ onUnmounted(() => {
           <div class="section-block-title">
             <span>关联业务事项 ({{ fileLinkedWorkItems.length }})</span>
           </div>
+          <div v-if="availableItemsToLinkForFile.length > 0" style="margin-bottom: 8px">
+            <select
+              v-model="itemToLinkForFile"
+              class="mini-select"
+              style="width: 100%; height: 26px; font-size: 11.5px"
+              aria-label="关联业务事项"
+              @change="handleLinkItemToFile"
+            >
+              <option value="">+ 选择要关联的事项 ({{ availableItemsToLinkForFile.length }})...</option>
+              <option v-for="w in availableItemsToLinkForFile" :key="w.id" :value="w.id">
+                {{ w.id }} · {{ w.title }}
+              </option>
+            </select>
+          </div>
           <div class="source-chip-list">
             <template v-if="fileLinkedWorkItems.length > 0">
               <div
@@ -1256,12 +2444,24 @@ onUnmounted(() => {
                 style="cursor: pointer"
                 @click="store.openInspector('item', w.id)"
               >
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">
                   {{ w.id }} · {{ w.title }}
                 </span>
-                <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
-                  {{ w.status }}
-                </span>
+                <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
+                  <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
+                    {{ w.status }}
+                  </span>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    style="width: 20px; height: 20px; font-size: 13px"
+                    title="解除与该事项的关联"
+                    aria-label="解除与该事项的关联"
+                    @click.stop="store.toggleWorkItemFileLink(w.id, activeFile.id)"
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
             </template>
             <div v-else style="font-size: 12px; color: var(--text-muted)">暂未关联到具体事项</div>
@@ -1269,5 +2469,21 @@ onUnmounted(() => {
         </div>
       </div>
     </template>
+
+    <!-- ==================================================================
+         4. FALLBACK EMPTY INSPECTOR STATE
+         ================================================================== -->
+    <div
+      v-else
+      class="inspector-body"
+      style="align-items: center; justify-content: center; text-align: center; gap: 10px"
+    >
+      <div style="font-size: 13px; font-weight: 600; color: var(--text-secondary)">
+        当前查看的对象已被移除或不存在
+      </div>
+      <button type="button" class="btn-secondary" @click="store.closeInspector()">
+        关闭详情面板
+      </button>
+    </div>
   </aside>
 </template>

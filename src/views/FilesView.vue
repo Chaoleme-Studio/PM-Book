@@ -5,14 +5,16 @@ import {
   ArrowRightLeft,
   Check,
   FilePlus2,
+  FolderInput,
   FolderOpen,
+  FolderOutput,
   FolderPlus,
   FolderSearch,
-  Pencil,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Trash2,
-  Unlink,
-  X,
+  Wrench,
 } from 'lucide-vue-next';
 import { PM_ACCEPTANCE_CHECKLIST, PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
@@ -21,11 +23,15 @@ import type { LocalFileRef } from '@/types/pmbook';
 const store = usePmBookStore();
 
 const viewMode = ref<'opus' | 'acceptance'>('opus');
+const hideRightPane = ref(false);
 const selectedProjectId = ref<string>(store.scopedProject?.id ?? store.projects[0]?.id ?? '');
 const selectedFolder = ref<string>('ALL');
 const selectedFileId = ref<string>('');
 const isDragOver = ref(false);
 const scanning = ref(false);
+const diskSubfolders = ref<string[]>([]);
+const subfolderTruncationReasons = ref<string[]>([]);
+const subfolderScanError = ref<string>('');
 
 // Subfolder batch rename mapping bar
 const showSubfolderRelocate = ref(false);
@@ -38,8 +44,21 @@ const editTargetFolder = ref<string>('06-事项资料');
 const editNewName = ref<string>('');
 const movingFile = ref(false);
 
-// 2-click confirm state for OS trash (strictly separated from unlink)
-const confirmTrashFileId = ref<string | null>(null);
+const folderTemplates = computed<string[]>(() =>
+  store.workspaceConfig.folderTemplates.length > 0
+    ? store.workspaceConfig.folderTemplates
+    : PM_LIFECYCLE_FOLDERS
+);
+
+interface FolderTreeNode {
+  path: string;
+  name: string;
+  depth: number;
+}
+
+function normalizeDirPath(raw: string): string {
+  return raw.trim().replace(/\\+/g, '/').replace(/^\/+|\/+$/g, '');
+}
 
 watch(
   () => [store.scopedProject?.id, store.projects.map((p) => p.id).join(',')],
@@ -57,13 +76,88 @@ const activeProject = computed(() => {
   return store.getProject(selectedProjectId.value) ?? store.projects[0] ?? null;
 });
 
+async function loadDiskSubfolders(): Promise<void> {
+  const proj = activeProject.value;
+  const rootPath = proj?.rootPath;
+  if (!proj || !rootPath || (!window.desktop?.listSubfoldersWithStats && !window.desktop?.listSubfolders)) {
+    diskSubfolders.value = [];
+    subfolderTruncationReasons.value = [];
+    subfolderScanError.value = '';
+    return;
+  }
+  const reqId = proj.id;
+  const reqRoot = rootPath;
+  try {
+    if (window.desktop.listSubfoldersWithStats) {
+      const res = await window.desktop.listSubfoldersWithStats(reqRoot);
+      if (activeProject.value?.id === reqId && activeProject.value?.rootPath === reqRoot) {
+        diskSubfolders.value = Array.isArray(res.folders) ? res.folders : [];
+        subfolderTruncationReasons.value = res.truncated ? res.reasons : [];
+        subfolderScanError.value = '';
+      }
+    } else {
+      const dirs = await window.desktop.listSubfolders(reqRoot);
+      if (activeProject.value?.id === reqId && activeProject.value?.rootPath === reqRoot) {
+        diskSubfolders.value = Array.isArray(dirs) ? dirs : [];
+        subfolderTruncationReasons.value = [];
+        subfolderScanError.value = '';
+      }
+    }
+  } catch (err) {
+    if (activeProject.value?.id === reqId && activeProject.value?.rootPath === reqRoot) {
+      diskSubfolders.value = [];
+      subfolderTruncationReasons.value = [];
+      subfolderScanError.value = err instanceof Error ? err.message : '读取项目目录树失败';
+    }
+  }
+}
+
+const activeScanAlert = computed<{
+  level: 'danger' | 'warn';
+  title: string;
+  reasons: string[];
+} | null>(() => {
+  const proj = activeProject.value;
+  if (!proj) return null;
+  const warn = store.projectScanWarnings[proj.id];
+  if (warn?.scanError || subfolderScanError.value) {
+    const msgs = [...new Set([warn?.scanError, subfolderScanError.value].filter((m): m is string => Boolean(m)))];
+    return {
+      level: 'danger',
+      title: '本地目录扫描失败（仅校验了已有映射路径，未发现新文件）',
+      reasons: msgs,
+    };
+  }
+  const truncReasons = [...new Set([...(warn?.reasons ?? []), ...subfolderTruncationReasons.value])];
+  if (truncReasons.length > 0) {
+    return {
+      level: 'warn',
+      title: '本地目录扫描不完整（已触发安全上限截断）',
+      reasons: truncReasons,
+    };
+  }
+  return null;
+});
+
 watch(
-  () => activeProject.value?.id,
+  () => [activeProject.value?.id, activeProject.value?.rootPath],
   () => {
     editingFileId.value = null;
-    confirmTrashFileId.value = null;
-  }
+    diskSubfolders.value = [];
+    void loadDiskSubfolders();
+  },
+  { immediate: true }
 );
+
+function matchesFolder(file: LocalFileRef, folder: string): boolean {
+  const cleanTarget = normalizeDirPath(folder);
+  const cleanFolder = normalizeDirPath(file.folder || '');
+  if (cleanFolder === cleanTarget) return true;
+  if (cleanTarget && cleanFolder.startsWith(`${cleanTarget}/`)) return true;
+  const rel = normalizeDirPath(file.relativePath || '');
+  if (rel && cleanTarget && rel.startsWith(`${cleanTarget}/`)) return true;
+  return false;
+}
 
 const projectFiles = computed<LocalFileRef[]>(() => {
   const proj = activeProject.value;
@@ -71,9 +165,75 @@ const projectFiles = computed<LocalFileRef[]>(() => {
   return store.files.filter((f) => f.projectId === proj.id);
 });
 
+const folderTree = computed<FolderTreeNode[]>(() => {
+  const allPaths = new Set<string>();
+
+  const addWithAncestors = (raw: string) => {
+    const clean = normalizeDirPath(raw);
+    if (!clean) return;
+    const parts = clean.split('/').filter(Boolean);
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      allPaths.add(acc);
+    }
+  };
+
+  for (const dir of folderTemplates.value) {
+    addWithAncestors(dir);
+  }
+  for (const dir of diskSubfolders.value) {
+    addWithAncestors(dir);
+  }
+  for (const file of projectFiles.value) {
+    if (file.folder) {
+      addWithAncestors(file.folder);
+    }
+    const rel = normalizeDirPath(file.relativePath || '');
+    if (rel && rel.includes('/')) {
+      const parentDir = rel.slice(0, rel.lastIndexOf('/'));
+      if (parentDir) addWithAncestors(parentDir);
+    }
+  }
+
+  const childrenMap = new Map<string, string[]>();
+  for (const fullPath of allPaths) {
+    const idx = fullPath.lastIndexOf('/');
+    const parent = idx >= 0 ? fullPath.slice(0, idx) : '';
+    const list = childrenMap.get(parent) ?? [];
+    list.push(fullPath);
+    childrenMap.set(parent, list);
+  }
+
+  for (const list of childrenMap.values()) {
+    list.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  }
+
+  const result: FolderTreeNode[] = [];
+  function dfs(parentPath: string, depth: number): void {
+    const children = childrenMap.get(parentPath) ?? [];
+    for (const fullPath of children) {
+      const idx = fullPath.lastIndexOf('/');
+      const name = idx >= 0 ? fullPath.slice(idx + 1) : fullPath;
+      result.push({ path: fullPath, name, depth });
+      dfs(fullPath, depth + 1);
+    }
+  }
+  dfs('', 0);
+  return result;
+});
+
+const allFolderPaths = computed<string[]>(() => folderTree.value.map((n) => n.path));
+
+watch(folderTree, (nodes) => {
+  if (selectedFolder.value !== 'ALL' && !nodes.some((n) => n.path === selectedFolder.value)) {
+    selectedFolder.value = 'ALL';
+  }
+});
+
 const visibleFiles = computed<LocalFileRef[]>(() => {
   if (selectedFolder.value === 'ALL') return projectFiles.value;
-  return projectFiles.value.filter((f) => f.folder === selectedFolder.value);
+  return projectFiles.value.filter((f) => matchesFolder(f, selectedFolder.value));
 });
 
 const selectedFile = computed<LocalFileRef | null>(() => {
@@ -104,18 +264,19 @@ watch(
 );
 
 function folderCount(folder: string): number {
-  return projectFiles.value.filter((f) => f.folder === folder).length;
+  return projectFiles.value.filter((f) => matchesFolder(f, folder)).length;
 }
 
 function folderHasIssue(folder: string): boolean {
   return projectFiles.value.some(
-    (f) => f.folder === folder && (f.status === 'missing' || folder === '99-未归档')
+    (f) => matchesFolder(f, folder) && (f.status === 'missing' || folder === '99-未归档')
   );
 }
 
 const acceptanceStatusList = computed(() => {
   return PM_ACCEPTANCE_CHECKLIST.map((item) => {
-    const matched = projectFiles.value.find((f) => f.acceptanceCode === item.code) ?? null;
+    const matchingFiles = projectFiles.value.filter((f) => f.acceptanceCode === item.code);
+    const matched = matchingFiles.find((f) => f.status === 'ok') ?? matchingFiles[0] ?? null;
     let state: 'ready' | 'repair' | 'missing' = 'missing';
     if (matched) {
       state = matched.status === 'ok' ? 'ready' : 'repair';
@@ -142,6 +303,13 @@ function selectAndInspectFile(file: LocalFileRef): void {
   store.openInspector('file', file.id);
 }
 
+function getFileLinkedItemIds(file: LocalFileRef): string[] {
+  const fromItems = store.workItems
+    .filter((w) => w.fileIds.includes(file.id))
+    .map((w) => w.id);
+  return [...new Set([...(file.linkedItems ?? []), ...fromItems])];
+}
+
 async function handleBindOrRelocateDirectory(): Promise<void> {
   const proj = activeProject.value;
   if (!proj) return;
@@ -153,6 +321,7 @@ async function handleBindOrRelocateDirectory(): Promise<void> {
         scanning.value = true;
         try {
           await store.relocateProjectRoot(proj.id, dir);
+          await loadDiskSubfolders();
         } finally {
           scanning.value = false;
         }
@@ -160,10 +329,24 @@ async function handleBindOrRelocateDirectory(): Promise<void> {
       }
       store.updateProjectRootPath(proj.id, dir);
       const res = await store.syncProjectFilesFromDisk(proj.id);
-      store.pushToast(
-        `目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`,
-        'success'
-      );
+      await loadDiskSubfolders();
+      if (!res.ok) {
+        const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
+        store.pushToast(`目录已绑定，但磁盘扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
+      } else {
+        const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
+        if (allReasons.length > 0) {
+          store.pushToast(
+            `目录已绑定，但扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${allReasons.join('；')}`,
+            'warn'
+          );
+        } else {
+          store.pushToast(
+            `目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`,
+            'success'
+          );
+        }
+      }
     } catch {
       store.pushToast('目录选择或重定位失败，请检查系统权限', 'error');
     }
@@ -199,9 +382,13 @@ function openMoveRenameEditor(file: LocalFileRef): void {
     editingFileId.value = null;
     return;
   }
-  confirmTrashFileId.value = null;
   editingFileId.value = file.id;
-  editTargetFolder.value = PM_LIFECYCLE_FOLDERS.includes(file.folder) ? file.folder : '06-事项资料';
+  const dirs = allFolderPaths.value;
+  editTargetFolder.value = dirs.includes(file.folder)
+    ? file.folder
+    : dirs.includes('06-事项资料')
+      ? '06-事项资料'
+      : dirs[0] ?? '06-事项资料';
   editNewName.value = file.name;
 }
 
@@ -216,26 +403,24 @@ async function submitMoveRename(file: LocalFileRef): Promise<void> {
     const ok = await store.moveOrRenameFile(file.id, editTargetFolder.value, nextName);
     if (ok) {
       editingFileId.value = null;
+      await loadDiskSubfolders();
     }
   } finally {
     movingFile.value = false;
   }
 }
 
-function handleUnlinkFile(file: LocalFileRef): void {
-  confirmTrashFileId.value = null;
-  if (editingFileId.value === file.id) editingFileId.value = null;
-  store.unlinkFileRef(file.id);
-}
-
-async function handleTrashFileClick(file: LocalFileRef): Promise<void> {
-  if (confirmTrashFileId.value !== file.id) {
-    editingFileId.value = null;
-    confirmTrashFileId.value = file.id;
-    return;
-  }
-  confirmTrashFileId.value = null;
-  await store.trashFileAndUnlink(file.id);
+function handleTrashFileClick(file: LocalFileRef): void {
+  editingFileId.value = null;
+  store.openConfirmDialog({
+    title: '确认移至系统回收站',
+    message: `确定要将「${file.name}」移至系统回收站并移除关联吗？${file.absolutePath ? `（磁盘路径：${file.absolutePath}）` : '（未绑定磁盘真实路径，仅清除关联记录）'}`,
+    confirmText: '移至回收站',
+    danger: true,
+    onConfirm: () => {
+      void store.trashFileAndUnlink(file.id);
+    },
+  });
 }
 
 async function handleSyncDirectory(): Promise<void> {
@@ -252,9 +437,24 @@ async function handleSyncDirectory(): Promise<void> {
   scanning.value = true;
   try {
     const res = await store.syncProjectFilesFromDisk(proj.id);
-    store.pushToast(`扫描校验完成：新增映射 ${res.added} 份，路径失联 ${res.missing} 份`, 'info');
-  } catch {
-    store.pushToast('扫描本地目录失败，请确认本地目录存在且可读', 'error');
+    await loadDiskSubfolders();
+    if (!res.ok) {
+      const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
+      store.pushToast(`磁盘目录扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
+    } else {
+      const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
+      if (allReasons.length > 0) {
+        store.pushToast(
+          `扫描不完整（新增映射 ${res.added} 份，路径失联 ${res.missing} 份）：${allReasons.join('；')}`,
+          'warn'
+        );
+      } else {
+        store.pushToast(`扫描校验完成：新增映射 ${res.added} 份，路径失联 ${res.missing} 份`, 'info');
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '请确认本地目录存在且可读';
+    store.pushToast(`扫描本地目录失败：${msg}`, 'error');
   } finally {
     scanning.value = false;
   }
@@ -264,23 +464,21 @@ async function handleInitFolders(): Promise<void> {
   const proj = activeProject.value;
   if (!proj) return;
   if (!proj.rootPath) {
-    store.pushToast('请先绑定本地项目根目录，再初始化 13 段目录', 'warn');
-    return;
-  }
-  if (!window.desktop?.initProjectFolders) {
-    store.pushToast('「初始化 13 段目录」需在 Electron 桌面端写入本地磁盘', 'warn');
+    store.pushToast('请先绑定本地项目根目录，再按模板初始化目录', 'warn');
     return;
   }
   try {
-    const res = await window.desktop.initProjectFolders(proj.rootPath);
+    const res = await store.initFoldersForProject(proj.rootPath);
+    if (!res) return;
+    await loadDiskSubfolders();
     store.pushToast(
       res.created.length > 0
-        ? `已在 ${proj.rootPath} 创建 ${res.created.length} 个生命周期目录`
-        : `已校验 ${proj.rootPath} 下的 13 段生命周期目录完整`,
+        ? `已在 ${proj.rootPath} 按模板创建 ${res.created.length} 个目录`
+        : `已校验 ${proj.rootPath} 下的模板目录完整（共 ${folderTemplates.value.length} 个）`,
       'success'
     );
   } catch {
-    store.pushToast('初始化 13 段目录失败，请检查本地路径写入权限', 'error');
+    store.pushToast('按模板初始化目录失败，请检查本地路径写入权限', 'error');
   }
 }
 
@@ -433,7 +631,7 @@ function handleNativeDrop(event: DragEvent): void {
         </button>
         <button type="button" class="btn-secondary" @click="handleInitFolders">
           <FolderPlus :size="13" />
-          <span>初始化 13 段目录</span>
+          <span>按模板初始化目录</span>
         </button>
         <button type="button" class="btn-primary" @click="handleAddLocalFiles">
           <FilePlus2 :size="13" />
@@ -594,6 +792,55 @@ function handleNativeDrop(event: DragEvent): void {
       </div>
     </div>
 
+    <!-- Scan Failure or Truncation Inline Alert Banner -->
+    <div
+      v-if="activeProject && activeScanAlert"
+      role="alert"
+      class="panel-card"
+      :style="
+        activeScanAlert.level === 'danger'
+          ? 'border-color: var(--danger); background: var(--danger-soft); margin-bottom: 12px'
+          : 'border-color: var(--warn); background: var(--warn-soft); margin-bottom: 12px'
+      "
+    >
+      <div
+        class="panel-body padded"
+        style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap"
+      >
+        <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1">
+          <AlertTriangle
+            :size="15"
+            :style="{ color: activeScanAlert.level === 'danger' ? 'var(--danger)' : 'var(--warn)', flexShrink: 0, marginTop: '2px' }"
+          />
+          <div style="font-size: 12px; line-height: 1.5">
+            <div
+              style="font-weight: 650"
+              :style="{ color: activeScanAlert.level === 'danger' ? 'var(--danger)' : 'var(--text-primary)' }"
+            >
+              {{ activeScanAlert.title }}
+            </div>
+            <div
+              v-for="(reason, rIdx) in activeScanAlert.reasons"
+              :key="rIdx"
+              style="color: var(--text-secondary); margin-top: 2px"
+            >
+              · {{ reason }}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn-secondary"
+          style="height: 26px; font-size: 11.5px; flex-shrink: 0"
+          :disabled="scanning"
+          @click="handleSyncDirectory"
+        >
+          <RefreshCw :size="12" />
+          <span>重新扫描校验</span>
+        </button>
+      </div>
+    </div>
+
     <!-- Empty Workspace State -->
     <div v-if="!activeProject" class="panel-card">
       <div
@@ -681,11 +928,15 @@ function handleNativeDrop(event: DragEvent): void {
     </div>
 
     <!-- Mode A: Directory Opus 3-Pane Layout -->
-    <div v-else class="opus-layout">
-      <!-- Left Pane: 13 Lifecycle Directories -->
+    <div
+      v-else
+      class="opus-layout"
+      :class="{ 'inspector-open': Boolean(store.inspector) || hideRightPane }"
+    >
+      <!-- Left Pane: Merged Multi-Level Directory Tree -->
       <div class="opus-pane">
         <div class="opus-pane-head">
-          <span>生命周期目录 (13段)</span>
+          <span>项目目录树 ({{ folderTree.length }})</span>
           <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">本地根目录</span>
         </div>
         <div class="opus-pane-scroll">
@@ -723,43 +974,60 @@ function handleNativeDrop(event: DragEvent): void {
           </button>
 
           <button
-            v-for="folder in PM_LIFECYCLE_FOLDERS"
-            :key="folder"
+            v-for="node in folderTree"
+            :key="node.path"
             type="button"
             class="folder-node"
-            :class="{ active: selectedFolder === folder }"
-            @click="selectedFolder = folder"
+            :class="{ active: selectedFolder === node.path }"
+            :style="{ paddingLeft: `${8 + node.depth * 12}px` }"
+            :title="node.path"
+            @click="selectedFolder = node.path"
           >
             <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-              📁 {{ folder }}
+              {{ node.depth > 0 ? '└ ' : '' }}📁 {{ node.name }}
             </span>
             <span
               class="nav-badge tabular"
               :class="{
-                danger: folderHasIssue(folder) && folderCount(folder) > 0,
+                danger: folderHasIssue(node.path) && folderCount(node.path) > 0,
               }"
+              :style="folderCount(node.path) === 0 ? { opacity: 0.65 } : undefined"
             >
-              {{ folderCount(folder) }}
+              {{ folderCount(node.path) }}
             </span>
           </button>
         </div>
       </div>
 
       <!-- Middle Pane: File Table + Drag-Drop Zone -->
-      <div class="opus-pane">
+      <div class="opus-pane" style="min-width: 0">
         <div class="opus-pane-head">
-          <span>
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
             {{ selectedFolder === 'ALL' ? '全部生命周期目录' : selectedFolder }}
             ({{ visibleFiles.length }} 个文件)
           </span>
-          <button
-            type="button"
-            class="btn-primary"
-            style="height: 23px; font-size: 11px"
-            @click="handleAddLocalFiles"
-          >
-            + 添加本地文件引用
-          </button>
+          <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0">
+            <button
+              type="button"
+              class="btn-primary"
+              style="height: 23px; font-size: 11px; padding: 0 8px"
+              @click="handleAddLocalFiles"
+            >
+              <FilePlus2 :size="12" />
+              <span>添加本地文件引用</span>
+            </button>
+            <button
+              v-if="!store.inspector"
+              type="button"
+              class="row-icon-btn"
+              :class="{ active: !hideRightPane }"
+              :title="hideRightPane ? '展开右侧 17 项验收清单' : '隐藏右侧 17 项验收清单'"
+              @click="hideRightPane = !hideRightPane"
+            >
+              <PanelRightOpen v-if="hideRightPane" :size="14" />
+              <PanelRightClose v-else :size="14" />
+            </button>
+          </div>
         </div>
 
         <div
@@ -775,14 +1043,14 @@ function handleNativeDrop(event: DragEvent): void {
           </span>
         </div>
 
-        <div class="opus-pane-scroll" style="padding: 0">
+        <div class="opus-pane-scroll" style="padding: 0; overflow: auto">
           <table class="dense-table">
             <thead>
               <tr>
-                <th>文件名</th>
-                <th>业务关联引用 (多处共用一份)</th>
-                <th>大小 / 更新</th>
-                <th style="text-align: right">操作</th>
+                <th class="cell-wrap">文件名</th>
+                <th style="white-space: nowrap">业务关联引用</th>
+                <th style="white-space: nowrap">大小 / 更新</th>
+                <th style="text-align: right; white-space: nowrap">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -795,15 +1063,15 @@ function handleNativeDrop(event: DragEvent): void {
                   }"
                   @click="selectAndInspectFile(f)"
                 >
-                  <td>
-                    <div style="font-weight: 600; display: flex; align-items: center; gap: 6px">
-                      <span>{{ fileIconEmoji(f.ext) }}</span>
-                      <span style="word-break: break-all">{{ f.name }}</span>
+                  <td class="cell-wrap">
+                    <div style="font-weight: 600; display: flex; align-items: flex-start; gap: 6px">
+                      <span style="flex-shrink: 0">{{ fileIconEmoji(f.ext) }}</span>
+                      <span style="word-break: break-word">{{ f.name }}</span>
                     </div>
                     <div
                       v-if="f.relativePath && f.relativePath !== f.name"
                       class="mono"
-                      style="font-size: 10.5px; color: var(--text-faint); margin-top: 2px; word-break: break-all"
+                      style="font-size: 10.5px; color: var(--text-faint); margin-top: 2px; word-break: break-word"
                     >
                       {{ f.relativePath }}
                     </div>
@@ -820,10 +1088,10 @@ function handleNativeDrop(event: DragEvent): void {
                       ● 99-未归档暂存文件
                     </div>
                   </td>
-                  <td>
+                  <td style="white-space: nowrap">
                     <div style="display: flex; gap: 4px; flex-wrap: wrap">
                       <span
-                        v-for="itemId in f.linkedItems"
+                        v-for="itemId in getFileLinkedItemIds(f)"
                         :key="itemId"
                         class="item-ref-tag"
                         @click.stop="store.openInspector('item', itemId)"
@@ -834,7 +1102,7 @@ function handleNativeDrop(event: DragEvent): void {
                         验收#{{ f.acceptanceCode }}
                       </span>
                       <span
-                        v-if="f.linkedItems.length === 0 && !f.acceptanceCode"
+                        v-if="getFileLinkedItemIds(f).length === 0 && !f.acceptanceCode"
                         style="color: var(--text-faint); font-size: 11px"
                       >
                         暂无业务绑定
@@ -849,84 +1117,51 @@ function handleNativeDrop(event: DragEvent): void {
                     <div>{{ f.updatedAt.slice(5) }}</div>
                   </td>
                   <td style="text-align: right; white-space: nowrap" @click.stop>
-                    <div
-                      style="display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end"
-                    >
+                    <div class="row-icon-actions">
+                      <button
+                        v-if="f.absolutePath"
+                        type="button"
+                        class="row-icon-btn"
+                        title="在系统文件管理器中定位该文件"
+                        @click="handleRevealPath(f.absolutePath)"
+                      >
+                        <FolderOpen :size="13" />
+                      </button>
                       <button
                         v-if="f.status === 'missing'"
                         type="button"
-                        class="btn-primary"
-                        style="height: 22px; font-size: 11px; padding: 0 7px"
+                        class="row-icon-btn active"
+                        title="一键修复失联路径"
                         @click="store.relinkFile(f.id)"
                       >
-                        修复路径
+                        <Wrench :size="13" />
                       </button>
                       <button
                         v-if="f.folder === '99-未归档'"
                         type="button"
-                        class="btn-secondary"
-                        style="height: 22px; font-size: 11px; padding: 0 7px"
+                        class="row-icon-btn"
+                        style="color: var(--warn)"
+                        title="归档至 06-事项资料"
                         @click="store.archiveUnsortedFile(f.id)"
                       >
-                        归档至06
+                        <FolderInput :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 22px; font-size: 11px; padding: 0 7px"
-                        title="在硬盘上真实移动目录或重命名文件，并同步更新数据库路径"
+                        class="row-icon-btn"
+                        :class="{ active: editingFileId === f.id }"
+                        title="移动文件到其他目录 / 重命名"
                         @click="openMoveRenameEditor(f)"
                       >
-                        <Pencil :size="11" />
-                        <span>移动/重命名</span>
+                        <FolderOutput :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 22px; font-size: 11px; padding: 0 6px"
-                        title="仅移除 PM Book 关联记录，绝不删除本地硬盘原文件"
-                        @click="handleUnlinkFile(f)"
-                      >
-                        <Unlink :size="11" />
-                        <span>移除关联</span>
-                      </button>
-                      <template v-if="confirmTrashFileId === f.id">
-                        <button
-                          type="button"
-                          class="btn-primary"
-                          style="height: 22px; font-size: 11px; padding: 0 7px; background: var(--danger)"
-                          title="二次确认：将硬盘真实文件移至系统回收站并清除关联"
-                          @click="handleTrashFileClick(f)"
-                        >
-                          <Trash2 :size="11" />
-                          <span>确认移入回收站</span>
-                        </button>
-                        <button
-                          type="button"
-                          class="btn-ghost"
-                          style="height: 22px; font-size: 11px; padding: 0 5px"
-                          @click="confirmTrashFileId = null"
-                        >
-                          <X :size="11" />
-                        </button>
-                      </template>
-                      <button
-                        v-else
-                        type="button"
-                        class="btn-ghost"
-                        style="height: 22px; font-size: 11px; padding: 0 6px; color: var(--danger)"
-                        title="危险操作（需二次确认）：将硬盘真实文件移至系统回收站并清除关联"
+                        class="row-icon-btn danger"
+                        title="移至系统回收站（需弹窗确认）"
                         @click="handleTrashFileClick(f)"
                       >
-                        <Trash2 :size="11" />
-                        <span>移至回收站</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="text-btn"
-                        @click="selectAndInspectFile(f)"
-                      >
-                        QuickLook
+                        <Trash2 :size="13" />
                       </button>
                     </div>
                   </td>
@@ -951,7 +1186,7 @@ function handleNativeDrop(event: DragEvent): void {
                         class="mini-select"
                         aria-label="目标生命周期目录"
                       >
-                        <option v-for="dir in PM_LIFECYCLE_FOLDERS" :key="dir" :value="dir">
+                        <option v-for="dir in allFolderPaths" :key="dir" :value="dir">
                           {{ dir }}
                         </option>
                       </select>
@@ -998,7 +1233,7 @@ function handleNativeDrop(event: DragEvent): void {
       </div>
 
       <!-- Right Pane: 17-Item Software Acceptance Checklist + Contextual Repair/Archive Action -->
-      <div class="opus-pane">
+      <div class="opus-pane opus-pane-right">
         <div class="opus-pane-head">
           <span>📋 17 项软件验收齐套清单</span>
           <span class="pill accent tabular">

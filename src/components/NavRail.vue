@@ -1,18 +1,26 @@
 <script setup lang="ts">
 import { computed, type Component } from 'vue';
 import {
+  BarChart3,
+  CalendarDays,
   CheckSquare,
   ChevronsUpDown,
+  ClipboardList,
   Clock,
   FileText,
+  Flag,
   Folder,
   Inbox,
   LayoutDashboard,
   Menu,
   Mic,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
+  PieChart,
+  Plus,
   Settings,
+  ShieldAlert,
   Users,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
@@ -41,15 +49,35 @@ const scopedActiveCount = computed(() =>
     .filter((w) => w.status !== '已完成' && w.status !== '已终止').length
 );
 
+const archivedProjectIds = computed(() => new Set(store.archivedProjects.map((p) => p.id)));
+
 const leadProjectCount = computed(() =>
-  store.projects.filter((p) => p.myRole === '项目经理' || p.myRole === '项目负责人').length
+  store.activeProjects.filter((p) => p.myRole === '项目经理' || p.myRole === '项目负责人').length
 );
 
 const scopedMeetingLeftovers = computed(() => {
   const pid = store.activeTab.projectId;
   return store.meetings
     .filter((m) => !pid || m.projectId === pid || m.relatedProjectIds.includes(pid))
-    .reduce((sum, m) => sum + m.candidates.filter((c) => !c.confirmed).length, 0);
+    .reduce((sum, m) => sum + m.candidates.filter((c) => store.isMeetingCandidateUnresolved(c)).length, 0);
+});
+
+const scopedActiveMilestoneCount = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.milestones.filter((m) => {
+    if (m.status === '已完成') return false;
+    if (pid) return m.projectId === pid;
+    return !m.projectId || !archivedProjectIds.value.has(m.projectId);
+  }).length;
+});
+
+const scopedOpenRiskCount = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.risks.filter((r) => {
+    if (r.status === '已关闭' || r.status === '已缓解') return false;
+    if (pid) return r.projectId === pid;
+    return !r.projectId || !archivedProjectIds.value.has(r.projectId);
+  }).length;
 });
 
 const fileIssueCount = computed(() => {
@@ -74,7 +102,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
         route: 'projects',
         label: '项目矩阵',
         icon: Menu,
-        badge: store.projects.length,
+        badge: store.activeProjects.length,
       },
       {
         route: 'inbox',
@@ -82,6 +110,12 @@ const navGroups = computed<NavGroupDef[]>(() => [
         icon: Inbox,
         badge: store.signals.length > 0 ? store.signals.length : undefined,
         badgeTone: 'accent',
+      },
+      {
+        route: 'notes',
+        label: '自由笔记',
+        icon: NotebookPen,
+        badge: store.notes.length > 0 ? store.notes.length : undefined,
       },
     ],
   },
@@ -95,6 +129,19 @@ const navGroups = computed<NavGroupDef[]>(() => [
         badge: scopedActiveCount.value,
       },
       {
+        route: 'milestones',
+        label: '里程碑与阶段',
+        icon: Flag,
+        badge: scopedActiveMilestoneCount.value > 0 ? scopedActiveMilestoneCount.value : undefined,
+      },
+      {
+        route: 'risks',
+        label: '风险与问题',
+        icon: ShieldAlert,
+        badge: scopedOpenRiskCount.value > 0 ? scopedOpenRiskCount.value : undefined,
+        badgeTone: 'danger',
+      },
+      {
         route: 'meetings',
         label: '会议与纪要',
         icon: Mic,
@@ -106,6 +153,31 @@ const navGroups = computed<NavGroupDef[]>(() => [
         label: '共享人员池',
         icon: Users,
         badge: store.people.length,
+      },
+    ],
+  },
+  {
+    label: '统计分析与报告',
+    items: [
+      {
+        route: 'calendar',
+        label: '个人日历视图',
+        icon: CalendarDays,
+      },
+      {
+        route: 'hours-dashboard',
+        label: '工时数据看板',
+        icon: BarChart3,
+      },
+      {
+        route: 'project-analytics',
+        label: '项目多维分析',
+        icon: PieChart,
+      },
+      {
+        route: 'reports',
+        label: '周报与月报',
+        icon: ClipboardList,
       },
     ],
   },
@@ -164,7 +236,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
           :style="{ background: store.scopedProject ? store.scopedProject.color : 'var(--accent)' }"
         />
         <span class="scope-text">
-          {{ store.scopedProject ? store.scopedProject.name : `全部项目 (${store.projects.length})` }}
+          {{ store.scopedProject ? store.scopedProject.name : `全部项目 (${store.activeProjects.length})` }}
         </span>
         <ChevronsUpDown :size="13" style="flex-shrink: 0; color: var(--text-muted)" />
       </button>
@@ -173,12 +245,12 @@ const navGroups = computed<NavGroupDef[]>(() => [
           {{ store.scopedProject.myRole }} · {{ store.scopedProject.phase }} · 活跃 {{ scopedActiveCount }} 项
         </template>
         <template v-else>
-          我主责 {{ leadProjectCount }} · 参与 {{ Math.max(0, store.projects.length - leadProjectCount) }} · 待关注 {{ globalAttentionCount }}
+          我主责 {{ leadProjectCount }} · 参与 {{ Math.max(0, store.activeProjects.length - leadProjectCount) }}<template v-if="store.archivedProjects.length > 0"> · 归档 {{ store.archivedProjects.length }}</template> · 待关注 {{ globalAttentionCount }}
         </template>
       </div>
     </div>
 
-    <!-- Exact 9 Functional Routes (Settings lives in footer) -->
+    <!-- Functional Navigation Groups (Settings lives in footer) -->
     <nav class="nav-groups">
       <template v-for="group in navGroups" :key="group.label">
         <div class="nav-group-label">{{ group.label }}</div>
@@ -209,7 +281,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
       <div class="nav-group-label">
         <span>常用聚焦项目</span>
         <span class="tabular" style="color: var(--text-muted)">
-          {{ store.pinnedProjects.length }} / {{ store.projects.length }}
+          {{ store.pinnedProjects.length }} / {{ store.activeProjects.length }}
         </span>
       </div>
       <div class="pinned-list">
@@ -237,7 +309,8 @@ const navGroups = computed<NavGroupDef[]>(() => [
           style="color: var(--accent)"
           @click="store.newProjectModalOpen = true"
         >
-          <span>+ 新建项目</span>
+          <Plus :size="13" style="flex-shrink: 0" />
+          <span>新建项目</span>
         </button>
       </div>
     </div>

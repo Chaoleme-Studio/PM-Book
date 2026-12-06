@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue';
+import { computed, onMounted, onUnmounted, type Component } from 'vue';
 import { AlertTriangle, RotateCw } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import type { RouteKey } from '@/types/pmbook';
 
 import TitleBar from '@/components/TitleBar.vue';
 import NavRail from '@/components/NavRail.vue';
@@ -13,14 +14,22 @@ import QuickCaptureModal from '@/components/QuickCaptureModal.vue';
 import CommandPaletteModal from '@/components/CommandPaletteModal.vue';
 import NewProjectModal from '@/components/NewProjectModal.vue';
 import TerminationDialog from '@/components/TerminationDialog.vue';
+import ConfirmModal from '@/components/ConfirmModal.vue';
 import ToastStack from '@/components/ToastStack.vue';
 
 import CockpitView from '@/views/CockpitView.vue';
 import ProjectsView from '@/views/ProjectsView.vue';
 import InboxView from '@/views/InboxView.vue';
+import NotesView from '@/views/NotesView.vue';
 import ItemsView from '@/views/ItemsView.vue';
+import MilestonesView from '@/views/MilestonesView.vue';
+import RisksView from '@/views/RisksView.vue';
 import MeetingsView from '@/views/MeetingsView.vue';
 import PeopleView from '@/views/PeopleView.vue';
+import CalendarView from '@/views/CalendarView.vue';
+import HoursDashboardView from '@/views/HoursDashboardView.vue';
+import ProjectAnalyticsView from '@/views/ProjectAnalyticsView.vue';
+import ReportsView from '@/views/ReportsView.vue';
 import FilesView from '@/views/FilesView.vue';
 import ContractsView from '@/views/ContractsView.vue';
 import WorklogsView from '@/views/WorklogsView.vue';
@@ -28,13 +37,20 @@ import SettingsView from '@/views/SettingsView.vue';
 
 const store = usePmBookStore();
 
-const viewMap = {
+const viewMap: Record<RouteKey, Component> = {
   cockpit: CockpitView,
   projects: ProjectsView,
   inbox: InboxView,
+  notes: NotesView,
   items: ItemsView,
+  milestones: MilestonesView,
+  risks: RisksView,
   meetings: MeetingsView,
   people: PeopleView,
+  calendar: CalendarView,
+  'hours-dashboard': HoursDashboardView,
+  'project-analytics': ProjectAnalyticsView,
+  reports: ReportsView,
   files: FilesView,
   contracts: ContractsView,
   worklogs: WorklogsView,
@@ -81,7 +97,8 @@ function handleKeydown(e: KeyboardEvent): void {
   }
 
   if (e.key === 'Escape') {
-    if (store.quickCaptureOpen) store.quickCaptureOpen = false;
+    if (store.confirmDialog) store.closeConfirmDialog();
+    else if (store.quickCaptureOpen) store.quickCaptureOpen = false;
     else if (store.cmdPaletteOpen) store.cmdPaletteOpen = false;
     else if (store.newProjectModalOpen) store.newProjectModalOpen = false;
     else if (store.terminatingItemId) store.terminatingItemId = null;
@@ -167,6 +184,7 @@ onUnmounted(() => {
     <CommandPaletteModal />
     <NewProjectModal />
     <TerminationDialog />
+    <ConfirmModal />
 
     <!-- Toast Container -->
     <ToastStack />

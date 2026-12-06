@@ -33,15 +33,50 @@ const detectedHashStrings = computed<string[]>(() => {
   return rawText.value.match(/#([^\s，。；@#,.]+)/g) ?? [];
 });
 
+function matchPersonToken(rawToken: string): Person | undefined {
+  const token = rawToken.trim();
+  if (!token) return undefined;
+  const lower = token.toLowerCase();
+  const isExact = (p: Person): boolean =>
+    p.name.toLowerCase() === lower ||
+    p.short.toLowerCase() === lower ||
+    p.id.toLowerCase() === lower ||
+    p.name.split(/[\s(（]/)[0].toLowerCase() === lower;
+  const isFuzzy = (p: Person): boolean => p.name.toLowerCase().includes(lower);
+
+  return (
+    store.activePeople.find(isExact) ??
+    store.archivedPeople.find(isExact) ??
+    store.activePeople.find(isFuzzy) ??
+    store.archivedPeople.find(isFuzzy)
+  );
+}
+
+function matchProjectToken(rawToken: string): Project | undefined {
+  const token = rawToken.trim();
+  if (!token) return undefined;
+  const lower = token.toLowerCase();
+  const isExact = (p: Project): boolean =>
+    p.name.toLowerCase() === lower ||
+    p.code.toLowerCase() === lower ||
+    p.id.toLowerCase() === lower;
+  const isFuzzy = (p: Project): boolean =>
+    p.name.toLowerCase().includes(lower) || p.code.toLowerCase().includes(lower);
+
+  return (
+    store.activeProjects.find(isExact) ??
+    store.archivedProjects.find(isExact) ??
+    store.activeProjects.find(isFuzzy) ??
+    store.archivedProjects.find(isFuzzy)
+  );
+}
+
 const parsedMentions = computed<Person[]>(() => {
   const matches = [...rawText.value.matchAll(/@([^\s@#，。,.]+)/g)];
   const found: Person[] = [];
   const seen = new Set<string>();
   for (const m of matches) {
-    const token = m[1];
-    const person = store.people.find(
-      (p) => p.name.includes(token) || p.short === token
-    );
+    const person = matchPersonToken(m[1]);
     if (person && !seen.has(person.id)) {
       seen.add(person.id);
       found.push(person);
@@ -53,16 +88,16 @@ const parsedMentions = computed<Person[]>(() => {
 const parsedProject = computed<Project | null>(() => {
   const matches = [...rawText.value.matchAll(/#([^\s@#，。,.]+)/g)];
   for (const m of matches) {
-    const token = m[1].toLowerCase();
-    const proj = store.projects.find(
-      (p) =>
-        p.name.toLowerCase().includes(token) ||
-        p.code.toLowerCase().includes(token) ||
-        p.id.toLowerCase() === token
-    );
+    const proj = matchProjectToken(m[1]);
     if (proj) return proj;
   }
   return null;
+});
+
+const selectedArchivedProject = computed<Project | null>(() => {
+  if (!selectedProjectId.value) return null;
+  const proj = store.getProject(selectedProjectId.value);
+  return proj?.archived ? proj : null;
 });
 
 watch(parsedProject, (proj) => {
@@ -165,8 +200,11 @@ function handlePrimaryClick(): void {
         <div class="qc-options">
           <select v-model="selectedProjectId" class="mini-select" aria-label="选择归属项目">
             <option value="">暂不指定项目 (自动识别)</option>
-            <option v-for="proj in store.projects" :key="proj.id" :value="proj.id">
+            <option v-for="proj in store.activeProjects" :key="proj.id" :value="proj.id">
               {{ proj.name }}
+            </option>
+            <option v-if="selectedArchivedProject" :value="selectedArchivedProject.id">
+              {{ selectedArchivedProject.name }}（已归档）
             </option>
           </select>
 

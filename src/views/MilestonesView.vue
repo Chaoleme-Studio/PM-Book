@@ -1,0 +1,1225 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import {
+  Check,
+  Copy,
+  Flag,
+  Paperclip,
+  Pencil,
+  Plus,
+  Search,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-vue-next';
+import { usePmBookStore } from '@/stores/pmbook';
+import { parseLocalDate } from '@/utils/week';
+import type { Milestone, MilestoneStatus } from '@/types/pmbook';
+
+type StatusFilter = '全部' | MilestoneStatus;
+
+const MILESTONE_STATUSES: MilestoneStatus[] = ['未开始', '进行中', '已完成', '已延期'];
+const PHASE_PRESETS = ['立项', '需求评审', '设计评审', '提测', 'UAT', '上线', '初验', '终验', '结项'];
+
+const store = usePmBookStore();
+
+const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
+const statusFilter = ref<StatusFilter>('全部');
+const searchQuery = ref('');
+
+// Quick create form state
+const newProjectId = ref<string>(store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
+const newPhase = ref<string>('需求评审');
+const newTitle = ref<string>('');
+const newTargetDate = ref<string>(store.currentDate);
+const newOwnerId = ref<string>('U-ME');
+const newDeliverables = ref<string>('');
+const newNote = ref<string>('');
+
+// Inline edit state
+const editingId = ref<string | null>(null);
+const editProjectId = ref<string>('');
+const editPhase = ref<string>('');
+const editTitle = ref<string>('');
+const editTargetDate = ref<string>('');
+const editCompletedDate = ref<string>('');
+const editStatus = ref<MilestoneStatus>('未开始');
+const editOwnerId = ref<string>('U-ME');
+const editDeliverables = ref<string>('');
+const editFileIds = ref<string[]>([]);
+const editFileToAdd = ref<string>('');
+const editNote = ref<string>('');
+const highlightedId = ref<string | null>(null);
+
+function focusMilestoneRow(msId: string): void {
+  highlightedId.value = highlightedId.value === msId ? null : msId;
+  if (highlightedId.value) {
+    const el = document.getElementById(`ms-row-${msId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+// Color rail fill strictly for the contiguous completed prefix from node 0 so out-of-order completion never misleads!
+function getGroupProgressPercent(items: Milestone[]): number {
+  if (items.length === 0) return 0;
+  let contiguousDone = 0;
+  for (const m of items) {
+    if (m.status === '已完成') contiguousDone += 1;
+    else break;
+  }
+  if (contiguousDone === 0) return 0;
+  if (items.length === 1) return 100;
+  if (contiguousDone >= items.length) return 100;
+  return Math.round(((contiguousDone - 1) / (items.length - 1)) * 100);
+}
+
+function getProjectFiles(pid: string) {
+  if (!pid) return store.files;
+  return store.files.filter((f) => f.projectId === pid);
+}
+
+function getUnlinkedProjectFiles(pid: string) {
+  const linked = new Set(editFileIds.value);
+  return getProjectFiles(pid).filter((f) => !linked.has(f.id));
+}
+
+function handleAddEditFile(): void {
+  const fid = editFileToAdd.value;
+  if (!fid) return;
+  if (!editFileIds.value.includes(fid)) {
+    editFileIds.value.push(fid);
+  }
+  editFileToAdd.value = '';
+}
+
+function removeEditFile(fileId: string): void {
+  editFileIds.value = editFileIds.value.filter((id) => id !== fileId);
+}
+
+const scopedProj = computed(() => store.scopedProject);
+const today = computed(() => store.currentDate);
+
+const newProjectOptions = computed(() => {
+  const active = store.activeProjects;
+  if (!newProjectId.value || active.some((p) => p.id === newProjectId.value)) {
+    return active;
+  }
+  const cur = store.projects.find((p) => p.id === newProjectId.value);
+  return cur ? [cur, ...active] : active;
+});
+
+const editProjectOptions = computed(() => {
+  const active = store.activeProjects;
+  const origPid = store.milestones.find((m) => m.id === editingId.value)?.projectId;
+  const extraIds = [origPid, editProjectId.value].filter(
+    (pid): pid is string => Boolean(pid) && !active.some((p) => p.id === pid)
+  );
+  const extras = [...new Set(extraIds)]
+    .map((pid) => store.projects.find((p) => p.id === pid))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  return [...extras, ...active];
+});
+
+const editOwnerOptions = computed(() => {
+  const active = store.activePeople;
+  const origOwnerId = store.milestones.find((m) => m.id === editingId.value)?.ownerId;
+  const extraIds = [origOwnerId, editOwnerId.value].filter(
+    (uid): uid is string => Boolean(uid) && !active.some((p) => p.id === uid)
+  );
+  const extras = [...new Set(extraIds)]
+    .map((uid) => store.people.find((p) => p.id === uid))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  return [...extras, ...active];
+});
+
+watch(
+  () => [editingId.value, editProjectId.value] as const,
+  ([curId, nextPid], [prevId, prevPid]) => {
+    if (curId && curId === prevId && nextPid !== prevPid) {
+      const validIds = new Set(getProjectFiles(nextPid).map((f) => f.id));
+      editFileIds.value = editFileIds.value.filter((fid) => validIds.has(fid));
+      editFileToAdd.value = '';
+    }
+  }
+);
+
+watch(
+  () => [editingId.value, editStatus.value] as const,
+  ([curId, nextStatus], [prevId, prevStatus]) => {
+    if (curId && curId === prevId && nextStatus !== prevStatus && nextStatus !== '已完成') {
+      editCompletedDate.value = '';
+    }
+  }
+);
+
+watch(
+  () => store.activeTab.projectId,
+  (pid) => {
+    selectedProjectFilter.value = pid ?? 'ALL';
+  }
+);
+
+watch(
+  () => [store.scopedProject?.id, selectedProjectFilter.value, store.activeProjects.length, store.projects.length],
+  () => {
+    if (selectedProjectFilter.value !== 'ALL') {
+      newProjectId.value = selectedProjectFilter.value;
+    } else if (store.scopedProject) {
+      newProjectId.value = store.scopedProject.id;
+    } else if (!newProjectId.value || !store.activeProjects.some((p) => p.id === newProjectId.value)) {
+      newProjectId.value = store.activeProjects[0]?.id ?? '';
+    }
+  }
+);
+
+function statusTone(status: MilestoneStatus): string {
+  if (status === '已完成') return 'ok';
+  if (status === '进行中') return 'accent';
+  if (status === '已延期') return 'danger';
+  return 'slate';
+}
+
+function getDaysDelta(targetDate: string): number | null {
+  const target = parseLocalDate(targetDate);
+  const refDt = parseLocalDate(today.value);
+  if (!target || !refDt) return null;
+  return Math.round((target.getTime() - refDt.getTime()) / 86400000);
+}
+
+function getCountdownBadge(ms: Milestone): { label: string; tone: string } {
+  if (ms.status === '已完成') {
+    return {
+      label: ms.completedDate ? `完成于 ${ms.completedDate}` : '已达成',
+      tone: 'ok',
+    };
+  }
+  const delta = getDaysDelta(ms.targetDate);
+  if (delta === null) return { label: '日期待定', tone: 'slate' };
+  if (delta < 0) return { label: `已逾期 ${Math.abs(delta)} 天`, tone: 'danger' };
+  if (delta === 0) return { label: '今日到期', tone: 'warn' };
+  if (delta <= 7) return { label: `剩余 ${delta} 天`, tone: 'warn' };
+  return { label: `剩余 ${delta} 天`, tone: 'slate' };
+}
+
+const projectScopedMilestones = computed<Milestone[]>(() => {
+  const list =
+    selectedProjectFilter.value === 'ALL'
+      ? store.milestones
+      : store.milestones.filter((m) => m.projectId === selectedProjectFilter.value);
+  return [...list].sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+});
+
+const statusCounts = computed(() => {
+  const base = projectScopedMilestones.value;
+  return {
+    all: base.length,
+    未开始: base.filter((m) => m.status === '未开始').length,
+    进行中: base.filter((m) => m.status === '进行中').length,
+    已完成: base.filter((m) => m.status === '已完成').length,
+    已延期: base.filter((m) => m.status === '已延期').length,
+  };
+});
+
+const overdueCount = computed(
+  () =>
+    projectScopedMilestones.value.filter(
+      (m) => m.status !== '已完成' && (getDaysDelta(m.targetDate) ?? 0) < 0
+    ).length
+);
+
+const filteredMilestones = computed<Milestone[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return projectScopedMilestones.value.filter((m) => {
+    if (statusFilter.value !== '全部' && m.status !== statusFilter.value) return false;
+    if (q) {
+      const hay = `${m.id} ${m.phase} ${m.title} ${m.deliverables} ${m.note}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+});
+
+interface TimelineGroup {
+  projectId: string;
+  projectName: string;
+  projectColor: string;
+  projectPhase: string;
+  items: Milestone[];
+  completedCount: number;
+}
+
+const timelineGroups = computed<TimelineGroup[]>(() => {
+  const map = new Map<string, Milestone[]>();
+  for (const m of filteredMilestones.value) {
+    const key = m.projectId || 'UNASSIGNED';
+    if (!map.has(key)) map.set(key, []);
+    map.get(key)!.push(m);
+  }
+  const groups: TimelineGroup[] = [];
+  for (const [pid, items] of map.entries()) {
+    const proj = pid === 'UNASSIGNED' ? null : store.getProject(pid);
+    const sorted = [...items].sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+    groups.push({
+      projectId: pid,
+      projectName: proj ? proj.name : '跨项目通用里程碑',
+      projectColor: proj ? proj.color : 'var(--accent)',
+      projectPhase: proj ? proj.phase : '全局阶段',
+      items: sorted,
+      completedCount: sorted.filter((x) => x.status === '已完成').length,
+    });
+  }
+  return groups;
+});
+
+const canCreate = computed(
+  () => newTitle.value.trim().length > 0 && (newProjectId.value.length > 0 || store.activeProjects.length === 0)
+);
+
+function submitCreate(): void {
+  const title = newTitle.value.trim();
+  if (!title) return;
+  store.createMilestone({
+    projectId: newProjectId.value,
+    phase: newPhase.value.trim() || '阶段交付',
+    title,
+    targetDate: newTargetDate.value || today.value,
+    ownerId: newOwnerId.value || 'U-ME',
+    deliverables: newDeliverables.value.trim(),
+    note: newNote.value.trim(),
+  });
+  newTitle.value = '';
+  newDeliverables.value = '';
+  newNote.value = '';
+}
+
+function handleStatusChange(ms: Milestone, event: Event): void {
+  const nextStatus = (event.target as HTMLSelectElement).value as MilestoneStatus;
+  store.updateMilestone(ms.id, {
+    status: nextStatus,
+    completedDate: nextStatus === '已完成' ? ms.completedDate || today.value : undefined,
+  });
+}
+
+function quickComplete(ms: Milestone): void {
+  if (ms.status === '已完成') return;
+  store.updateMilestone(ms.id, {
+    status: '已完成',
+    completedDate: today.value,
+  });
+}
+
+function startEdit(ms: Milestone): void {
+  editingId.value = ms.id;
+  editProjectId.value = ms.projectId;
+  editPhase.value = ms.phase;
+  editTitle.value = ms.title;
+  editTargetDate.value = ms.targetDate;
+  editCompletedDate.value = ms.completedDate ?? '';
+  editStatus.value = ms.status;
+  editOwnerId.value = ms.ownerId;
+  editDeliverables.value = ms.deliverables;
+  editFileIds.value = [...(ms.fileIds ?? [])];
+  editFileToAdd.value = '';
+  editNote.value = ms.note;
+}
+
+function cancelEdit(): void {
+  editingId.value = null;
+}
+
+function saveEdit(msId: string): void {
+  const title = editTitle.value.trim();
+  if (!title) {
+    store.pushToast('里程碑名称不能为空', 'warn');
+    return;
+  }
+  store.updateMilestone(msId, {
+    projectId: editProjectId.value,
+    phase: editPhase.value.trim() || '阶段交付',
+    title,
+    targetDate: editTargetDate.value || today.value,
+    status: editStatus.value,
+    completedDate: editStatus.value === '已完成' ? editCompletedDate.value || today.value : undefined,
+    ownerId: editOwnerId.value || 'U-ME',
+    deliverables: editDeliverables.value.trim(),
+    fileIds: [...editFileIds.value],
+    note: editNote.value.trim(),
+  });
+  editingId.value = null;
+}
+
+function confirmDelete(ms: Milestone): void {
+  store.openConfirmDialog({
+    title: `删除里程碑 ${ms.id}`,
+    message: `确定要删除里程碑「${ms.title}」吗？该操作无法恢复。`,
+    confirmText: '确认删除',
+    danger: true,
+    onConfirm: () => {
+      if (editingId.value === ms.id) editingId.value = null;
+      store.deleteMilestone(ms.id);
+    },
+  });
+}
+
+const cliExampleCmd = computed(() => {
+  const pid = selectedProjectFilter.value !== 'ALL' ? selectedProjectFilter.value : store.projects[0]?.id || 'P-001';
+  return `pnpm run pmbook -- milestones create --project ${pid} --title "..." --date 2026-12-30`;
+});
+
+async function copyCliCommand(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(cliExampleCmd.value);
+    store.pushToast('已复制 CLI 批量录入示例命令', 'success');
+  } catch {
+    store.pushToast('复制失败，请手动选中命令文本复制', 'warn');
+  }
+}
+</script>
+
+<template>
+  <div>
+    <!-- View Header -->
+    <div class="view-header">
+      <div>
+        <div class="view-title-row">
+          <h1 class="view-title">
+            {{ scopedProj ? `${scopedProj.name} · 里程碑与阶段时间轴` : '跨项目里程碑与阶段时间轴' }}
+          </h1>
+          <span class="pill accent tabular">进行/待办 {{ statusCounts['未开始'] + statusCounts['进行中'] + statusCounts['已延期'] }}</span>
+          <span v-if="overdueCount > 0" class="pill danger tabular">逾期未闭环 {{ overdueCount }}</span>
+          <span class="pill ok tabular">已完成 {{ statusCounts['已完成'] }}</span>
+          <button
+            v-if="scopedProj"
+            type="button"
+            class="text-btn"
+            @click="store.navigate('milestones', null)"
+          >
+            切回全部项目
+          </button>
+        </div>
+        <p class="view-subtitle">
+          按项目与关键阶段追踪初验、终验、UAT 与上线卡点；支持阶段时间轴可视化预览、行内状态切换与批量导入。
+        </p>
+      </div>
+
+      <div class="view-toolbar">
+        <div style="position: relative; display: inline-flex; align-items: center">
+          <Search :size="13" style="position: absolute; left: 8px; color: var(--text-muted); pointer-events: none" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="mini-input"
+            style="width: 190px; padding-left: 26px"
+            placeholder="检索阶段 / 标题 / 交付物..."
+          />
+        </div>
+        <select v-model="selectedProjectFilter" class="mini-select" aria-label="按项目筛选">
+          <option value="ALL">全部项目 ({{ store.projects.length }})</option>
+          <option v-for="p in store.projects" :key="p.id" :value="p.id">
+            {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Status Filter Strip -->
+    <div
+      style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap"
+    >
+      <div class="seg-group" role="tablist" aria-label="里程碑状态筛选">
+        <button
+          type="button"
+          class="seg-btn"
+          :class="{ active: statusFilter === '全部' }"
+          @click="statusFilter = '全部'"
+        >
+          全部 ({{ statusCounts.all }})
+        </button>
+        <button
+          v-for="st in MILESTONE_STATUSES"
+          :key="st"
+          type="button"
+          class="seg-btn"
+          :class="{ active: statusFilter === st }"
+          @click="statusFilter = st"
+        >
+          {{ st }} ({{ statusCounts[st] }})
+        </button>
+      </div>
+
+      <!-- Helpful AI Batch CLI Tip -->
+      <div
+        style="
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 4px 9px;
+          border-radius: var(--radius-sm);
+          background: var(--bg-surface-2);
+          border: 1px solid var(--border-hairline);
+          font-size: 11.5px;
+          color: var(--text-secondary);
+          max-width: 100%;
+        "
+      >
+        <Terminal :size="13" style="color: var(--accent); flex-shrink: 0" />
+        <span>AI 可从 Excel 批量导入：</span>
+        <code class="mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+          {{ cliExampleCmd }}
+        </code>
+        <button
+          type="button"
+          class="row-icon-btn"
+          title="复制 CLI 示例命令"
+          aria-label="复制 CLI 示例命令"
+          @click="copyCliCommand"
+        >
+          <Copy :size="12" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Quick Create Form -->
+    <form class="panel-card" @submit.prevent="submitCreate">
+      <div class="panel-head">
+        <div class="panel-title">
+          <Plus :size="14" style="color: var(--accent)" />
+          <span>快速新增里程碑节点</span>
+        </div>
+        <span style="font-size: 11px; color: var(--text-muted)">
+          创建后自动按目标日期归入对应项目阶段时间轴
+        </span>
+      </div>
+      <div
+        class="panel-body padded"
+        style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center"
+      >
+        <select v-model="newProjectId" class="mini-select" style="width: 165px" aria-label="归属项目">
+          <option v-if="newProjectOptions.length === 0" value="">暂无项目</option>
+          <option v-for="p in newProjectOptions" :key="p.id" :value="p.id">
+            {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+          </option>
+        </select>
+
+        <input
+          v-model="newPhase"
+          type="text"
+          list="milestone-phase-presets"
+          class="mini-input"
+          style="width: 120px"
+          placeholder="阶段 (如 UAT)"
+          aria-label="项目阶段"
+        />
+        <datalist id="milestone-phase-presets">
+          <option v-for="ph in PHASE_PRESETS" :key="ph" :value="ph" />
+        </datalist>
+
+        <input
+          v-model="newTitle"
+          type="text"
+          class="mini-input"
+          style="flex: 1.4; min-width: 200px"
+          placeholder="里程碑名称（如：完成全量UAT签字与二期初验）*"
+          aria-label="里程碑名称"
+        />
+
+        <input
+          v-model="newTargetDate"
+          type="date"
+          class="mini-input mono tabular"
+          style="width: 134px"
+          aria-label="目标日期"
+        />
+
+        <select v-model="newOwnerId" class="mini-select" style="width: 108px" aria-label="责任人">
+          <option v-for="u in store.activePeople" :key="u.id" :value="u.id">
+            {{ u.name }}
+          </option>
+        </select>
+
+        <input
+          v-model="newDeliverables"
+          type="text"
+          class="mini-input"
+          style="flex: 1; min-width: 170px"
+          placeholder="核心交付物（可选，如：初验报告、测试报告）"
+          aria-label="交付物"
+        />
+
+        <input
+          v-model="newNote"
+          type="text"
+          class="mini-input"
+          style="flex: 0.9; min-width: 140px"
+          placeholder="备注/关联条款（可选）"
+          aria-label="备注"
+        />
+
+        <button type="submit" class="btn-primary" :disabled="!canCreate">
+          <Flag :size="13" />
+          <span>创建里程碑</span>
+        </button>
+      </div>
+    </form>
+
+    <!-- PPT-Style Executive Horizontal Milestone Roadmap (No Repetitive Boxes) -->
+    <div v-if="timelineGroups.length > 0" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px">
+      <div v-for="grp in timelineGroups" :key="grp.projectId" class="panel-card" style="margin-bottom: 0">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span class="tab-proj-dot" :style="{ background: grp.projectColor }" />
+            <span>{{ grp.projectName }}</span>
+            <span class="pill slate pill-square">{{ grp.projectPhase }}</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px">
+            <div class="ppt-progress-wrap">
+              <div class="ppt-progress-bar">
+                <div
+                  class="ppt-progress-fill"
+                  :style="{
+                    width: `${grp.items.length ? Math.round((grp.completedCount / grp.items.length) * 100) : 0}%`,
+                    background: grp.projectColor,
+                  }"
+                />
+              </div>
+              <span class="mono tabular" style="font-size: 11px; color: var(--text-muted)">
+                {{ grp.completedCount }}/{{ grp.items.length }} ·
+                {{ grp.items.length ? Math.round((grp.completedCount / grp.items.length) * 100) : 0 }}%
+              </span>
+            </div>
+            <button
+              v-if="grp.projectId !== 'UNASSIGNED' && selectedProjectFilter === 'ALL'"
+              type="button"
+              class="text-btn"
+              @click="store.openInNewTab('milestones', grp.projectId)"
+            >
+              聚焦此项目
+            </button>
+          </div>
+        </div>
+
+        <div class="panel-body" style="padding: 14px 18px 16px">
+          <div class="ppt-roadmap-scroll">
+            <div
+              class="ppt-roadmap-stage"
+              :style="{ minWidth: `${Math.max(grp.items.length * 176, 560)}px` }"
+            >
+              <!-- Center Rail -->
+              <div class="ppt-rail-base" />
+              <div
+                class="ppt-rail-done"
+                :style="{
+                  width: `${getGroupProgressPercent(grp.items)}%`,
+                  background: grp.projectColor,
+                }"
+              />
+
+              <!-- Staggered Milestone Nodes -->
+              <div class="ppt-nodes-row">
+                <button
+                  v-for="(ms, idx) in grp.items"
+                  :key="ms.id"
+                  type="button"
+                  class="ppt-node"
+                  :class="[
+                    idx % 2 === 0 ? 'pos-top' : 'pos-bottom',
+                    `st-${statusTone(ms.status)}`,
+                    { 'is-selected': highlightedId === ms.id },
+                  ]"
+                  :title="`${ms.id} · ${ms.phase} · ${ms.title}（${ms.targetDate}，${ms.status}${ms.deliverables ? ` · 交付物：${ms.deliverables}` : ''}）`"
+                  @click="focusMilestoneRow(ms.id)"
+                >
+                  <!-- Top Slot (visible for even indices) -->
+                  <div class="ppt-slot ppt-slot-top">
+                    <template v-if="idx % 2 === 0">
+                      <div class="ppt-callout">
+                        <div class="ppt-date-line">
+                          <span class="mono tabular ppt-date">{{ ms.targetDate }}</span>
+                          <span class="ppt-mini-tag" :class="`tone-${getCountdownBadge(ms).tone}`">
+                            {{ getCountdownBadge(ms).label }}
+                          </span>
+                        </div>
+                        <div class="ppt-title">{{ ms.title }}</div>
+                        <div class="ppt-phase-sub">{{ ms.phase || '阶段节点' }} · {{ store.getPerson(ms.ownerId).name }}</div>
+                      </div>
+                      <span class="ppt-stem" />
+                    </template>
+                  </div>
+
+                  <!-- Center Axis Medallion -->
+                  <div class="ppt-medallion">
+                    <Check v-if="ms.status === '已完成'" :size="13" :stroke-width="2.8" />
+                    <span v-else-if="ms.status === '已延期'" class="ppt-medallion-bang">!</span>
+                    <span v-else-if="ms.status === '进行中'" class="ppt-medallion-dot" />
+                    <span v-else class="ppt-medallion-num tabular">{{ idx + 1 }}</span>
+                  </div>
+
+                  <!-- Bottom Slot (visible for odd indices) -->
+                  <div class="ppt-slot ppt-slot-bottom">
+                    <template v-if="idx % 2 === 1">
+                      <span class="ppt-stem" />
+                      <div class="ppt-callout">
+                        <div class="ppt-date-line">
+                          <span class="mono tabular ppt-date">{{ ms.targetDate }}</span>
+                          <span class="ppt-mini-tag" :class="`tone-${getCountdownBadge(ms).tone}`">
+                            {{ getCountdownBadge(ms).label }}
+                          </span>
+                        </div>
+                        <div class="ppt-title">{{ ms.title }}</div>
+                        <div class="ppt-phase-sub">{{ ms.phase || '阶段节点' }} · {{ store.getPerson(ms.ownerId).name }}</div>
+                      </div>
+                    </template>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full Adaptive Table -->
+    <div class="panel-card">
+      <div class="panel-head">
+        <div class="panel-title">
+          <Flag :size="14" style="color: var(--accent)" />
+          <span>里程碑明细台账 ({{ filteredMilestones.length }} 条)</span>
+        </div>
+        <span style="font-size: 11px; color: var(--text-muted)">
+          支持行内变更状态、快捷完工与全字段编辑
+        </span>
+      </div>
+
+      <div class="dense-table-wrap">
+        <table class="dense-table">
+          <thead>
+            <tr>
+              <th>编号</th>
+              <th>归属项目</th>
+              <th>阶段</th>
+              <th class="cell-wrap">里程碑名称</th>
+              <th>目标日期与倒计时</th>
+              <th>状态 (可内联切换)</th>
+              <th>责任人</th>
+              <th class="cell-wrap">交付物与备注</th>
+              <th style="text-align: right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-if="filteredMilestones.length > 0">
+              <tr
+                v-for="ms in filteredMilestones"
+                :id="`ms-row-${ms.id}`"
+                :key="ms.id"
+                :style="
+                  editingId === ms.id || highlightedId === ms.id
+                    ? { background: 'var(--bg-active)', cursor: 'default' }
+                    : { cursor: 'default' }
+                "
+              >
+                <template v-if="editingId === ms.id">
+                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ ms.id }}</td>
+                  <td>
+                    <select v-model="editProjectId" class="mini-select" style="width: 130px; height: 25px; font-size: 11.5px">
+                      <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
+                        {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+                      </option>
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      v-model="editPhase"
+                      type="text"
+                      list="milestone-phase-presets"
+                      class="mini-input"
+                      style="width: 96px; height: 25px; font-size: 11.5px"
+                    />
+                  </td>
+                  <td class="cell-wrap">
+                    <input
+                      v-model="editTitle"
+                      type="text"
+                      class="mini-input"
+                      style="width: 100%; height: 26px; font-size: 12px"
+                    />
+                  </td>
+                  <td>
+                    <div style="display: flex; flex-direction: column; gap: 4px">
+                      <input
+                        v-model="editTargetDate"
+                        type="date"
+                        class="mini-input mono tabular"
+                        style="width: 126px; height: 25px; font-size: 11.5px"
+                        title="目标日期"
+                        aria-label="目标日期"
+                      />
+                      <div style="display: flex; align-items: center; gap: 3px">
+                        <input
+                          v-model="editCompletedDate"
+                          type="date"
+                          class="mini-input mono"
+                          style="width: 126px; height: 24px; font-size: 11px"
+                          title="实际完成日期（选填）"
+                          aria-label="实际完成日期（选填）"
+                        />
+                        <button
+                          v-if="editCompletedDate"
+                          type="button"
+                          class="row-icon-btn"
+                          style="width: 20px; height: 20px"
+                          title="清空实际完成日期"
+                          aria-label="清空实际完成日期"
+                          @click="editCompletedDate = ''"
+                        >
+                          <X :size="11" />
+                        </button>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <select
+                      v-model="editStatus"
+                      class="inline-status-select pill"
+                      :class="statusTone(editStatus)"
+                    >
+                      <option v-for="st in MILESTONE_STATUSES" :key="st" :value="st">{{ st }}</option>
+                    </select>
+                  </td>
+                  <td>
+                    <select v-model="editOwnerId" class="mini-select" style="width: 94px; height: 25px; font-size: 11.5px">
+                      <option v-for="u in editOwnerOptions" :key="u.id" :value="u.id">
+                        {{ u.name }}{{ u.archived ? ' (已停用)' : '' }}
+                      </option>
+                    </select>
+                  </td>
+                  <td class="cell-wrap">
+                    <div style="display: flex; flex-direction: column; gap: 4px">
+                      <input
+                        v-model="editDeliverables"
+                        type="text"
+                        class="mini-input"
+                        style="width: 100%; height: 24px; font-size: 11.5px"
+                        placeholder="交付物"
+                      />
+                      <input
+                        v-model="editNote"
+                        type="text"
+                        class="mini-input"
+                        style="width: 100%; height: 24px; font-size: 11.5px"
+                        placeholder="备注"
+                      />
+                      <div
+                        v-if="getProjectFiles(editProjectId).length > 0 || editFileIds.length > 0"
+                        style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; align-items: center"
+                      >
+                        <span
+                          v-for="fid in editFileIds"
+                          :key="fid"
+                          class="pill accent pill-square"
+                          style="font-size: 10px; padding: 1px 6px; display: inline-flex; align-items: center; gap: 3px"
+                        >
+                          <Paperclip :size="10" />
+                          <span>{{ store.files.find((f) => f.id === fid)?.name || `${fid} (已移除)` }}</span>
+                          <button
+                            type="button"
+                            style="border: none; background: transparent; padding: 0; color: inherit; cursor: pointer; line-height: 1"
+                            title="取消关联该文件"
+                            aria-label="取消关联该文件"
+                            @click="removeEditFile(fid)"
+                          >
+                            ×
+                          </button>
+                        </span>
+                        <select
+                          v-if="getUnlinkedProjectFiles(editProjectId).length > 0"
+                          v-model="editFileToAdd"
+                          class="mini-select"
+                          style="height: 22px; font-size: 10.5px; max-width: 190px"
+                          aria-label="关联验收文件"
+                          @change="handleAddEditFile"
+                        >
+                          <option value="">+ 关联验收文件 ({{ getUnlinkedProjectFiles(editProjectId).length }})...</option>
+                          <option v-for="f in getUnlinkedProjectFiles(editProjectId)" :key="f.id" :value="f.id">
+                            {{ f.folder }} / {{ f.name }}
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+                  </td>
+                  <td style="text-align: right">
+                    <div class="row-icon-actions">
+                      <button
+                        type="button"
+                        class="row-icon-btn active"
+                        title="保存修改"
+                        aria-label="保存修改"
+                        @click="saveEdit(ms.id)"
+                      >
+                        <Check :size="13" />
+                      </button>
+                      <button
+                        type="button"
+                        class="row-icon-btn"
+                        title="取消编辑"
+                        aria-label="取消编辑"
+                        @click="cancelEdit"
+                      >
+                        <X :size="13" />
+                      </button>
+                    </div>
+                  </td>
+                </template>
+
+                <template v-else>
+                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ ms.id }}</td>
+                  <td>
+                    <div v-if="store.getProject(ms.projectId)" style="display: inline-flex; align-items: center; gap: 6px">
+                      <span class="tab-proj-dot" :style="{ background: store.getProject(ms.projectId)?.color }" />
+                      <span style="font-weight: 550">{{ store.getProject(ms.projectId)?.name }}</span>
+                    </div>
+                    <span v-else style="color: var(--text-muted)">通用里程碑</span>
+                  </td>
+                  <td>
+                    <span class="pill slate pill-square">{{ ms.phase || '阶段' }}</span>
+                  </td>
+                  <td class="cell-wrap">
+                    <div style="font-weight: 600">{{ ms.title }}</div>
+                  </td>
+                  <td class="tabular">
+                    <div class="mono" style="font-size: 12px">{{ ms.targetDate }}</div>
+                    <div style="margin-top: 2px">
+                      <span class="pill" :class="getCountdownBadge(ms).tone">
+                        {{ getCountdownBadge(ms).label }}
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <select
+                      class="inline-status-select pill"
+                      :class="statusTone(ms.status)"
+                      :value="ms.status"
+                      @change="handleStatusChange(ms, $event)"
+                    >
+                      <option v-for="st in MILESTONE_STATUSES" :key="st" :value="st">{{ st }}</option>
+                    </select>
+                  </td>
+                  <td style="font-size: 12px">{{ store.getPerson(ms.ownerId).name }}</td>
+                  <td class="cell-wrap">
+                    <div v-if="ms.deliverables" style="font-size: 12px">{{ ms.deliverables }}</div>
+                    <div v-if="ms.note" style="font-size: 11px; color: var(--text-muted); margin-top: 2px">{{ ms.note }}</div>
+                    <div
+                      v-if="(ms.fileIds ?? []).length > 0"
+                      style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px"
+                    >
+                      <button
+                        v-for="fid in ms.fileIds"
+                        :key="fid"
+                        type="button"
+                        class="pill accent pill-square"
+                        style="cursor: pointer; border: none; font-size: 10.5px; display: inline-flex; align-items: center; gap: 3px"
+                        @click="store.openInspector('file', fid)"
+                      >
+                        <Paperclip :size="10" />
+                        <span>{{ store.files.find((f) => f.id === fid)?.name || fid }}</span>
+                      </button>
+                    </div>
+                    <span v-if="!ms.deliverables && !ms.note && !(ms.fileIds ?? []).length" style="color: var(--text-faint)">—</span>
+                  </td>
+                  <td style="text-align: right">
+                    <div class="row-icon-actions">
+                      <button
+                        v-if="ms.status !== '已完成'"
+                        type="button"
+                        class="row-icon-btn"
+                        title="标记为已完成"
+                        aria-label="标记为已完成"
+                        @click="quickComplete(ms)"
+                      >
+                        <Check :size="13" style="color: var(--ok)" />
+                      </button>
+                      <button
+                        type="button"
+                        class="row-icon-btn"
+                        title="编辑里程碑"
+                        aria-label="编辑里程碑"
+                        @click="startEdit(ms)"
+                      >
+                        <Pencil :size="13" />
+                      </button>
+                      <button
+                        type="button"
+                        class="row-icon-btn danger"
+                        title="删除里程碑"
+                        aria-label="删除里程碑"
+                        @click="confirmDelete(ms)"
+                      >
+                        <Trash2 :size="13" />
+                      </button>
+                    </div>
+                  </td>
+                </template>
+              </tr>
+            </template>
+
+            <tr v-else>
+              <td colspan="9" style="text-align: center; padding: 32px 16px; color: var(--text-muted); cursor: default">
+                当前筛选条件下暂无里程碑记录。可在上方表单快速创建，或通过 CLI 从 Excel 批量导入。
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.ppt-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ppt-progress-bar {
+  width: 88px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--bg-surface-3);
+  overflow: hidden;
+}
+
+.ppt-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.ppt-roadmap-scroll {
+  overflow-x: auto;
+  padding: 2px 2px 4px;
+}
+
+.ppt-roadmap-stage {
+  position: relative;
+  padding: 4px 12px;
+}
+
+.ppt-rail-base,
+.ppt-rail-done {
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  top: 50%;
+  height: 2.5px;
+  transform: translateY(-50%);
+  border-radius: 99px;
+  pointer-events: none;
+}
+
+.ppt-rail-base {
+  background: var(--border-strong);
+  opacity: 0.65;
+}
+
+.ppt-rail-done {
+  right: auto;
+  max-width: calc(100% - 88px);
+  opacity: 0.9;
+  transition: width 0.25s ease;
+}
+
+.ppt-nodes-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ppt-node {
+  flex: 1 1 0;
+  min-width: 148px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: transparent;
+  border: none;
+  padding: 0 4px;
+  cursor: pointer;
+  color: inherit;
+  text-align: center;
+  font-family: inherit;
+}
+
+.ppt-slot {
+  height: 76px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ppt-slot-top {
+  justify-content: flex-end;
+}
+
+.ppt-slot-bottom {
+  justify-content: flex-start;
+}
+
+.ppt-stem {
+  width: 1.5px;
+  height: 14px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.ppt-node:hover .ppt-stem,
+.ppt-node.is-selected .ppt-stem {
+  background: var(--accent);
+}
+
+.ppt-callout {
+  max-width: 176px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.14s ease;
+}
+
+.ppt-node:hover .ppt-callout {
+  background: var(--bg-surface-2);
+}
+
+.ppt-node.is-selected .ppt-callout {
+  background: var(--bg-active);
+}
+
+.ppt-date-line {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ppt-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.ppt-mini-tag {
+  font-size: 10px;
+  font-weight: 550;
+  padding: 0 5px;
+  border-radius: 99px;
+  line-height: 16px;
+}
+
+.ppt-mini-tag.tone-ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.ppt-mini-tag.tone-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.ppt-mini-tag.tone-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.ppt-mini-tag.tone-slate {
+  color: var(--text-muted);
+  background: var(--bg-surface-2);
+}
+
+.ppt-title {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.3;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.ppt-phase-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ppt-medallion {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  border: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  box-shadow: 0 0 0 3px var(--bg-surface);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.ppt-node:hover .ppt-medallion {
+  transform: scale(1.1);
+}
+
+.ppt-node.st-ok .ppt-medallion {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+
+.ppt-node.st-accent .ppt-medallion {
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  border-width: 2.5px;
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.ppt-node.st-danger .ppt-medallion {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  box-shadow: 0 0 0 4px var(--danger-soft);
+}
+
+.ppt-node.is-selected .ppt-medallion {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 5px var(--accent-soft);
+}
+
+.ppt-medallion-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.ppt-medallion-bang {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.ppt-medallion-num {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+}
+</style>

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { Bell, Moon, Plus, Search, Sparkles, Sun, Terminal } from 'lucide-vue-next';
+import { Bell, FolderPlus, Moon, Plus, Search, Sparkles, Sun, Terminal } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 
 const store = usePmBookStore();
 const isMac = window.desktop?.platform === 'darwin';
 
 function selectTab(tabId: string): void {
-  store.activeTabId = tabId;
+  store.selectTab(tabId);
 }
 
 function toggleNotifications(): void {
@@ -104,7 +104,7 @@ function toggleNotifications(): void {
         title="新建项目并映射本地目录"
         @click="store.newProjectModalOpen = true"
       >
-        <Plus :size="13" />
+        <FolderPlus :size="13" />
         <span>新建项目</span>
       </button>
 

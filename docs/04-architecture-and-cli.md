@@ -12,7 +12,7 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                          Renderer Process (Sandbox)                         │
 │  Vue 3.5 + TypeScript 5.9 + Vite 8 + Pinia 3 + Reka UI + 原生 CSS Tokens    │
-│  • 10 大 UI 模块 / 多标签页 / 右侧检查器抽屉 / ⌘K / ⌃Space / 浅色与暗黑主题   │
+│  • 业务页面 / 多标签页 / 右侧检查器 / ⌘K / 窗口内速记 / 浅色与暗黑主题       │
 │  • 仅通过 window.desktop (Typed Bridge) 与主进程通信，严禁直接访问 Node API   │
 └───────────────────────────────────────┬─────────────────────────────────────┘
                                         │ contextBridge (IPC Invoke / Events)
@@ -32,7 +32,7 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
 ┌───────────────────────────────────────▼─────────────────────────────────────┐
 │               Unified Same-Core CLI (scripts/pmbook-cli.mjs)                │
 │  • 终端执行 pnpm run pmbook -- <domain> <action> 直接查询与写入 pmbook.db    │
-│  • 与桌面端共享完全一致的表结构、单调不复用 ID 序列与业务校验规则             │
+│  • 与桌面端共享数据库及数据格式；部分业务规则在两处分别实现                  │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -67,7 +67,7 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
   - 统一工作台原语：`.panel-card`、`.dense-table`、`.opus-layout`、`.payment-stage-card`、`.btn-primary` / `.btn-secondary` / `.btn-ghost`、`.pill`、`.seg-group` 与等宽数字 `.tabular` / `.mono`。
 - **Reka UI + Lucide Icons**：使用 `reka-ui` 与 `lucide-vue-next` 提供一致的桌面端交互与线性图标。
 - **Pinia Store（[`src/stores/pmbook.ts`](../src/stores/pmbook.ts)）**：
-  - 所有业务变更经由语义化 Action 驱动，并以 **120ms 防抖 `persist()`** 事务写入 SQLite；保存失败时在 UI 明确暴露 `saveError` 并阻止静默丢数据。
+  - 所有业务变更经由语义化 Action 驱动，并以 **120ms 防抖 `persist()`** 调度保存。桌面端对进行中的保存排队，并处理外部写入后的三方合并及本地后续修改；保存失败时在界面暴露 `saveError`。
   - **严格生产 / 示例双库隔离**：生产数据读写 `pmbook.db`，示例体验模式读写完全独立的 `pmbook-sample.db`，进入或重置示例绝不覆盖真实业务数据。
   - **纯浏览器预览降级**：脱离 Electron 时自动降级读写独立键名的 `localStorage`（`pmbook_prod_v2_workspace` / `pmbook_sample_v2_workspace`）。
 
@@ -78,18 +78,16 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
 PM Book 直接采用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）** 实现本地关系型持久化，彻底摆脱 `better-sqlite3` 等原生 C++ 插件在不同平台与 Electron ABI 下的编译负担。
 
 ### 4.1 数据库配置与表结构
-- **并发与可靠性参数**：打开数据库时自动启用 `PRAGMA journal_mode = WAL;`、`PRAGMA foreign_keys = ON;` 与 `PRAGMA busy_timeout = 5000;`，确保 Electron 桌面端与 `scripts/pmbook-cli.mjs` 并发读写安全不锁库。
-- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`、`worklogs`、`report_snapshots`、`notifications`（每张表兼具关键索引列与完整 JSON `payload`，保持查询高效与模型平滑演进）。
+- **并发与可靠性参数**：打开数据库时自动启用 `PRAGMA journal_mode = WAL;`、`PRAGMA foreign_keys = ON;` 与 `PRAGMA busy_timeout = 5000;`，提供本机多进程读取及等待写锁的基础；并发、失败与恢复仍需测试，不能保证永不锁库或永无冲突。
+- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`、`worklogs`、`report_snapshots`、`notifications`、`notes`、`milestones`、`risks`（每张表兼具关键索引列与完整 JSON `payload`，保持查询高效与模型平滑演进）。
 - **单调不复用内部 ID 序列**：所有实体前缀序列（`seq:P`、`seq:U`、`seq:WI`、`seq:MTG`、`seq:F`、`seq:CT`、`seq:SIG`、`seq:WL`）持久化存于 `meta` 表，删除或归档记录永不复用旧编号。
 
-### 4.2 自动备份、旧 JSON 迁移与存储迁移
-1. **旧版 JSON 安全迁移（`migrateLegacyJsonIfNeeded`）**：
-   - 首次打开生产库若检测到历史 `pmbook-workspace.json` 且 `pmbook.db` 尚未初始化，先将原 JSON 复制为带时间戳的 `pmbook-workspace.json.bak.<timestamp>`，再在单个 SQLite 事务中完成全量导入并记录 `migration_report`，绝不删改原始 JSON 文件。
-2. **每日自动快照备份（`runDailyBackupIfNeeded`）**：
+### 4.2 自动备份与存储迁移
+1. **每日自动快照备份（`runDailyBackupIfNeeded`）**：
    - 每天首次打开生产库时，通过 SQLite 原生 `VACUUM INTO` 生成一致性单文件备份至 `backups/pmbook-YYYY-MM-DD.db`，自动滚动保留最近 **14 天**。
    - 同时支持在设置页随时手动导出备份（`workspace:export-backup`）、重置前强制自动备份（`pmbook-before-reset-*.db`）以及一键迁移数据库存放目录（`workspace:migrate-db-dir`）。
-3. **外部写入实时感知**：
-   - 主进程使用 `fs.watch` 监听当前 `pmbook.db` 所在目录；当外部 CLI 完成写入时触发 `workspace:external-change`，桌面端自动重新 `hydrate()` 刷新界面。
+2. **外部写入实时感知**：
+   - 主进程使用 `fs.watch` 监听当前数据库目录；收到外部变化时，界面会按本地待保存状态刷新或合并。文件系统事件可能延迟或丢失，不能代替并发回归测试。
 
 > **多端协同红线提示**：SQLite（尤其是 WAL 模式）仅限单机本地使用，**严禁**将 `pmbook.db` 放于 SMB / NAS / 网盘中供多人并发打开。未来团队协作的中心服务端规划详见 [07 · 团队协作与中心化服务端演进规划](./07-team-collaboration-future.md)。
 
@@ -97,10 +95,10 @@ PM Book 直接采用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）** 
 
 ## 5. 深度递归本地文件系统映射与重定位（已实现：`electron/filesystem.ts`）
 
-PM Book 严格遵循 **“不修改用户原始文件（不写 EXIF/元数据、不创建软链接、不复制原件入库）”** 的只读映射原则：
+PM Book 默认引用本地原文件，不把文件复制进数据库，也不创建软链接。主动执行移动、重命名或移至回收站时会操作真实文件：
 
 1. **深度递归扫描（`scanProjectDirectory`）**：
-   - 默认递归扫描项目根目录（`maxDepth = 8`、`maxFiles = 5000`），自动跳过隐藏文件（`.` 开头）、`node_modules`、`$RECYCLE.BIN` 及符号链接（`entry.isSymbolicLink()`，绝不追踪软链造成死循环）。
+   - 默认递归扫描项目根目录（`maxDepth = 8`、`maxFiles = 5000`），达到上限或遇到不可读取内容时报告扫描不完整；自动跳过隐藏文件（`.` 开头）、`node_modules`、`$RECYCLE.BIN` 及符号链接（`entry.isSymbolicLink()`，绝不追踪软链造成死循环）。
    - 记录 `relativePath`、顶层生命周期目录 `folder`、`sizeBytes`、`mtimeMs` 以及只读快速内容指纹 `sha256Prefix`（基于 `文件大小 + 前 64KB 内容` 计算的 16 位 SHA-256 摘要，纯只读不改动磁盘文件）。
 2. **整项目根目录批量重定位（`batchRelocateProjectFiles`）**：
    - 当整个项目文件夹被移动或改名后，通过「重新定位根目录」选择新路径：
@@ -114,18 +112,19 @@ PM Book 严格遵循 **“不修改用户原始文件（不写 EXIF/元数据、
      - 「移除关联（`unlinkFileRef`）」仅删除 PM Book 内的记录与事项引用，**永不触碰本地磁盘原文件**；
      - 「移至系统回收站（`shell.trashItem`）」需二次点击确认，将本地真实文件安全送入操作系统回收站并清除关联。
 5. **实时目录变更监听（`watchProjectDirectory`）**：
-   - 主进程对当前聚焦项目目录建立防抖 `fs.watch` 监听，磁盘变动后自动触发增量校验。
+   - 主进程尝试监听多个已绑定项目目录，变动后触发校验；跨平台行为及监听数量受到系统限制，手动扫描用于补漏。
 
 ---
 
 ## 6. 统一同源本地 CLI（已实现：`scripts/pmbook-cli.mjs`）
 
-PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/pmbook-cli.mjs)（通过 `pnpm run pmbook -- <domain> <action>` 运行），直接基于 `node:sqlite` 读写与桌面端完全相同的 `pmbook.db`（亦兼容 `--data <path>` 指定任意 `.db` 或旧版 `.json` 文件，支持 `--json` 结构化输出），无需打开 GUI 即可完成查询与写入：
+PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/pmbook-cli.mjs)（通过 `pnpm run pmbook -- <domain> <action>` 运行），直接基于 `node:sqlite` 读写与桌面端共享的 `pmbook.db`。`--data <path>` 可指定 SQLite 数据库，`--json` 可输出结构化结果；CLI 会拒绝将 JSON 文件作为数据库，避免误写原文件。无需打开 GUI 即可查询与写入。CLI 与 GUI 分别实现部分业务逻辑，修改规则时应同步检查两侧：
 
 ### 6.1 已实现查询命令（Query）
 
 | 命令 | 说明 |
 | :--- | :--- |
+| `pmbook db path [--json]` | 查看数据库路径、来源、是否存在或存在多库歧义 |
 | `pmbook projects list [--all] [--json]` | 列出活跃（或含已归档）项目及其本地根目录 |
 | `pmbook people list [--json]` | 列出共享人员池成员 |
 | `pmbook people load [--all] [--json]` | 按 `hoursPerDay` 汇总本周（或全部历史）各成员已登记工时与折合人天 |
@@ -161,3 +160,7 @@ PM Book 对 AI 能力确立了明确的数据安全与权限红线：
    - AI 回答中的核心结论挂载可点击 `AiCitation`（`{ type: 'item' | 'file', id, label }`），支持一键打开右侧检查器原文核验。
 3. **只建议、不越权（Suggest-Only Guardrail）**：
    - AI **没有写权限**：不能直接修改 `WorkItem.status`、不能执行 `confirmTerminateWorkItem`、不能写入 `Worklog`、不能移动或删除磁盘文件；一切写操作必须由项目经理本人触发确认。
+
+## 8. 更新检查
+
+设置页查询 GitHub Releases，校验 `update.json` 元数据并兼容旧版无清单的 Release；预发布版本需在设置中启用。检查过程不下载或安装应用，浏览器下载后仍需自行校验文件哈希。私有仓库可按设置页说明提供令牌，浏览器下载需要另行登录对应账号。

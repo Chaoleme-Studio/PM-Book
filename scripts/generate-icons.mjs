@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Generate macOS rounded-square (Apple HIG squircle-proportioned) Dock/App icon
- * and clean rounded Tray icons from root `icon.jpg` into `public/branding/`.
+ * Generate app and tray icons from root `icon.jpg` into `public/branding/`.
+ * The committed Windows ICO includes multiple resolutions for Explorer and
+ * Task Manager, and is available to Windows/Linux builds without macOS tools.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -166,7 +167,32 @@ try {
   }
   execFileSync('iconutil', ['-c', 'icns', iconsetDir, '-o', path.join(outDir, 'app.icns')], { stdio: 'pipe' });
 
-  console.log('已生成 macOS 圆角 Dock 图标 (app.png / app.icns) 及圆角状态栏图标到 public/branding/');
+  // An ICO directory can store PNG images directly on all supported Windows
+  // versions. Keep the individual sizes so small taskbar icons stay sharp.
+  const icoSizes = [16, 24, 32, 48, 64, 128, 256];
+  const icoImages = icoSizes.map((px) => {
+    const imagePath = path.join(tmpDir, `windows-${px}.png`);
+    sips(['-z', String(px), String(px), dockMaster, '--out', imagePath]);
+    return fs.readFileSync(imagePath);
+  });
+  const header = Buffer.alloc(6 + 16 * icoImages.length);
+  header.writeUInt16LE(1, 2); // ICO rather than CUR
+  header.writeUInt16LE(icoImages.length, 4);
+  let offset = header.length;
+  icoImages.forEach((image, index) => {
+    const pos = 6 + index * 16;
+    const px = icoSizes[index];
+    header.writeUInt8(px === 256 ? 0 : px, pos);
+    header.writeUInt8(px === 256 ? 0 : px, pos + 1);
+    header.writeUInt16LE(1, pos + 4);
+    header.writeUInt16LE(32, pos + 6);
+    header.writeUInt32LE(image.length, pos + 8);
+    header.writeUInt32LE(offset, pos + 12);
+    offset += image.length;
+  });
+  fs.writeFileSync(path.join(outDir, 'app.ico'), Buffer.concat([header, ...icoImages]));
+
+  console.log('已生成 macOS、Windows 应用图标及状态栏图标到 public/branding/');
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

@@ -4,9 +4,9 @@
 // Assemble a portable app from the Electron runtime installed for this host.
 // Run on each target platform/architecture; no cross-compilation is assumed.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { brandMacApp } = require('./macos-branding.cjs');
 
 const root = path.resolve(__dirname, '..');
 const build = path.resolve(process.env.PMBOOK_BUILD_ROOT || path.join(root, 'build'));
@@ -42,7 +42,11 @@ if (fs.existsSync(target)) {
   if (fs.lstatSync(target).isSymbolicLink()) throw new Error(`拒绝覆盖符号链接: ${target}`);
   const marker = path.join(target, markerName);
   let generatedBy = '';
-  try { generatedBy = JSON.parse(fs.readFileSync(marker, 'utf8')).generatedBy; } catch {}
+  try {
+    generatedBy = JSON.parse(fs.readFileSync(marker, 'utf8')).generatedBy;
+  } catch {
+    // Missing or unreadable marker means this directory is not an owned PM Book portable build
+  }
   if (generatedBy !== 'pmbook-portable-pack') throw new Error(`目录已存在且不是 PM Book 打包输出，拒绝覆盖: ${target}`);
 }
 
@@ -58,27 +62,8 @@ try {
   if (platform === 'darwin') {
     const bundle = path.join(staged, 'PM Book.app');
     fs.cpSync(path.join(runtime, 'Electron.app'), bundle, { recursive: true, verbatimSymlinks: true });
-    const macos = path.join(bundle, 'Contents', 'MacOS');
-    executable = path.join(macos, 'PM Book');
-    fs.renameSync(path.join(macos, 'Electron'), executable);
     resources = path.join(bundle, 'Contents', 'Resources');
-    const plist = path.join(bundle, 'Contents', 'Info.plist');
-    const setPlist = (file, key, value) => execFileSync('/usr/libexec/PlistBuddy', ['-c', `Set :${key} ${JSON.stringify(value)}`, file]);
-    for (const [key, value] of Object.entries({
-      CFBundleExecutable: 'PM Book',
-      CFBundleName: 'PM Book',
-      CFBundleDisplayName: 'PM Book',
-      CFBundleIdentifier: 'com.pmbook.app',
-      CFBundleVersion: version,
-      CFBundleShortVersionString: version,
-    })) setPlist(plist, key, value);
-    const frameworks = path.join(bundle, 'Contents', 'Frameworks');
-    for (const helper of fs.readdirSync(frameworks).filter((name) => /^Electron Helper.*\.app$/.test(name))) {
-      const helperPlist = path.join(frameworks, helper, 'Contents', 'Info.plist');
-      const suffix = helper.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      setPlist(helperPlist, 'CFBundleIdentifier', `com.pmbook.app.${suffix}`);
-    }
-    fs.copyFileSync(icon, path.join(resources, 'electron.icns'));
+    ({ executable } = brandMacApp(bundle, { name: 'PM Book', bundleId: 'com.pmbook.app', iconPath: icon, version }));
   } else {
     fs.cpSync(runtime, staged, { recursive: true, verbatimSymlinks: true });
     const oldName = platform === 'win32' ? 'electron.exe' : 'electron';
@@ -87,6 +72,12 @@ try {
     fs.renameSync(path.join(staged, oldName), executable);
     if (platform === 'win32' && fs.existsSync(path.join(staged, 'electron_wer.dll'))) {
       fs.renameSync(path.join(staged, 'electron_wer.dll'), path.join(staged, 'PM Book_wer.dll'));
+    }
+    if (platform === 'win32') {
+      require('./windows-branding.cjs').brandWindowsExecutable(executable, {
+        iconPath: path.join(root, 'public', 'branding', 'app.ico'),
+        version,
+      });
     }
     if (platform === 'linux') fs.chmodSync(executable, 0o755);
     resources = path.join(staged, 'resources');
@@ -108,6 +99,9 @@ try {
     license: metadata.license,
     main: metadata.main,
   }, null, 2)}\n`);
+  if (platform === 'linux') {
+    require('./linux-branding.cjs').writeLinuxDesktopSupport(staged);
+  }
 
   for (const licenseFile of ['LICENSE', 'LICENSES.chromium.html']) {
     const src = path.join(runtime, licenseFile);
@@ -122,7 +116,7 @@ try {
   } else {
     const bin = platform === 'darwin' ? 'PM Book.app/Contents/MacOS/PM Book' : 'pm-book';
     const script = platform === 'darwin' ? 'PM Book.app/Contents/Resources/app/scripts/pmbook-cli.mjs' : 'resources/app/scripts/pmbook-cli.mjs';
-    const launcher = `#!/bin/sh\nset -eu\nAPP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec env ELECTRON_RUN_AS_NODE=1 "$APP_DIR/${bin}" "$APP_DIR/${script}" "$@"\n`;
+    const launcher = `#!/bin/sh\nset -eu\nAPP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexport ELECTRON_RUN_AS_NODE=1\nexec "$APP_DIR/${bin}" "$APP_DIR/${script}" "$@"\n`;
     const launcherPath = path.join(staged, 'pmbook');
     fs.writeFileSync(launcherPath, launcher, { mode: 0o755 });
     fs.chmodSync(launcherPath, 0o755);

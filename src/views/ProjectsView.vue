@@ -1,8 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { Archive, ArchiveRestore, FolderOpen, FolderSync, UserPlus, Users, X } from 'lucide-vue-next';
+import { computed, nextTick, ref, watch } from 'vue';
+import {
+  Archive,
+  ExternalLink,
+  FolderOpen,
+  FolderPlus,
+  FolderSync,
+  Pencil,
+  Plus,
+  RotateCcw,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { ProjectHealth, ProjectRole, WorkItem } from '@/types/pmbook';
+import type { Project, ProjectHealth, ProjectRole, WorkItem } from '@/types/pmbook';
 
 type RoleFilterValue = '全部' | ProjectRole;
 type HealthFilterValue = '全部' | ProjectHealth;
@@ -19,8 +31,46 @@ const managingMembersProjId = ref<string | null>(null);
 const selectedMemberPersonId = ref<string>('');
 const customMemberRole = ref<string>('');
 
-const roles: RoleFilterValue[] = ['全部', '项目经理', '项目负责人', '主管', '项目参与者', '技术顾问'];
+// Project basic info edit modal state
+const phasePresets = ['启动筹备', '需求调研', '方案设计', '实施开发', '联调测试', '初验交付', '终验归档', '运维保障'];
+const colorPresets = ['#3B5BDB', '#7C3AED', '#0D9488', '#D97706', '#2563EB', '#DC2626', '#059669', '#DB2777', '#475569'];
+const healthOptions: ProjectHealth[] = ['正常', '关注', '风险'];
+
+const editingProjectId = ref<string | null>(null);
+const editName = ref('');
+const editCode = ref('');
+const editClient = ref('');
+const editMyRole = ref<ProjectRole>('项目经理');
+const editPhase = ref('启动筹备');
+const editHealth = ref<ProjectHealth>('正常');
+const editProgress = ref<string | number>(0);
+const editBudgetDays = ref<string | number>('');
+const editColor = ref('#3B5BDB');
+const editFormError = ref('');
+const editNameInputRef = ref<HTMLInputElement | null>(null);
+
+const editingProject = computed<Project | null>(() =>
+  editingProjectId.value ? store.getProject(editingProjectId.value) : null
+);
+
+const editColorSwatches = computed<string[]>(() => {
+  if (editColor.value && !colorPresets.includes(editColor.value)) {
+    return [editColor.value, ...colorPresets];
+  }
+  return colorPresets;
+});
+
+const roles = computed<RoleFilterValue[]>(() => [
+  '全部',
+  ...new Set(store.projects.map((p) => p.myRole).filter((r): r is ProjectRole => Boolean(r && r.trim()))),
+]);
 const healths: HealthFilterValue[] = ['全部', '风险', '关注', '正常'];
+
+watch(roles, (nextRoles) => {
+  if (!nextRoles.includes(roleFilter.value)) {
+    roleFilter.value = '全部';
+  }
+});
 
 function isActiveItem(w: WorkItem): boolean {
   return w.status !== '已完成' && w.status !== '已终止';
@@ -75,7 +125,7 @@ function submitAddMember(projectId: string): void {
 }
 
 async function bindFolder(projectId: string, currentPath: string): Promise<void> {
-  let selected: string | null = null;
+  let selected: string | null;
   if (window.desktop?.selectDirectory) {
     try {
       selected = await window.desktop.selectDirectory();
@@ -96,7 +146,14 @@ async function bindFolder(projectId: string, currentPath: string): Promise<void>
     store.updateProjectRootPath(projectId, selected);
     if (window.desktop?.scanDirectory) {
       const res = await store.syncProjectFilesFromDisk(projectId);
-      if (res.added > 0 || res.missing > 0) {
+      if (!res.ok) {
+        store.pushToast(`已绑定目录，但扫描失败：${res.scanError || '路径无效或不可读'}`, 'error');
+      } else if (res.truncated && res.truncationReasons?.length) {
+        store.pushToast(
+          `目录扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${res.truncationReasons.join('；')}`,
+          'warn'
+        );
+      } else if (res.added > 0 || res.missing > 0) {
         store.pushToast(`已同步本地目录：新增 ${res.added} 份，失联 ${res.missing} 份`, 'info');
       }
     }
@@ -128,6 +185,75 @@ function handleArchive(projectId: string): void {
 
 function handleRestore(projectId: string): void {
   store.restoreProject(projectId);
+}
+
+async function openEditProjectModal(proj: Project): Promise<void> {
+  editingProjectId.value = proj.id;
+  editName.value = proj.name;
+  editCode.value = proj.code;
+  editClient.value = proj.client;
+  editMyRole.value = proj.myRole;
+  editPhase.value = proj.phase;
+  editHealth.value = proj.health;
+  editProgress.value = proj.progress;
+  editBudgetDays.value = proj.budgetDays && proj.budgetDays > 0 ? String(proj.budgetDays) : '';
+  editColor.value = proj.color || '#3B5BDB';
+  editFormError.value = '';
+  await nextTick();
+  editNameInputRef.value?.focus();
+}
+
+function closeEditProjectModal(): void {
+  editingProjectId.value = null;
+  editFormError.value = '';
+}
+
+function submitEditProject(): void {
+  const projectId = editingProjectId.value;
+  if (!projectId) return;
+
+  const trimmedName = editName.value.trim();
+  if (!trimmedName) {
+    editFormError.value = '请输入项目名称。';
+    editNameInputRef.value?.focus();
+    return;
+  }
+
+  const rawProgress = String(editProgress.value ?? '').trim();
+  let parsedProgress = 0;
+  if (rawProgress !== '') {
+    const p = Number(rawProgress);
+    if (!Number.isFinite(p) || p < 0 || p > 100) {
+      editFormError.value = '项目进度请输入 0 到 100 之间的数字。';
+      return;
+    }
+    parsedProgress = Math.round(p);
+  }
+
+  const rawBudget = String(editBudgetDays.value ?? '').trim();
+  let parsedBudget: number | null = null;
+  if (rawBudget !== '') {
+    const b = Number(rawBudget);
+    if (!Number.isFinite(b) || b <= 0) {
+      editFormError.value = '预算人天请输入大于 0 的数字，或留空表示未设预算。';
+      return;
+    }
+    parsedBudget = b;
+  }
+
+  editFormError.value = '';
+  store.updateProject(projectId, {
+    name: trimmedName,
+    code: editCode.value.trim() || undefined,
+    client: editClient.value,
+    myRole: editMyRole.value.trim() || undefined,
+    phase: editPhase.value.trim() || undefined,
+    health: editHealth.value,
+    progress: parsedProgress,
+    budgetDays: parsedBudget,
+    color: editColor.value,
+  });
+  closeEditProjectModal();
 }
 </script>
 
@@ -192,7 +318,8 @@ function handleRestore(projectId: string): void {
           <option v-for="h in healths" :key="h" :value="h">健康度：{{ h }}</option>
         </select>
         <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
-          + 新建项目
+          <Plus :size="13" />
+          <span>新建项目</span>
         </button>
       </div>
     </div>
@@ -200,7 +327,7 @@ function handleRestore(projectId: string): void {
     <div
       style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 8px; flex-wrap: wrap"
     >
-      <div class="seg-group">
+      <div class="seg-group" style="flex-wrap: wrap">
         <button
           v-for="r in roles"
           :key="r"
@@ -213,7 +340,7 @@ function handleRestore(projectId: string): void {
         </button>
       </div>
       <span style="font-size: 11.5px; color: var(--text-muted)">
-        点击项目行进入工作上下文；项目文件夹整体移动后，点击「重定位目录」可自动批量重映射所有本地文件引用。
+        点击项目行进入工作上下文；项目文件夹整体移动后，点击「重定位目录」图标可自动批量重映射所有本地文件引用。
       </span>
     </div>
 
@@ -226,7 +353,8 @@ function handleRestore(projectId: string): void {
         </p>
         <div style="display: inline-flex; align-items: center; gap: 8px">
           <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
-            + 新建项目并绑定本地文件夹
+            <FolderPlus :size="13" />
+            <span>新建项目并绑定本地文件夹</span>
           </button>
           <button type="button" class="btn-secondary" @click="store.enterSampleWorkspace()">
             进入隔离示例工作区
@@ -241,7 +369,7 @@ function handleRestore(projectId: string): void {
         <table class="dense-table">
           <thead>
             <tr>
-              <th>项目名称 / 编号</th>
+              <th class="cell-wrap">项目名称 / 编号</th>
               <th>我在其中的角色</th>
               <th>当前阶段</th>
               <th>健康度</th>
@@ -249,14 +377,14 @@ function handleRestore(projectId: string): void {
               <th>活跃事项</th>
               <th>人天投入 (已用/预算)</th>
               <th>本地映射根目录</th>
-              <th>操作</th>
+              <th style="text-align: right">操作</th>
             </tr>
           </thead>
           <tbody>
             <template v-if="filteredProjects.length">
               <template v-for="p in filteredProjects" :key="p.id">
                 <tr @click="store.navigate('items', p.id)">
-                  <td>
+                  <td class="cell-wrap">
                     <div style="display: flex; align-items: center; gap: 7px">
                       <span class="tab-proj-dot" :style="{ background: p.color }" />
                       <div>
@@ -302,85 +430,85 @@ function handleRestore(projectId: string): void {
                     </div>
                   </td>
                   <td class="tabular">{{ getActiveItemCount(p.id) }}</td>
-                  <td class="tabular">{{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays }} 天</td>
+                  <td class="tabular">
+                    {{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays && p.budgetDays > 0 ? `${p.budgetDays} 天` : '—' }}
+                  </td>
                   <td
-                    class="mono"
-                    style="font-size: 11px; color: var(--text-muted); max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                    class="mono cell-wrap-sm"
+                    style="font-size: 11px; color: var(--text-muted)"
                     :title="p.rootPath || '尚未绑定本地目录'"
                   >
                     {{ p.rootPath || '未绑定本地目录' }}
                   </td>
-                  <td style="white-space: nowrap" @click.stop>
-                    <div style="display: inline-flex; align-items: center; gap: 4px">
+                  <td style="white-space: nowrap; text-align: right" @click.stop>
+                    <div class="row-icon-actions">
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 24px; font-size: 11px; padding: 0 8px"
+                        class="row-icon-btn"
+                        :class="{ active: editingProjectId === p.id }"
+                        title="编辑项目基础信息"
+                        aria-label="编辑项目基础信息"
+                        @click="openEditProjectModal(p)"
+                      >
+                        <Pencil :size="13" />
+                      </button>
+                      <button
+                        type="button"
+                        class="row-icon-btn"
+                        title="在新标签页中打开该项目"
                         @click="store.openInNewTab('items', p.id)"
                       >
-                        新标签打开
+                        <ExternalLink :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 24px; font-size: 11px; padding: 0 7px"
-                        :style="
-                          managingMembersProjId === p.id
-                            ? 'background: var(--accent-soft); color: var(--accent); font-weight: 600'
-                            : undefined
-                        "
-                        title="查看与配置该项目成员及项目内角色"
+                        class="row-icon-btn"
+                        :class="{ active: managingMembersProjId === p.id }"
+                        :title="`成员管理（当前 ${p.members.length} 人）`"
                         @click="toggleMembersPanel(p.id)"
                       >
-                        <Users :size="12" />
-                        <span>成员管理 ({{ p.members.length }})</span>
+                        <Users :size="13" />
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 24px; font-size: 11px; padding: 0 7px"
+                        class="row-icon-btn"
                         :title="
                           p.rootPath
-                            ? '项目目录移动后批量重定位所有本地文件引用'
+                            ? '重新定位本地根目录（项目目录移动后批量重映射所有文件引用）'
                             : '绑定本地项目文件夹并自动扫描'
                         "
                         @click="bindFolder(p.id, p.rootPath)"
                       >
-                        <FolderSync :size="12" />
-                        <span>{{ p.rootPath ? '重定位目录' : '绑定目录' }}</span>
+                        <FolderSync :size="13" />
                       </button>
                       <button
                         v-if="p.rootPath"
                         type="button"
-                        class="btn-ghost"
-                        style="height: 24px; font-size: 11px; padding: 0 7px"
-                        title="在系统文件管理器中显示该目录"
+                        class="row-icon-btn"
+                        title="在系统文件管理器中定位该目录"
                         @click="revealFolder(p.rootPath)"
                       >
-                        <FolderOpen :size="12" />
-                        <span>打开目录</span>
+                        <FolderOpen :size="13" />
                       </button>
                       <button
                         v-if="!p.archived"
                         type="button"
-                        class="btn-ghost"
-                        style="height: 24px; font-size: 11px; padding: 0 7px; color: var(--warn)"
+                        class="row-icon-btn"
+                        style="color: var(--warn)"
                         title="归档该项目（完整保留历史事项与工时，随时可恢复）"
                         @click="handleArchive(p.id)"
                       >
-                        <Archive :size="12" />
-                        <span>归档</span>
+                        <Archive :size="13" />
                       </button>
                       <button
                         v-else
                         type="button"
-                        class="btn-ghost"
-                        style="height: 24px; font-size: 11px; padding: 0 7px; color: var(--ok)"
+                        class="row-icon-btn"
+                        style="color: var(--ok)"
                         title="将该项目恢复到活跃项目列表"
                         @click="handleRestore(p.id)"
                       >
-                        <ArchiveRestore :size="12" />
-                        <span>恢复</span>
+                        <RotateCcw :size="13" />
                       </button>
                     </div>
                   </td>
@@ -535,7 +663,9 @@ function handleRestore(projectId: string): void {
 
             <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted)">
               <span>活跃事项 <strong class="tabular">{{ getActiveItemCount(p.id) }}</strong></span>
-              <span class="tabular">{{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays }} 人天</span>
+              <span class="tabular">
+                {{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays && p.budgetDays > 0 ? `${p.budgetDays} 人天` : '—（未设预算）' }}
+              </span>
             </div>
 
             <div
@@ -547,65 +677,81 @@ function handleRestore(projectId: string): void {
             </div>
 
             <div
-              style="display: flex; align-items: center; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border-hairline); flex-wrap: wrap"
+              style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border-hairline)"
               @click.stop
             >
-              <button
-                type="button"
-                class="btn-secondary"
-                style="height: 23px; font-size: 11px; padding: 0 7px"
-                @click="store.openInNewTab('items', p.id)"
-              >
-                新标签
-              </button>
-              <button
-                type="button"
-                class="btn-ghost"
-                style="height: 23px; font-size: 11px; padding: 0 6px"
-                :style="
-                  managingMembersProjId === p.id
-                    ? 'background: var(--accent-soft); color: var(--accent); font-weight: 600'
-                    : undefined
-                "
-                @click="toggleMembersPanel(p.id)"
-              >
-                成员 ({{ p.members.length }})
-              </button>
-              <button
-                type="button"
-                class="btn-ghost"
-                style="height: 23px; font-size: 11px; padding: 0 6px"
-                @click="bindFolder(p.id, p.rootPath)"
-              >
-                {{ p.rootPath ? '重定位目录' : '绑定目录' }}
-              </button>
-              <button
-                v-if="p.rootPath"
-                type="button"
-                class="btn-ghost"
-                style="height: 23px; font-size: 11px; padding: 0 6px"
-                @click="revealFolder(p.rootPath)"
-              >
-                打开
-              </button>
-              <button
-                v-if="!p.archived"
-                type="button"
-                class="btn-ghost"
-                style="height: 23px; font-size: 11px; padding: 0 6px; margin-left: auto; color: var(--warn)"
-                @click="handleArchive(p.id)"
-              >
-                归档
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn-ghost"
-                style="height: 23px; font-size: 11px; padding: 0 6px; margin-left: auto; color: var(--ok)"
-                @click="handleRestore(p.id)"
-              >
-                恢复
-              </button>
+              <div class="row-icon-actions">
+                <button
+                  type="button"
+                  class="row-icon-btn"
+                  :class="{ active: editingProjectId === p.id }"
+                  title="编辑项目基础信息"
+                  aria-label="编辑项目基础信息"
+                  @click="openEditProjectModal(p)"
+                >
+                  <Pencil :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="row-icon-btn"
+                  title="在新标签页中打开该项目"
+                  @click="store.openInNewTab('items', p.id)"
+                >
+                  <ExternalLink :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="row-icon-btn"
+                  :class="{ active: managingMembersProjId === p.id }"
+                  :title="`成员管理（当前 ${p.members.length} 人）`"
+                  @click="toggleMembersPanel(p.id)"
+                >
+                  <Users :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="row-icon-btn"
+                  :title="
+                    p.rootPath
+                      ? '重新定位本地根目录（批量重映射文件引用）'
+                      : '绑定本地项目文件夹并自动扫描'
+                  "
+                  @click="bindFolder(p.id, p.rootPath)"
+                >
+                  <FolderSync :size="13" />
+                </button>
+                <button
+                  v-if="p.rootPath"
+                  type="button"
+                  class="row-icon-btn"
+                  title="在系统文件管理器中定位该目录"
+                  @click="revealFolder(p.rootPath)"
+                >
+                  <FolderOpen :size="13" />
+                </button>
+              </div>
+              <div class="row-icon-actions">
+                <button
+                  v-if="!p.archived"
+                  type="button"
+                  class="row-icon-btn"
+                  style="color: var(--warn)"
+                  title="归档该项目（完整保留历史事项与工时，随时可恢复）"
+                  @click="handleArchive(p.id)"
+                >
+                  <Archive :size="13" />
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="row-icon-btn"
+                  style="color: var(--ok)"
+                  title="将该项目恢复到活跃项目列表"
+                  @click="handleRestore(p.id)"
+                >
+                  <RotateCcw :size="13" />
+                </button>
+              </div>
             </div>
 
             <!-- Inline Member Management Panel inside Card -->
@@ -681,6 +827,194 @@ function handleRestore(projectId: string): void {
           }}
         </div>
       </div>
+    </div>
+
+    <!-- Edit Project Basic Info Modal -->
+    <div
+      v-if="editingProject"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="edit-project-modal-title"
+      @click.self="closeEditProjectModal"
+      @keydown.esc.prevent="closeEditProjectModal"
+    >
+      <form
+        class="action-modal-card"
+        style="width: min(560px, 92vw); max-height: 84vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px"
+        @submit.prevent="submitEditProject"
+      >
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">
+          <div>
+            <h3 id="edit-project-modal-title" style="margin: 0; font-size: 15px; font-weight: 650">
+              编辑项目基础信息
+            </h3>
+            <p style="margin: 3px 0 0; font-size: 11.5px; color: var(--text-muted)">
+              修改后将自动同步已打开标签页标题、主题色与当前用户的项目角色
+            </p>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            title="关闭"
+            aria-label="关闭编辑项目窗口"
+            @click="closeEditProjectModal"
+          >
+            <X :size="14" />
+          </button>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="ep-name" class="field-label">
+              项目名称 <span style="color: var(--danger)">*</span>
+            </label>
+            <input
+              id="ep-name"
+              ref="editNameInputRef"
+              v-model="editName"
+              type="text"
+              required
+              class="field-input"
+              placeholder="例如：智慧政务二期交付项目"
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="ep-code" class="field-label">项目编号</label>
+            <input
+              id="ep-code"
+              v-model="editCode"
+              type="text"
+              class="field-input mono"
+              placeholder="如：PRJ-001"
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="ep-client" class="field-label">甲方 / 业务部门</label>
+            <input
+              id="ep-client"
+              v-model="editClient"
+              type="text"
+              class="field-input"
+              placeholder="例如：数字政通事业部 / 客户单位"
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="ep-role" class="field-label">我的角色</label>
+            <input
+              id="ep-role"
+              v-model="editMyRole"
+              type="text"
+              list="ep-role-presets"
+              class="field-input"
+              placeholder="如：项目经理 / 架构师 / 交付经理..."
+            />
+            <datalist id="ep-role-presets">
+              <option v-for="role in store.allProjectRoles" :key="role" :value="role" />
+            </datalist>
+          </div>
+
+          <div class="field-group">
+            <label for="ep-phase" class="field-label">当前阶段</label>
+            <input
+              id="ep-phase"
+              v-model="editPhase"
+              type="text"
+              list="ep-phase-presets"
+              class="field-input"
+              placeholder="例如：实施开发"
+            />
+            <datalist id="ep-phase-presets">
+              <option v-for="preset in phasePresets" :key="preset" :value="preset" />
+            </datalist>
+          </div>
+
+          <div class="field-group">
+            <label for="ep-health" class="field-label">健康度</label>
+            <select id="ep-health" v-model="editHealth" class="field-select">
+              <option v-for="h in healthOptions" :key="h" :value="h">{{ h }}</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="ep-progress" class="field-label">项目进度 (%)</label>
+            <input
+              id="ep-progress"
+              v-model="editProgress"
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              class="field-input tabular"
+              placeholder="0 - 100"
+            />
+          </div>
+
+          <div class="field-group">
+            <label for="ep-budget" class="field-label">预算人天 (留空为未设预算)</label>
+            <input
+              id="ep-budget"
+              v-model="editBudgetDays"
+              type="number"
+              min="0"
+              step="any"
+              class="field-input tabular"
+              placeholder="留空表示未设预算"
+            />
+          </div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">项目主题色</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <button
+              v-for="swatch in editColorSwatches"
+              :key="swatch"
+              type="button"
+              :aria-label="`选择主题色 ${swatch}`"
+              :aria-pressed="editColor === swatch"
+              :title="swatch"
+              :style="{
+                width: '24px',
+                height: '24px',
+                borderRadius: '6px',
+                background: swatch,
+                border: editColor === swatch ? '2px solid var(--text-primary)' : '1px solid var(--border-hairline)',
+                boxShadow: editColor === swatch ? '0 0 0 2px var(--bg-surface) inset' : 'none',
+                cursor: 'pointer',
+                padding: 0,
+                flexShrink: 0,
+              }"
+              @click="editColor = swatch"
+            />
+            <span class="mono" style="font-size: 11px; color: var(--text-muted); margin-left: 4px">
+              {{ editColor }}
+            </span>
+          </div>
+        </div>
+
+        <div
+          v-if="editFormError"
+          role="alert"
+          style="
+            padding: 8px 10px;
+            border-radius: var(--radius-sm);
+            background: var(--danger-soft);
+            color: var(--danger);
+            font-size: 12px;
+          "
+        >
+          {{ editFormError }}
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+          <button type="button" class="btn-ghost" @click="closeEditProjectModal">取消</button>
+          <button type="submit" class="btn-primary" :disabled="!editName.trim()">保存修改</button>
+        </div>
+      </form>
     </div>
   </div>
 </template>

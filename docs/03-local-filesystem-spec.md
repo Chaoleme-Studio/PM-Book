@@ -11,7 +11,7 @@
 - 一旦复制进软件库，就会立刻出现**双份存储、修改不同步、离线无法用系统默认软件打开**的问题。
 
 因此，PM Book 坚持以下架构铁律：
-1. **零拷贝（Zero-Copy）**：PM Book **绝不复制、不托管物理文件内容**，物理文件始终原位存放在用户本机硬盘中（支持 Windows 盘符路径、macOS/Linux POSIX 路径）。
+1. **默认引用原文件**：建立映射时不把文件内容复制进数据库；用户主动移动、重命名或归档时，应用会操作真实文件，跨设备移动可能通过复制后删除完成。
 2. **仅存业务关系（Relation Graph Only）**：PM Book 数据库仅存储项目的 `rootPath`、文件的元数据引用（`LocalFileRef`）、稳定的 `FileID`、所属生命周期目录、对应的验收交付物编号（`acceptanceCode`）以及关联的 `WorkItem` ID（`linkedItems[]`）。
 3. **本机原生打开**：双击文件或点击“系统打开”时，通过 Electron `shell.openPath` / `shell.showItemInFolder` 直接调用操作系统默认应用（Word / Excel / WPS / 预览 / VS Code / Finder / Explorer）。
 
@@ -35,15 +35,15 @@
 | 10 | `10-汇报与沟通` | 向分管领导或甲方汇报的阶段 PPT、双周报、里程碑总结 |
 | 11 | `11-验收与移交` | 试运行计划/方案/问题汇总/总结报告、初验报告、项目终验报告、移交清单 |
 | 12 | `12-结项归档` | 结项评审决议、经验教训复盘、全套资料最终封存归档包 |
-| 99 | `99-未归档` | **临时缓冲区**：从微信/邮件/桌面刚拖入或扫描发现的未分类文件，提醒 PM 在空暇时一键归档至 `01`~`12` 并绑定事项 |
+| 99 | `99-未归档` | **临时缓冲区**：从微信/邮件/桌面刚拖入或扫描发现的未分类文件，可按需归档至 `06-事项资料`，或使用移动功能整理到其他目录 |
 
-> **兼容性原则**：即使某个真实老项目磁盘上没有严格建全 13 个目录，PM Book 的目录树也**只展示已有文件或已映射的目录**，并在三栏浏览器的“未归档”与“本地目录绑定”中允许用户按需渐进式整理，**不强制一键重命名用户原有旧文件夹**。
+> **兼容性原则**：即使某个真实老项目磁盘上没有严格建全 13 个目录，PM Book 的目录树结合目录模板和扫描到的真实目录展示，并在三栏浏览器的“未归档”与“本地目录绑定”中允许用户按需渐进式整理，**不强制一键重命名用户原有旧文件夹**。
 
 ---
 
 ## 3. 17 类软件验收交付物全量映射表
 
-针对信息化/软件工程项目普遍要求的标准验收规范，PM Book 内置 `PM_ACCEPTANCE_CHECKLIST`（[`src/data/seed.ts`](../src/data/seed.ts)），将 17 类交付物自动对表到标准生命周期目录中，实现**交付齐套率自动盘点**（例如与二期付款条件直接挂钩）：
+针对信息化/软件工程项目普遍要求的标准验收规范，PM Book 内置 `PM_ACCEPTANCE_CHECKLIST`（[`src/data/seed.ts`](../src/data/seed.ts)），将 17 类交付物自动对表到标准生命周期目录中，用于按已关联文件展示材料就绪情况；付款条件仍需用户自行核对：
 
 | 编号 (`code`) | 交付物名称 (`name`) | 标准映射目录 (`folder`) | 必备属性 (`required`) | 验收阶段归类 |
 | :---: | :--- | :--- | :---: | :--- |
@@ -67,13 +67,13 @@
 
 **齐套率计算逻辑**：
 - 统计 `required === true` 的 15 项必备交付物（及全部 17 项）在当前项目 `files[]` 中是否存在 `acceptanceCode === code && status === 'ok'` 的有效映射文件；
-- 若某份文件状态为 `missing`（路径失联），即使曾绑定 `acceptanceCode`，在付款前置条件核验中也视为“待修复”。
+- 若某份文件状态为 `missing`（路径失联），即使曾绑定 `acceptanceCode`，在验收材料列表中显示为“路径待修复”，不会自动改变付款条件。
 
 ---
 
 ## 4. 稳定 FileID 身份与数据结构
 
-为了确保**硬盘文件重命名、移动目录后，PM Book 中所有事项引用、会议引用、验收对表不丢失**，每个本地文件被抽象为拥有独立业务主键 `id`（`FileID`，如 `F-001`）的 `LocalFileRef`：
+为了使文件移动或重命名后能够修复路径并保留已有业务引用，每个本地文件被抽象为拥有独立业务主键 `id`（`FileID`，如 `F-001`）的 `LocalFileRef`：
 
 ```ts
 export interface LocalFileRef {
@@ -99,49 +99,19 @@ export interface LocalFileRef {
 
 ---
 
-## 5. Electron IPC 扫描、打开与增量同步机制
+## 5. 扫描、目录监听与限制
 
-### 5.1 Electron 安全桥接规范（IPC Contracts）
-遵循 Electron 沙箱安全边界（`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`），渲染进程禁止直接 `import 'node:fs'`，所有本地磁盘操作均通过 `electron/preload.ts` 暴露的 `window.desktop` 白名单接口调用，并在 `electron/main.ts` 中校验 `isMainFrame(event)` 与路径合法性：
+目录通过 Electron 的 `window.desktop` 桥接访问本机文件系统，具体通道与校验以 [`electron/main.ts`](../electron/main.ts) 和 [`electron/preload.ts`](../electron/preload.ts) 为准。当前常用通道包括 `fs:select-directory`、`fs:scan-directory-stats`、`fs:list-subfolders-stats`、`fs:batch-relocate`、`fs:move-file`、`fs:open-path` 和 `fs:reveal-path`。
 
-| IPC 通道（规划/扩展） | 方向 | 职责与安全校验 |
-| :--- | :--- | :--- |
-| `fs:pick-directory` | Renderer -> Main | 调起原生目录选择框绑定项目 `rootPath` |
-| `fs:scan-project-dir` | Renderer -> Main | 递归扫描指定 `rootPath`（限制最大深度与忽略 `.git`/`node_modules`/系统隐藏文件），返回 `{ folder, name, size, updatedAt, ext, absolutePath }[]` |
-| `fs:open-path` | Renderer -> Main | 校验目标路径属于已注册项目根目录或合法文件后，调用 `shell.openPath` 使用系统默认程序打开 |
-| `fs:reveal-in-folder` | Renderer -> Main | 调用 `shell.showItemInFolder` 在 Finder / Explorer 中高亮定位 |
-| `fs:watch-start` / `fs:changed` | Main -> Renderer | 增量文件变更事件推送 |
+- 文件扫描默认最多遍历 8 层、5,000 份文件；目录树默认最多展示 6 层、1,000 个目录。隐藏项、符号链接和 `node_modules` 等目录会跳过。
+- 达到上限或遇到不可读取内容时，扫描返回不完整及原因，资料页展示提示；目录重定位也会报告扫描截断，未搜索到的文件需要人工核对。
+- 应用使用 `fs.watch` 监听已绑定的项目目录。监听受平台、目录数量与运行状态影响，不能保证每次外部改动都被即时发现；可在资料页手动扫描校验。
+- 路径显示和监听均以当前操作系统可访问的真实路径为准。跨设备迁移后通常需要重新绑定和核对。
 
-*(注：当前 v0.1 Store 已内置 `mergeScannedDiskFiles`、`addLocalFileReference`、`relinkFile`、`archiveUnsortedFile` 等完整状态动作，可无缝对接上述 IPC 扫描返回结果。)*
+## 6. 失联与重定位
 
-### 5.2 Chokidar 增量监听与扫描策略（Target Phase 2）
-为兼顾 48+ 个项目的体量与系统 I/O 性能：
-1. **按需激活监听**：仅对**当前聚焦（`pinned: true`）**或**当前标签正在浏览**的项目 `rootPath` 启动 `chokidar` 文件监听器；其余项目采用“切入时增量对比扫描（对比 `mtimeMs` + `size`）”。
-2. **防抖合并**：批量拷贝或解压交付包时，使用 500ms 防抖窗口合并事件，再增量调用 `mergeScannedDiskFiles`。
-3. **跨平台路径归一化**：在入库及对比时统一处理 Windows 反斜杠 `\` 与 POSIX 斜杠 `/` 差异，防止跨系统迁移工作区时误报失联。
+项目根目录移动后，可在资料页选择新目录。系统优先尝试相对路径及已有快速内容指纹匹配；其余文件列出候选，需人工确认。项目内子目录更名后可按前缀批量更新映射；单个文件也可手动重新定位。匹配和确认会更新数据库中的路径引用，并保留已有 FileID；不会建立软链接。
 
----
+快速指纹基于文件大小和前 64KB 的内容，仅用于辅助候选匹配，不能替代完整文件哈希或人工核对。扫描截断、外部磁盘未挂载、同名文件和文件内容变化等情况都可能需要人工处理。
 
-## 6. 路径失联检测与一键修复工作流（Missing-Path Relink）
-
-当用户外部重命名或移动了已被引用的文件后，PM Book 按以下闭环处理，确保**零引用丢失**：
-
-```text
-1. 发现失联
-   扫描对比时发现 LocalFileRef.absolutePath 在磁盘不存在
-   ──► 标记 status = 'missing'，记录 expectedPath，在指挥中心与资料模块亮起红色警示徽章
-
-2. 智能候选匹配（Heuristic Candidate Detection）
-   扫描同一 Project.rootPath 下的新文件，按以下优先级计算相似度：
-   (a) 大小完全一致 + 扩展名相同 (+60分)
-   (b) 文件名公共子串 / 编辑距离接近 (+30分)
-   (c) 移动前后时间差接近 (+10分)
-   ──► 将最高分文件路径写入 detectedCandidate
-
-3. 人工一键修复（relinkFile）
-   用户在「本地资料映射」或右侧 File Inspector 中查看：
-   • 原路径 (expectedPath) vs 侦测候选 (detectedCandidate)
-   • 点击「一键修复映射」或手动重选本地文件
-   ──► 更新 LocalFileRef.name / folder / absolutePath，恢复 status = 'ok'
-   ──► 保持 FileID 不变，原关联的 WorkItem、AcceptanceCode 与合同清单完好无损！
-```
+**移除映射**只移除应用中的引用；**移至系统回收站**会操作真实文件并要求确认。数据库备份只包含数据和路径关系，项目原始文件应单独备份。

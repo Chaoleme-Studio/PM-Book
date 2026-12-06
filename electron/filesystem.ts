@@ -61,6 +61,8 @@ export interface BatchRelocateResult {
   }>;
   unresolved: RelocationCandidate[];
   scannedCount: number;
+  truncated: boolean;
+  truncationReasons: string[];
 }
 
 function formatFileSize(bytes: number): string {
@@ -109,29 +111,88 @@ function buildScannedFile(rootPath: string, fullPath: string, stat: fs.Stats): S
   };
 }
 
+export interface ScanDirectoryResult {
+  files: ScannedDiskFile[];
+  truncated: boolean;
+  maxFilesReached: boolean;
+  maxDepthReached: boolean;
+  maxFiles: number;
+  maxDepth: number;
+  unreadableDirs: number;
+  unreadableFiles: number;
+  reasons: string[];
+}
+
+export interface ListSubfoldersResult {
+  folders: string[];
+  truncated: boolean;
+  maxDirsReached: boolean;
+  maxDepthReached: boolean;
+  maxDirs: number;
+  maxDepth: number;
+  unreadableDirs: number;
+  reasons: string[];
+}
+
 /**
- * Recursively scans a project root directory (up to maxDepth=8, maxFiles=5000).
+ * Recursively scans a project root directory (up to maxDepth=8, maxFiles=5000)
+ * and reports explicit truncation metadata whenever limits or permission errors are hit.
  * Read-only: never writes EXIF or symlinks.
  */
-export function scanProjectDirectory(rootPath: string, maxDepth = 8, maxFiles = 5000): ScannedDiskFile[] {
+export function scanProjectDirectoryWithStats(
+  rootPath: string,
+  maxDepth = 8,
+  maxFiles = 5000
+): ScanDirectoryResult {
   const resolvedRoot = path.resolve(rootPath);
   if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
-    return [];
+    return {
+      files: [],
+      truncated: false,
+      maxFilesReached: false,
+      maxDepthReached: false,
+      maxFiles,
+      maxDepth,
+      unreadableDirs: 0,
+      unreadableFiles: 0,
+      reasons: [],
+    };
   }
 
   const results: ScannedDiskFile[] = [];
+  let maxFilesReached = false;
+  let maxDepthReached = false;
+  let unreadableDirs = 0;
+  let unreadableFiles = 0;
+
+  function hasAnyNonSkippedEntry(dir: string): boolean {
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      return entries.some((e) => !shouldSkipEntry(e.name) && !e.isSymbolicLink());
+    } catch {
+      unreadableDirs += 1;
+      return true;
+    }
+  }
 
   function walk(dir: string, depth: number): void {
-    if (depth > maxDepth || results.length >= maxFiles) return;
+    if (maxFilesReached) return;
+    if (depth > maxDepth) {
+      if (hasAnyNonSkippedEntry(dir)) {
+        maxDepthReached = true;
+      }
+      return;
+    }
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
+      unreadableDirs += 1;
       return;
     }
 
     for (const entry of entries) {
-      if (results.length >= maxFiles) break;
+      if (maxFilesReached) break;
       if (shouldSkipEntry(entry.name)) continue;
       if (entry.isSymbolicLink()) continue; // Do not chase symlinks
 
@@ -139,24 +200,154 @@ export function scanProjectDirectory(rootPath: string, maxDepth = 8, maxFiles = 
       if (entry.isDirectory()) {
         walk(fullPath, depth + 1);
       } else if (entry.isFile()) {
+        if (results.length >= maxFiles) {
+          maxFilesReached = true;
+          break;
+        }
         try {
           const stat = fs.statSync(fullPath);
           results.push(buildScannedFile(resolvedRoot, fullPath, stat));
-        } catch {}
+        } catch {
+          unreadableFiles += 1;
+        }
       }
     }
   }
 
   walk(resolvedRoot, 0);
-  return results;
+
+  const reasons: string[] = [];
+  if (maxFilesReached) {
+    reasons.push(`已达到单次文件扫描上限（${maxFiles} 份），超出文件未纳入映射`);
+  }
+  if (maxDepthReached) {
+    reasons.push(`存在超过最大扫描深度（${maxDepth} 层）的子目录，深层文件未纳入映射`);
+  }
+  if (unreadableDirs > 0) {
+    reasons.push(`有 ${unreadableDirs} 个目录无访问权限或无法读取`);
+  }
+  if (unreadableFiles > 0) {
+    reasons.push(`有 ${unreadableFiles} 份文件无法读取元数据`);
+  }
+
+  return {
+    files: results,
+    truncated: reasons.length > 0,
+    maxFilesReached,
+    maxDepthReached,
+    maxFiles,
+    maxDepth,
+    unreadableDirs,
+    unreadableFiles,
+    reasons,
+  };
 }
 
-export function initProjectFolders(rootPath: string): { created: string[] } {
+/**
+ * Recursively scans a project root directory (up to maxDepth=8, maxFiles=5000).
+ * Read-only: never writes EXIF or symlinks.
+ */
+export function scanProjectDirectory(rootPath: string, maxDepth = 8, maxFiles = 5000): ScannedDiskFile[] {
+  return scanProjectDirectoryWithStats(rootPath, maxDepth, maxFiles).files;
+}
+
+/**
+ * Recursively lists ALL real subdirectories (including empty ones) under rootPath as POSIX relative paths,
+ * reporting explicit truncation metadata if depth or count caps are exceeded.
+ */
+export function listProjectSubfoldersWithStats(
+  rootPath: string,
+  maxDepth = 6,
+  maxDirs = 1000
+): ListSubfoldersResult {
+  const resolvedRoot = path.resolve(rootPath);
+  if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    return {
+      folders: [],
+      truncated: false,
+      maxDirsReached: false,
+      maxDepthReached: false,
+      maxDirs,
+      maxDepth,
+      unreadableDirs: 0,
+      reasons: [],
+    };
+  }
+  const folders: string[] = [];
+  let maxDirsReached = false;
+  let maxDepthReached = false;
+  let unreadableDirs = 0;
+
+  function walk(dir: string, depth: number): void {
+    if (maxDirsReached) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      unreadableDirs += 1;
+      return;
+    }
+    for (const entry of entries) {
+      if (maxDirsReached) break;
+      if (shouldSkipEntry(entry.name) || entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (depth >= maxDepth) {
+        maxDepthReached = true;
+        return;
+      }
+      if (folders.length >= maxDirs) {
+        maxDirsReached = true;
+        break;
+      }
+      const fullPath = path.join(dir, entry.name);
+      folders.push(toPosixRel(resolvedRoot, fullPath));
+      walk(fullPath, depth + 1);
+    }
+  }
+  walk(resolvedRoot, 0);
+
+  const reasons: string[] = [];
+  if (maxDirsReached) {
+    reasons.push(`目录树已达到数量上限（${maxDirs} 个子目录），其余目录未展开`);
+  }
+  if (maxDepthReached) {
+    reasons.push(`目录树超过最大展示深度（${maxDepth} 层），更深层目录未展开`);
+  }
+  if (unreadableDirs > 0) {
+    reasons.push(`有 ${unreadableDirs} 个子目录无法读取`);
+  }
+
+  return {
+    folders: folders.sort((a, b) => a.localeCompare(b, 'zh-CN')),
+    truncated: reasons.length > 0,
+    maxDirsReached,
+    maxDepthReached,
+    maxDirs,
+    maxDepth,
+    unreadableDirs,
+    reasons,
+  };
+}
+
+/**
+ * Recursively lists ALL real subdirectories (including empty ones) under rootPath as POSIX relative paths.
+ */
+export function listProjectSubfolders(rootPath: string, maxDepth = 6, maxDirs = 1000): string[] {
+  return listProjectSubfoldersWithStats(rootPath, maxDepth, maxDirs).folders;
+}
+
+export function initProjectFolders(rootPath: string, customFolders?: string[]): { created: string[] } {
   const resolvedRoot = path.resolve(rootPath);
   fs.mkdirSync(resolvedRoot, { recursive: true });
+  const folderList =
+    Array.isArray(customFolders) && customFolders.length > 0
+      ? customFolders
+          .map((f) => String(f ?? '').trim().replace(/^[/\\]+|[/\\]+$/g, ''))
+          .filter((f) => f.length > 0 && !f.includes('..'))
+      : [...LIFECYCLE_FOLDERS];
   const created: string[] = [];
-  for (const folder of LIFECYCLE_FOLDERS) {
-    const target = path.join(resolvedRoot, folder);
+  for (const folder of folderList) {
+    const target = path.resolve(resolvedRoot, folder);
+    if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) continue;
     if (!fs.existsSync(target)) {
       fs.mkdirSync(target, { recursive: true });
       created.push(folder);
@@ -199,7 +390,11 @@ export function batchRelocateProjectFiles(
   trackedFiles: TrackedFileInput[]
 ): BatchRelocateResult {
   const resolvedRoot = path.resolve(newRootPath);
-  const scanned = scanProjectDirectory(resolvedRoot);
+  if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    throw new Error(`路径不是有效的本地目录：${newRootPath}`);
+  }
+  const scanResult = scanProjectDirectoryWithStats(resolvedRoot);
+  const scanned = scanResult.files;
   const byRelPath = new Map<string, ScannedDiskFile>();
   const byHash = new Map<string, ScannedDiskFile[]>();
   const byName = new Map<string, ScannedDiskFile[]>();
@@ -293,6 +488,8 @@ export function batchRelocateProjectFiles(
     matchedExact,
     unresolved,
     scannedCount: scanned.length,
+    truncated: scanResult.truncated,
+    truncationReasons: scanResult.reasons,
   };
 }
 

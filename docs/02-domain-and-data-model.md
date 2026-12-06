@@ -20,7 +20,7 @@ PM Book 严格区分“未经验证的原始信息”、“正式承诺追踪的
          ▼
 [Layer 2: WorkItem 滚动工作事项（核心台账）]
   类型：专项 | 需求 | 任务 | 问题 | 风险 | 行动项
-  特征：拥有 9 种生命周期状态、4 个独立时间字段、责任人、来源[]、不可变推进时间线
+  特征：拥有 9 种生命周期状态、4 个独立时间字段、责任人、来源[]、推进时间线
          │
          ├──► 拆解为 0..N 个轻量动作
          ▼
@@ -54,7 +54,7 @@ PM Book 严格区分“未经验证的原始信息”、“正式承诺追踪的
 - **禁止静默删除**：在多方协作中，“领导提过但后来不做了”的事情如果直接删除，半年后被问起将无据可查。
 - **状态流转拦截规则**（见 `updateWorkItemStatus` 与 `confirmTerminateWorkItem`）：
   1. 当用户将任意事项状态切换为 `已终止` 时，系统**必须弹出终止原因模态框**，不允许空原因提交。
-  2. 确认后写入 `terminationReason` 字段，清空 `nextFollowUpAt`（不再提醒跟进），并在 `activities[]` 中追加一条 `kind: 'terminated'` 的不可变审计记录。
+  2. 确认后写入 `terminationReason` 字段，清空 `nextFollowUpAt`（不再提醒跟进），并在 `activities[]` 中追加一条 `kind: 'terminated'` 的记录。
   3. 切换为 `已搁置` 时，保留 `nextFollowUpAt` 用于周期性低打扰复核（如季度/月度例会复盘）。
 
 ---
@@ -67,7 +67,7 @@ PM Book 严格区分“未经验证的原始信息”、“正式承诺追踪的
 | :--- | :--- | :--- | :--- |
 | `raisedAt` + `raisedPrecision` | `string` + `'day' \| 'month' \| 'unknown'` | **提出时间与精度** | 真实反映需求/问题何时冒头。记不清具体日期时可选 `month`（如 `2026-07`）或 `unknown`（如“2026年Q3领导口头提及”），在计算存续天数时 `month` 自动按当月 15 日近似估算。 |
 | `plannedAt` | `string` | **计划完成时间** | 预期交付或阶段目标日期；允许留空（渐进式披露）。 |
-| `lastMovedAt` | `string` | **最后推进时间** | 每当状态变更、追加推进记录、勾选子行动项、归并收件箱/会议记录或登记关联工时，自动更新为当天日期。**停滞检测基准**：`daysBetween(lastMovedAt) >= 14` 且非终态即自动标记停滞。 |
+| `lastMovedAt` | `string` | **最后推进时间** | 状态变更、推进记录、行动项等会记录推进；截至今天且非 `planned`/`prefill` 的工作记录计入实际推进，调整或删除后按截至今天的可验证记录重算，缺乏依据时允许为空。**停滞检测基准**：基于当前日期动态计算有效最近推进 `getEffectiveLastMovedAt(item, today)`（支持跨日自动刷新），未来日期或计划工时不掩盖停滞，有效推进满 14 天且非终态即标记停滞。 |
 | `nextFollowUpAt` | `string` | **下次跟进时间** | 项目经理主动设定的“闹钟日期”；当 `nextFollowUpAt <= TODAY` 时自动进入指挥中心「重点跟进」列表；`已终止` 时自动清空。 |
 
 ---
@@ -100,60 +100,33 @@ export interface SourceRef {
 
 针对政企/大客户交付场景，PM Book 在不强绑主流程的前提下，提供可选的商务履约模型：
 
-1. **合同条款挂接（`ContractRef`）**：`WorkItem.contractRef` 可选关联 `{ contractId, version, clause }`（例如关联 `CT-001 v2.1 第4.2条`），点击可直达合同详情。
+1. **合同条款挂接（`ContractRef`）**：数据模型支持 `{ contractId, version, clause }`；合同页支持手工维护条款，事项详情和合同页均可建立或解除条款关联。
 2. **分期付款四分区结构（`PaymentInstallment`）**：每笔里程碑付款（如“初验后 35%”）拆分为四个结构化检查区，杜绝口头报进度：
-   - **触发条件（`conditions[]`）**：`{ text, met }`（支持一键勾选达标，直接与工作事项进度联动，如 `WI-009` 初验材料齐备度）。
+   - **触发条件（`conditions[]`）**：`{ text, met }`（由用户按实际情况勾选，不因事项完成而自动认定付款条件满足）。
    - **申请材料清单（`applyMaterials[]`）**：`{ name, ready }`（如初验申请表、17 类交付物签收单）。
    - **实付流水（`payments[]`）**：`{ date, amount, channel, note }`（实际回款日期、金额、打款渠道与凭证备注）。
    - **发票与核销（`receipts[]`）**：`{ name, verified, remaining }`（发票/收据核验状态及未开票余额）。
 
 ---
 
-## 6. 不可变活动时间线与冻结报告快照
+## 6. 活动时间线、工作记录与冻结快照
 
-- **不可变 `activities[]` 时间线**：所有关键业务事件（`created`、`progress`、`meeting`、`status`、`terminated`）按时间倒序追加写入 `ActivityEntry[]`。系统不提供修改或删除历史日志条目的 UI 入口，确保审计可信。
-- **工时与冻结快照（`Worklog` & `ReportSnapshot`）**：
-  - `Worklog` 绑定 `date`、`personId`、`projectId`、`itemId`、`hours`、`note`；登记关联事项工时时自动在对应 `WorkItem` 插入 `[工时 Xh]` 推进记录并更新 `lastMovedAt`。
-  - `ReportSnapshot` 在周报/月报定稿时执行“冻结（Freeze）”，将当期总工时、折合人天与带来源引用的摘要固化为历史快照，后续即使底层事项继续推进或工时补录，历史快照内容也绝不漂移。
+- 事项保留来源、状态变化和推进记录。关联工作记录会生成带 `worklogId` 的推进条目；当工作记录修改、换关联事项或删除时，相应条目会同步调整。因此这不是不可修改的审计日志。
+- 工作记录可不关联事项，也可不填写工时；日期可选历史或未来。`personId` 表示实际执行人，`recorderId` 表示录入人；类别及 `actual` / `planned` / `prefill` 性质可选，旧数据不会自动推断性质。
+- 周报/月报快照保存当时的记录、类别、性质和人天换算口径。后续更改原始工作记录或系统人天设置，不会自动改写已冻结内容。
+- 人员活跃事项以事项为单位去重：主责、参与、分工或未完成行动项均可构成关联；历史已完成行动项可留在人员详情的全部事项中。
 
----
+## 7. 当前 SQLite 持久化
 
-## 7. TypeScript 核心类型与 SQLite/Drizzle 演进路径
+完整 TypeScript 定义见 [`src/types/pmbook.ts`](../src/types/pmbook.ts)；数据库建表和迁移实现见 [`electron/db.ts`](../electron/db.ts)。桌面端通过 Electron 内置 `node:sqlite` 保存数据，当前未使用 Drizzle ORM。
 
-### 7.1 当前 TypeScript 核心模型（v0.1 已实现）
-完整类型定义位于 [`src/types/pmbook.ts`](../src/types/pmbook.ts)，持久化入口为 `PersistedWorkspaceData`：
-```ts
-export interface PersistedWorkspaceData {
-  projects: Project[];
-  people: Person[];
-  workItems: WorkItem[];
-  signals: SignalCapture[];
-  meetings: Meeting[];
-  files: LocalFileRef[];
-  contracts: Contract[];
-  worklogs: Worklog[];
-  reportSnapshots: ReportSnapshot[];
-  theme: 'light' | 'dark';
-  tabs: WorkspaceTab[];
-  activeTabId: string;
-}
-```
+| 表 | 内容 |
+| --- | --- |
+| `meta` | 工作区配置、修订号与编号序列 |
+| `projects`、`people`、`work_items` | 项目、共享人员、事项 |
+| `signals`、`notes`、`meetings` | 收件箱、自由笔记、会议及候选行动 |
+| `files`、`contracts` | 文件引用和合同及付款信息 |
+| `worklogs`、`report_snapshots` | 工作记录与冻结报表 |
+| `milestones`、`risks`、`notifications` | 里程碑、风险问题及通知 |
 
-### 7.2 目标 SQLite + Drizzle ORM Schema 演进路径（Target Phase 2/3）
-当数据量从千级记录增长至万级跨年台账、且需支撑外部 CLI 进程并发读写与全文检索（FTS5）时，JSON 单文件持久化将平滑迁移至本地 SQLite 数据库（`better-sqlite3` + `drizzle-orm`）。表结构映射设计如下：
-
-| SQLite 表名 | 对应 TS 实体 | 关键索引与设计说明 |
-| :--- | :--- | :--- |
-| `projects` | `Project` | 主键 `id`；索引 `(pinned, health)`；`members` 拆为关联表 `project_members(project_id, person_id, role, since)` |
-| `people` | `Person` | 主键 `id`；索引 `external`；`tags` 存 JSON 数组 |
-| `work_items` | `WorkItem` | 主键 `id`；外键 `project_id`、`owner_id`；复合索引 `(status, last_moved_at)`、`(next_follow_up_at)` 用于 CLI 秒级查询停滞/到期项 |
-| `work_item_relations` | `relatedProjectIds` | 联合主键 `(work_item_id, project_id)`，替代 JSON 数组以支持双向索引 |
-| `work_item_sources` | `SourceRef` | 外键 `work_item_id`，支持按 `ref_id` 反查（如查某份合同/会议被多少事项引用） |
-| `work_item_actions` | `ActionItem` | 外键 `work_item_id`、`owner_id` |
-| `work_item_activities` | `ActivityEntry` | **Append-Only（仅追加）**，外键 `work_item_id`，按 `created_seq DESC` 排序 |
-| `signals` | `SignalCapture` | 收件箱原始信号表，分拣后物理删除或移入归档表 |
-| `meetings` & `meeting_candidates` | `Meeting` / `MeetingCandidate` | 会议主表与 AI 抽取候选表，`confirmed` 状态幂等控制 |
-| `local_files` & `file_item_links` | `LocalFileRef` | 唯一索引 `(project_id, absolute_path)` 与 `file_id`；关联表 `file_item_links(file_id, work_item_id)` |
-| `contracts` & `payment_installments` | `Contract` / `PaymentInstallment` | 合同主表、条款表、四分区付款子表（条件/材料/流水/票据 JSON 或子表） |
-| `worklogs` & `report_snapshots` | `Worklog` / `ReportSnapshot` | 工时按 `(date, project_id, person_id)` 建索引；`report_snapshots` 为不可变快照表 |
-| `fts_memory` | FTS5 虚拟表 | 对 `work_items(title, summary)`、`activities(text)`、`meetings(transcript_snippet)` 建全文索引，支撑本地零外泄 AI 记忆检索 |
+各业务表包含索引列与实体 JSON `payload`；事项来源、分工和活动等当前保存在实体中，并非已拆成独立关系表。FTS5、向量检索或进一步拆表是可评估的后续方案，不是当前已实现的能力。

@@ -54,10 +54,16 @@ function openCitation(cite: AiCitation): void {
 <template>
   <aside v-if="store.aiOpen" class="ai-drawer" aria-label="AI 项目记忆助手">
     <div class="panel-head">
-      <div class="panel-title" style="color: var(--violet)">✦ AI 项目记忆与历史追溯助手</div>
+      <div style="min-width: 0; flex: 1">
+        <div class="panel-title" style="color: var(--violet)">✦ AI 项目记忆与历史追溯助手</div>
+        <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px; line-height: 1.35">
+          本地规则检索助理（尚未接入大模型 API · 仅基于本地字段汇总）
+        </div>
+      </div>
       <button
         type="button"
         class="icon-btn"
+        style="flex-shrink: 0"
         title="关闭 AI 记忆抽屉"
         aria-label="关闭 AI 记忆抽屉"
         @click="store.aiOpen = false"

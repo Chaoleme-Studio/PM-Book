@@ -14,7 +14,7 @@ export type AssignmentStatus = '未开始' | '进行中' | '待反馈' | '已阻
 export type WorkItemType = '专项' | '需求' | '任务' | '问题' | '风险' | '行动项';
 export type PriorityLevel = '高' | '中' | '低';
 export type ProjectHealth = '正常' | '关注' | '风险';
-export type ProjectRole = '项目经理' | '项目负责人' | '主管' | '项目参与者' | '技术顾问';
+export type ProjectRole = string;
 export type SemanticTone = 'accent' | 'ok' | 'warn' | 'danger' | 'indigo' | 'slate';
 export type ContractDirection = 'receivable' | 'payable';
 export type NotificationLevel = 'info' | 'success' | 'warn' | 'error';
@@ -23,13 +23,25 @@ export type RouteKey =
   | 'cockpit'
   | 'projects'
   | 'inbox'
+  | 'notes'
   | 'items'
+  | 'milestones'
+  | 'risks'
   | 'meetings'
   | 'people'
+  | 'calendar'
+  | 'hours-dashboard'
+  | 'project-analytics'
+  | 'reports'
   | 'files'
   | 'contracts'
   | 'worklogs'
   | 'settings';
+
+export type RecordSource = 'manual' | 'ai' | 'cli' | 'import';
+export type MilestoneStatus = '未开始' | '进行中' | '已完成' | '已延期';
+export type RiskKind = '风险' | '问题' | '决策';
+export type RiskStatus = '开放' | '应对中' | '已缓解' | '已关闭';
 
 export interface StatusMeta {
   key: WorkItemStatus;
@@ -52,6 +64,8 @@ export interface Person {
   dept: string;
   capacityHours: number;
   external?: boolean;
+  archived?: boolean;
+  archivedAt?: string;
   tags: string[];
 }
 
@@ -73,7 +87,7 @@ export interface Project {
   pinned: boolean;
   color: string;
   rootPath: string;
-  budgetDays: number;
+  budgetDays: number | null;
   usedDays: number;
   nextMilestone: string;
   members: ProjectMember[];
@@ -106,14 +120,17 @@ export interface WorkItemAssignment {
   personId: string;
   task: string;
   status: AssignmentStatus;
+  dueDate?: string;
   updatedAt?: string;
 }
 
 export interface ActivityEntry {
+  id?: string;
   date: string;
   actor: string;
   kind: 'created' | 'progress' | 'meeting' | 'status' | 'terminated';
   text: string;
+  worklogId?: string;
 }
 
 export interface WorkItem {
@@ -131,8 +148,18 @@ export interface WorkItem {
   raisedAt: string;
   raisedPrecision: 'day' | 'month' | 'unknown';
   plannedAt: string;
+  startDate?: string;
+  endDate?: string;
   lastMovedAt: string;
+  nonWorklogMovedAt?: string;
   nextFollowUpAt: string;
+  statusUpdatedAt?: string;
+  completedAt?: string;
+  waitingOn?: string;
+  nextAction?: string;
+  reviewAt?: string;
+  estimatedHours?: number | null;
+  linkedItemIds?: string[];
   contractRef: ContractRef | null;
   summary: string;
   terminationReason?: string;
@@ -140,6 +167,8 @@ export interface WorkItem {
   actions: ActionItem[];
   activities: ActivityEntry[];
   fileIds: string[];
+  createdBy?: string;
+  source?: RecordSource;
 }
 
 export interface SignalCapture {
@@ -161,15 +190,24 @@ export interface MeetingCandidate {
   confirmed: boolean;
 }
 
+export interface MeetingMediaFile {
+  id: string;
+  name: string;
+  kind: 'audio' | 'video' | 'doc';
+  path: string;
+  size?: string;
+}
+
 export interface Meeting {
   id: string;
   projectId: string;
   relatedProjectIds: string[];
   title: string;
   date: string;
+  createdAt?: string;
   location: string;
   attendees: string[];
-  audioFile: string;
+  mediaFiles: MeetingMediaFile[];
   transcriptSnippet: string;
   notesHtml: string[];
   candidates: MeetingCandidate[];
@@ -204,15 +242,36 @@ export interface ContractClause {
 
 export type InstallmentStatus = '未填写' | '未触发' | '准备申请中' | '部分收付' | '已到账' | '已结清';
 
+export type AttachmentCategory = '发票' | '付款申请书' | '银行回单' | '验收证明' | '合同扫描件' | '其他材料';
+
+export interface BatchAttachment {
+  id: string;
+  name: string;
+  category: AttachmentCategory;
+  path?: string;
+  verified: boolean;
+  addedAt?: string;
+}
+
+export interface ContractTeam {
+  id: string;
+  name: string;
+  leadId?: string;
+  memberIds: string[];
+  scope: string;
+}
+
 export interface PaymentInstallment {
   id: string;
   name: string;
+  teamName?: string;
   amount: number | null;
   status: InstallmentStatus;
   conditions: { text: string; met: boolean }[];
   applyMaterials: { name: string; ready: boolean }[];
   extraMaterials?: { name: string; ready: boolean }[];
   invoiceFiles?: string[];
+  attachments?: BatchAttachment[];
   payments: { date: string; amount: number; channel: string; note: string }[];
   receipts: { name: string; verified: boolean; remaining: number }[];
 }
@@ -228,9 +287,24 @@ export interface Contract {
   totalAmount: number;
   paidAmount: number;
   signDate: string;
+  teams?: ContractTeam[];
+  attachments?: BatchAttachment[];
   clauses: ContractClause[];
   installments: PaymentInstallment[];
 }
+
+export interface FreeNote {
+  id: string;
+  title: string;
+  projectId: string;
+  tags: string[];
+  contentHtml: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorklogEntryType = 'actual' | 'planned' | 'prefill';
 
 export interface Worklog {
   id: string;
@@ -240,20 +314,108 @@ export interface Worklog {
   projectId: string;
   itemId: string;
   hours: number | null;
+  workCategory?: string;
+  entryType?: WorklogEntryType;
+  syncToItemProgress?: boolean;
   note: string;
+  createdBy?: string;
+  source?: RecordSource;
+}
+
+export interface Milestone {
+  id: string;
+  projectId: string;
+  phase: string;
+  title: string;
+  targetDate: string;
+  completedDate?: string;
+  status: MilestoneStatus;
+  ownerId: string;
+  deliverables: string;
+  fileIds?: string[];
+  note: string;
+  createdBy?: string;
+  source?: RecordSource;
+}
+
+export interface RiskItem {
+  id: string;
+  projectId: string;
+  kind: RiskKind;
+  title: string;
+  level: PriorityLevel;
+  probability: PriorityLevel;
+  status: RiskStatus;
+  ownerId: string;
+  linkedItemId?: string;
+  mitigation: string;
+  dueDate?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+  source?: RecordSource;
+}
+
+export interface HolidayRule {
+  type: 'holiday' | 'workday';
+  label: string;
+}
+
+export interface SavedItemView {
+  id: string;
+  name: string;
+  status?: string;
+  type?: string;
+  projectId?: string;
+  onlyMine?: boolean;
+  stagnantDays?: number;
+  hasWaitingOn?: boolean;
+  query?: string;
+}
+
+export interface WorkspaceConfig {
+  folderTemplates: string[];
+  rolePresets: string[];
+  workCategories?: string[];
+  savedItemViews?: SavedItemView[];
+  weeklyTargetHours: number;
+  defaultAutoInitFolders: boolean;
+  holidays: Record<string, HolidayRule>;
+  deletedHolidayDates?: string[];
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmText?: string;
+  danger?: boolean;
+  onConfirm: () => void;
 }
 
 export interface ReportSnapshotEntry {
   date: string;
   personId: string;
+  personName?: string;
   projectId: string;
+  projectName?: string;
   itemId: string;
   hours: number | null;
+  workCategory?: string;
+  entryType?: WorklogEntryType;
   note: string;
+}
+
+export interface ReportSnapshotReferences {
+  projectIds: string[];
+  personIds: string[];
+  itemIds: string[];
+  milestoneIds?: string[];
+  riskIds?: string[];
 }
 
 export interface ReportSnapshot {
   id: string;
+  kind?: 'weekly' | 'monthly';
   period: string;
   createdAt: string;
   totalHours: number;
@@ -262,6 +424,8 @@ export interface ReportSnapshot {
   summary: string;
   markdown?: string;
   entries?: ReportSnapshotEntry[];
+  referenceIds?: ReportSnapshotReferences;
+  referenceRemapWarning?: boolean;
 }
 
 export interface WorkspaceTab {
@@ -315,8 +479,13 @@ export interface PersistedWorkspaceData {
   worklogs: Worklog[];
   reportSnapshots: ReportSnapshot[];
   notifications?: AppNotification[];
+  notes?: FreeNote[];
+  milestones?: Milestone[];
+  risks?: RiskItem[];
+  workspaceConfig?: WorkspaceConfig;
   hoursPerDay?: number;
   idSequences?: Record<string, number>;
+  revision?: number;
   theme: 'light' | 'dark';
   tabs: WorkspaceTab[];
   activeTabId: string;

@@ -6,10 +6,10 @@
 
 ## 1. 产品定位（生产级，非演示玩具）
 
-- **PM Book (Project Manager Book)** 是面向多项目管理者的**本地优先生产级桌面工作台**（Electron + Vue 3 + TypeScript + Vite + Tailwind CSS + Pinia）。
+- **PM Book (Project Manager Book)** 是面向多项目管理者的**本地优先生产级桌面工作台**（Electron + Vue 3 + TypeScript + Vite + Pinia）。
 - **生产优先原则**：
-  - 应用默认启动为**纯净生产库**，不默认灌入假演示数据；所有项目、人员、事项、会议、本地目录、合同、工时均支持完整的真实 CRUD，并原子持久化到本地应用数据目录 `pmbook-workspace.json`。
-  - 仅在用户主动点击「加载示例数据」时才导入示例，且随时可一键清空回生产空白状态。
+  - 应用默认启动为**纯净生产库**，不默认灌入假演示数据；项目、人员、事项、会议、本地目录、合同和工时等业务数据持久化到本地 SQLite 数据库 `pmbook.db`。各对象的编辑能力以实际界面和 CLI 为准，不假定全部 CRUD 已完成。
+  - 仅在用户主动进入示例工作区时加载示例，示例使用独立的 `pmbook-sample.db`，可切回生产库。
   - **不做对象存储 / NAS**：本地硬盘存放真实文件，PM Book 维护项目根目录映射、13 段生命周期目录（`01-前期对接` ~ `12-结项归档` + `99-未归档`）、17 类软件验收清单映射及稳定 FileID 关联。
 
 ---
@@ -30,7 +30,7 @@ PmBook/
 │       └── tray-macos@2x.png # macOS Retina 状态栏图标 (36×36)
 ├── scripts/                  # 所有工程、启动、打包与 CLI 脚本统一收拢于此
 │   ├── generate-icons.mjs    # 从 icon.jpg 生成全平台正方形与托盘图标
-│   ├── dev.mjs               # 预检 + 构建 + 启动 Electron 开发客户端
+│   ├── dev.mjs               # Vite 热更新 + Electron 代码监听与重启
 │   ├── pack.cjs              # Electron 应用打包脚本（输出到 build/release/）
 │   └── pmbook-cli.mjs        # 同源本地 CLI 工具
 ├── build/                    # 所有构建生成物统一归口（已加入 .gitignore）
@@ -38,7 +38,7 @@ PmBook/
 │   ├── dist-electron/        # Electron 主进程 & Preload 编译产物
 │   └── release/              # 客户端打包输出目录
 ├── electron/                 # Electron 主进程、安全 Preload、存储、本地文件系统与设置
-├── src/                      # Vue 3 + TypeScript + Tailwind CSS v4 渲染进程源码
+├── src/                      # Vue 3 + TypeScript 渲染进程源码与 CSS 样式
 ├── docs/                     # 产品 PRD、领域模型、文件系统、架构与模块文档
 └── tests/                    # 自动化单元测试
 ```
@@ -76,9 +76,9 @@ PmBook/
 
 ```bash
 pnpm run icons       # 从 icon.jpg 重新生成 public/branding/ 全套图标
-pnpm run dev         # 类型检查 + 构建到 build/ + 启动 Electron 客户端
+pnpm run dev         # 启动支持前端热更新和主进程重启的开发客户端
 pnpm run dev:web     # 浏览器快速预览前端
 pnpm run build       # 全量类型检查 + 输出到 build/dist 与 build/dist-electron
 pnpm test            # 运行 Electron 核心与本地文件系统测试
-pnpm run pmbook help # 运行 scripts/pmbook-cli.mjs 同源本地 CLI
+pnpm run pmbook -- help # 运行 scripts/pmbook-cli.mjs 本地 CLI
 ```
