@@ -13,6 +13,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const ZERO_SHA256_RE = /^0{64}$/;
@@ -105,7 +106,16 @@ export function buildUpdateManifestFromDir({ tag, repo, dir, notes = '', prerele
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   const flags = parseArgs(process.argv.slice(2));
   const parsedPrerelease =
     flags.prerelease === true || flags.prerelease === 'true'

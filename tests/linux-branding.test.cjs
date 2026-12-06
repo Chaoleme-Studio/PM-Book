@@ -30,7 +30,7 @@ test('Linux development runtime is cached without changing the installed Electro
   assert.equal(prepareLinuxDevRuntime(dir), exe);
 });
 
-test('Linux desktop registration is opt-in, relocatable, and does not overwrite unowned entries', (t) => {
+test('Linux desktop registration is opt-in, relocatable, and does not overwrite unowned entries', { skip: process.platform === 'win32' ? 'requires POSIX shell and filenames' : false }, (t) => {
   const dir = fixture(t);
   const root = path.join(dir, 'PM Book = 空间 % dollar$ quote" back`slash\\');
   const icon = path.join(root, 'resources', 'app', 'build', 'dist', 'branding', 'app.png');
@@ -61,7 +61,7 @@ test('Linux desktop registration is opt-in, relocatable, and does not overwrite 
   assert.throws(() => installDesktopEntry(moved, data), /拒绝覆盖符号链接/);
 });
 
-test('Linux development desktop entry is explicitly installed, separate, and launches the cached development runtime', (t) => {
+test('Linux development desktop entry is explicitly installed, separate, and launches the cached development runtime', { skip: process.platform === 'win32' ? 'requires POSIX shell and filenames' : false }, (t) => {
   const dir = fixture(t);
   const root = path.join(dir, `Dev PM Book ' = $ \` \\`);
   const source = path.join(root, 'node_modules', 'electron', 'dist');

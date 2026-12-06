@@ -780,6 +780,22 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     assert.equal(manifest.assets[0].platform, 'darwin');
     assert.equal(manifest.assets[0].sha256, fakeSha);
 
+    // The executable module URL must match on every platform, including escaped paths.
+    const scriptDir = path.join(dir, '带空格 #');
+    fs.mkdirSync(scriptDir);
+    const copiedScript = path.join(scriptDir, 'generate-update-manifest.mjs');
+    fs.copyFileSync(path.resolve(__dirname, '..', 'scripts', 'generate-update-manifest.mjs'), copiedScript);
+    const escapedPathOutput = path.join(scriptDir, 'update.json');
+    execFileSync('node', [
+      copiedScript,
+      '--tag', 'v0.2.0+build.1',
+      '--repo', 'NOBB2333/PM-Book',
+      '--dir', dir,
+      '--out', escapedPathOutput,
+      '--prerelease', 'true',
+    ]);
+    assert.equal(JSON.parse(fs.readFileSync(escapedPathOutput, 'utf8')).tag, 'v0.2.0+build.1');
+
     // Reject forged manifests: tag/version mismatch, +build mismatch, cross-release URLs, string prerelease, all-zero sha256
     assert.throws(() => validateUpdateManifest({ ...manifest, tag: 'v9.9.9' }));
     assert.throws(() => validateUpdateManifest({ ...manifest, version: '0.2.0+DIFFERENT' }), 'must reject +build metadata mismatch');
@@ -895,14 +911,25 @@ test('CLI refuses implicit empty-DB creation when custom dbDir exists as an empt
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-cli-mount-'));
   try {
     const fakeHome = path.join(dir, 'home');
-    const appSupportDir = path.join(fakeHome, 'Library', 'Application Support', 'PM Book');
+    const env = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+      APPDATA: path.join(fakeHome, 'AppData', 'Roaming'),
+    };
+    delete env.PMBOOK_DATA;
+    delete env.PMBOOK_DB;
+    const appSupportDir =
+      process.platform === 'darwin'
+        ? path.join(fakeHome, 'Library', 'Application Support', 'PM Book')
+        : process.platform === 'win32'
+          ? path.join(env.APPDATA, 'PM Book')
+          : path.join(env.XDG_CONFIG_HOME, 'PM Book');
     const emptyCustomDir = path.join(dir, 'empty-mountpoint');
     fs.mkdirSync(appSupportDir, { recursive: true });
     fs.mkdirSync(emptyCustomDir, { recursive: true });
     fs.writeFileSync(path.join(appSupportDir, 'settings.json'), JSON.stringify({ dbDir: emptyCustomDir }));
-
-    const env = { ...process.env, HOME: fakeHome };
-    delete env.PMBOOK_DATA;
 
     const pathInfo = JSON.parse(
       execFileSync('node', [cliScript, 'db', 'path', '--json'], { encoding: 'utf8', env })
