@@ -367,6 +367,10 @@ export interface SavedItemView {
   status?: string;
   type?: string;
   projectId?: string;
+  personId?: string;
+  timeFilter?: string;
+  customStart?: string;
+  customEnd?: string;
   onlyMine?: boolean;
   stagnantDays?: number;
   hasWaitingOn?: boolean;

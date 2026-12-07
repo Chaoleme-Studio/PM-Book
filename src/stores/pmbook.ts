@@ -3426,7 +3426,18 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   function getHolidayRule(dateStr: string): HolidayRule | null {
-    return workspaceConfig.value.holidays[dateStr] ?? null;
+    const explicit = workspaceConfig.value.holidays[dateStr];
+    if (explicit) return explicit;
+    if ((workspaceConfig.value.deletedHolidayDates ?? []).includes(dateStr)) return null;
+    const m = /^(\d{4})-(\d{2}-\d{2})$/.exec(dateStr);
+    if (!m) return null;
+    const year = Number(m[1]);
+    if (year >= 2025 && year <= 2027) return null;
+    const md = m[2];
+    if (md === '01-01') return { type: 'holiday', label: '元旦' };
+    if (md === '05-01') return { type: 'holiday', label: '劳动节' };
+    if (md === '10-01' || md === '10-02' || md === '10-03') return { type: 'holiday', label: '国庆节假期' };
+    return null;
   }
 
   const allWorkCategories = computed<string[]>(() => {

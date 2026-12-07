@@ -48,7 +48,6 @@ const holidayLabelDraft = ref<string>('');
 // App Update Check state
 const appVersion = ref<string>('0.1.0');
 const includePrerelease = ref<boolean>(false);
-const githubTokenDraft = ref<string>('');
 const checkingUpdate = ref<boolean>(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
 
@@ -61,7 +60,6 @@ async function handleCheckUpdates(): Promise<void> {
   try {
     const res = await desktop.checkForUpdates({
       includePrerelease: includePrerelease.value,
-      token: githubTokenDraft.value.trim() || undefined,
     });
     updateResult.value = res;
     if (!res.ok) {
@@ -1103,20 +1101,21 @@ async function handleClearWorkspace(): Promise<void> {
           </form>
         </div>
 
-        <!-- 3. Workhours Weekly Target & Calendar Holiday/Workday Rules -->
-        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 12px">
+        <!-- 3. Workhours Weekly Target & Auto Calendar Rules -->
+        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
             <div>
-              <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
+              <div class="setting-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
                 <Calendar :size="13" style="color: var(--ok)" />
-                <span>工时与日历口径</span>
+                <span>工时目标与法定日历</span>
+                <span class="pill ok">自动生效 · 无需维护</span>
               </div>
               <div class="setting-desc">
-                配置每周标准目标工时（默认 40h）以及法定放假 / 调休补班日历规则，个人日历与工时饱和度看板将实时同步应用。
+                系统已内置国家法定节假日、调休补班与周末休息日规则，日历与工时看板开箱自动识别，日常无需人工维护。
               </div>
             </div>
             <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
-              <span style="font-size: 12px; color: var(--text-secondary)">每周目标工时</span>
+              <span style="font-size: 12px; color: var(--text-secondary)">每周参考目标</span>
               <input
                 v-model.number="weeklyTargetDraft"
                 type="number"
@@ -1142,122 +1141,115 @@ async function handleClearWorkspace(): Promise<void> {
             </div>
           </div>
 
-          <!-- Quick Holiday / Workday Rule Adder -->
-          <form
-            style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
-            @submit.prevent="addHolidayRule"
-          >
-            <input
-              v-model="holidayDateDraft"
-              type="date"
-              class="mini-input mono tabular"
-              style="width: 142px"
-              aria-label="日历规则日期"
-            />
-            <select
-              v-model="holidayTypeDraft"
-              class="mini-select"
-              style="width: 118px"
-              aria-label="日历规则类型"
-            >
-              <option value="holiday">法定放假</option>
-              <option value="workday">调休补班</option>
-            </select>
-            <input
-              v-model="holidayLabelDraft"
-              type="text"
-              class="mini-input"
-              style="flex: 1; min-width: 180px"
-              placeholder="节日/补班说明（如：国庆节假期 / 国庆补班）..."
-              aria-label="节日或调休说明"
-            />
-            <button type="submit" class="btn-secondary">
-              <Plus :size="13" />
-              <span>添加 / 覆盖日期规则</span>
-            </button>
-          </form>
-
-          <!-- Configured Holiday & Workday Rules List -->
-          <div
+          <details
             style="
               border: 1px solid var(--border-hairline);
               border-radius: var(--radius-sm);
               background: var(--bg-surface-2);
-              padding: 8px 10px;
+              padding: 7px 10px;
             "
           >
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px">
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-                <span style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
-                  已配置的放假与调休规则
-                </span>
-                <span class="pill slate tabular">{{ sortedHolidayRules.length }} 条</span>
-                <span style="font-size: 11px; color: var(--text-muted)">
-                  已删除或修改的规则将永久生效，重启不会覆盖；点击右侧按钮仅补齐缺失/已删的 2025-2027 内置默认日期，并保留你的自定义规则。
-                </span>
-              </div>
-              <button
-                type="button"
-                class="btn-ghost"
-                style="height: 25px; font-size: 11px; padding: 0 8px"
-                @click="store.resetDefaultHolidays()"
-              >
-                <RotateCcw :size="11" />
-                <span>补齐 2025-2027 默认节假日</span>
-              </button>
-            </div>
-
-            <div
-              v-if="sortedHolidayRules.length > 0"
+            <summary
               style="
-                max-height: 190px;
-                overflow-y: auto;
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-                gap: 6px;
+                cursor: pointer;
+                font-size: 11.5px;
+                color: var(--text-secondary);
+                user-select: none;
               "
             >
-              <div
-                v-for="[dateKey, rule] in sortedHolidayRules"
-                :key="dateKey"
-                class="source-row"
-                style="padding: 4px 7px; gap: 6px; background: var(--bg-surface)"
+              企业特殊假期 / 调休覆盖（可选，已内置 {{ sortedHolidayRules.length }} 条法定日期，默认无需调整）
+            </summary>
+
+            <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px">
+              <form
+                style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+                @submit.prevent="addHolidayRule"
               >
-                <span class="mono tabular" style="font-size: 11px; color: var(--text-secondary)">
-                  {{ dateKey }}
-                </span>
-                <span
-                  class="pill"
-                  :class="rule.type === 'holiday' ? 'danger' : 'warn'"
-                  style="font-size: 10px; padding: 1px 5px"
+                <input
+                  v-model="holidayDateDraft"
+                  type="date"
+                  class="mini-input mono tabular"
+                  style="width: 142px"
+                  aria-label="日历规则日期"
+                />
+                <select
+                  v-model="holidayTypeDraft"
+                  class="mini-select"
+                  style="width: 118px"
+                  aria-label="日历规则类型"
                 >
-                  {{ rule.type === 'holiday' ? '放假' : '补班' }}
-                </span>
-                <span
-                  style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px"
-                  :title="rule.label"
-                >
-                  {{ rule.label }}
-                </span>
+                  <option value="holiday">放假休息</option>
+                  <option value="workday">调休上班</option>
+                </select>
+                <input
+                  v-model="holidayLabelDraft"
+                  type="text"
+                  class="mini-input"
+                  style="flex: 1; min-width: 180px"
+                  placeholder="说明（如：司庆放假 / 内部调休）..."
+                  aria-label="节日或调休说明"
+                />
+                <button type="submit" class="btn-secondary">
+                  <Plus :size="13" />
+                  <span>添加自定义覆盖</span>
+                </button>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
-                  title="移除该日期规则"
-                  aria-label="移除该日期规则"
-                  @click="removeHolidayRule(dateKey)"
+                  class="btn-ghost"
+                  style="height: 28px; font-size: 11.5px"
+                  @click="store.resetDefaultHolidays()"
                 >
-                  <X :size="11" />
+                  <RotateCcw :size="11" />
+                  <span>恢复默认法定日历</span>
                 </button>
+              </form>
+
+              <div
+                v-if="sortedHolidayRules.length > 0"
+                style="
+                  max-height: 160px;
+                  overflow-y: auto;
+                  display: grid;
+                  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+                  gap: 6px;
+                "
+              >
+                <div
+                  v-for="[dateKey, rule] in sortedHolidayRules"
+                  :key="dateKey"
+                  class="source-row"
+                  style="padding: 4px 7px; gap: 6px; background: var(--bg-surface)"
+                >
+                  <span class="mono tabular" style="font-size: 11px; color: var(--text-secondary)">
+                    {{ dateKey }}
+                  </span>
+                  <span
+                    class="pill"
+                    :class="rule.type === 'holiday' ? 'danger' : 'warn'"
+                    style="font-size: 10px; padding: 1px 5px"
+                  >
+                    {{ rule.type === 'holiday' ? '放假' : '补班' }}
+                  </span>
+                  <span
+                    style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px"
+                    :title="rule.label"
+                  >
+                    {{ rule.label }}
+                  </span>
+                  <button
+                    type="button"
+                    class="row-icon-btn danger"
+                    style="width: 20px; height: 20px"
+                    title="移除该日期规则"
+                    aria-label="移除该日期规则"
+                    @click="removeHolidayRule(dateKey)"
+                  >
+                    <X :size="11" />
+                  </button>
+                </div>
               </div>
             </div>
-            <div
-              v-else
-              style="font-size: 11.5px; color: var(--text-muted); padding: 6px 2px"
-            >
-              暂未配置节假日或调休补班规则，可使用上方表单快速添加。
-            </div>
-          </div>
+          </details>
         </div>
       </div>
     </section>
@@ -1274,21 +1266,25 @@ async function handleClearWorkspace(): Promise<void> {
       <div class="panel-body">
         <div class="setting-row" style="flex-wrap: wrap">
           <div>
-            <div class="setting-title">包含预发布版本（RC / Beta）</div>
+            <div class="setting-title">检查 GitHub Releases 更新清单（免登录免认证）</div>
             <div class="setting-desc">
-              检测 GitHub Releases 并校验 <code>update.json</code> 元数据清单与 SHA-256 声明（仅校元数据，下载安装包后请另行核对文件哈希）。
+              直接获取公开版本发布的 <code>update.json</code> 元数据与 SHA-256 校验值；开启右侧开关可同时检测 RC / Beta 预发布版本（仅校元数据，不自动下载安装）。
             </div>
           </div>
-          <div style="display: flex; align-items: center; gap: 10px">
-            <button
-              type="button"
-              role="switch"
-              class="pm-switch"
-              :aria-checked="includePrerelease"
-              @click="includePrerelease = !includePrerelease"
-            >
-              <span class="pm-switch-thumb" />
-            </button>
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+            <label style="display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-secondary); cursor: pointer">
+              <span>包含预发布版本</span>
+              <button
+                type="button"
+                role="switch"
+                class="pm-switch"
+                :aria-checked="includePrerelease"
+                aria-label="包含预发布版本"
+                @click="includePrerelease = !includePrerelease"
+              >
+                <span class="pm-switch-thumb" />
+              </button>
+            </label>
             <button
               type="button"
               class="btn-primary"
@@ -1299,24 +1295,6 @@ async function handleClearWorkspace(): Promise<void> {
               <span>{{ checkingUpdate ? '正在检查...' : '检查更新' }}</span>
             </button>
           </div>
-        </div>
-
-        <div class="setting-row" style="flex-wrap: wrap">
-          <div>
-            <div class="setting-title">GitHub 访问令牌（私有仓库可选）</div>
-            <div class="setting-desc">
-              若发布仓库为私有，请在此临时填入具备 Releases 只读权限的 Token（仅本次会话内存使用，绝不写入数据库），或配置环境变量 <code>PMBOOK_GITHUB_TOKEN</code>。
-            </div>
-          </div>
-          <input
-            v-model="githubTokenDraft"
-            type="password"
-            class="mini-input mono"
-            style="width: 240px"
-            autocomplete="off"
-            placeholder="ghp_...（公开仓库可留空）"
-            aria-label="GitHub 访问令牌"
-          />
         </div>
 
         <div v-if="updateResult" class="setting-row" style="flex-direction: column; align-items: stretch; gap: 8px">

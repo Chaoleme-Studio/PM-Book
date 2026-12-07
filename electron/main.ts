@@ -609,7 +609,7 @@ function registerIpc(): void {
     const token =
       typeof opts.token === 'string' && opts.token.trim()
         ? opts.token.trim()
-        : (process.env.PMBOOK_GITHUB_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+        : (process.env.PMBOOK_GITHUB_TOKEN || '').trim();
     return checkForUpdates({
       currentVersion: app.getVersion(),
       includePrerelease: Boolean(opts.includePrerelease),

@@ -278,13 +278,15 @@ interface GithubRelease {
   assets?: GithubReleaseAsset[];
 }
 
+const releaseListCache = new Map<string, { etag: string; releases: GithubRelease[] }>();
+
 async function fetchBodyWithTimeout<T>(
   fetcher: typeof fetch,
   url: string,
   init: RequestInit,
   timeoutMs: number,
   bodyKind: 'json' | 'text'
-): Promise<{ ok: boolean; status: number; body?: T }> {
+): Promise<{ ok: boolean; status: number; body?: T; etag?: string; rateLimitRemaining?: string }> {
   const controller = new AbortController();
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -300,11 +302,17 @@ async function fetchBodyWithTimeout<T>(
   try {
     const work = (async () => {
       const resp = await fetcher(url, { ...init, signal: controller.signal });
+      const etag = typeof resp.headers?.get === 'function' ? resp.headers.get('etag') ?? undefined : undefined;
+      const rateLimitRemaining =
+        typeof resp.headers?.get === 'function' ? resp.headers.get('x-ratelimit-remaining') ?? undefined : undefined;
+      if (resp.status === 304) {
+        return { ok: true, status: 304, etag, rateLimitRemaining };
+      }
       if (!resp.ok) {
-        return { ok: false, status: resp.status };
+        return { ok: false, status: resp.status, etag, rateLimitRemaining };
       }
       const body = (bodyKind === 'json' ? await resp.json() : await resp.text()) as T;
-      return { ok: true, status: resp.status, body };
+      return { ok: true, status: resp.status, body, etag, rateLimitRemaining };
     })();
     return await Promise.race([work, timeoutPromise]);
   } catch (err) {
@@ -319,6 +327,130 @@ async function fetchBodyWithTimeout<T>(
   }
 }
 
+export function extractReleaseTagsFromAtom(atomXml: string, repo = DEFAULT_UPDATE_REPO): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const linkRe = new RegExp(`https://github\\.com/${escapedRepo}/releases/tag/([^"'<>\\s?]+)`, 'gi');
+  let m: RegExpExecArray | null = linkRe.exec(atomXml);
+  while (m !== null) {
+    try {
+      const tag = decodeURIComponent(m[1]).trim();
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        tags.push(tag);
+      }
+    } catch {
+      // Ignore malformed URI component in feed entry
+    }
+    m = linkRe.exec(atomXml);
+  }
+  return tags;
+}
+
+function buildResultFromManifest(
+  manifest: UpdateManifest,
+  currentVersion: string,
+  platform: string,
+  arch: string
+): UpdateCheckResult {
+  const matchedAsset = selectPlatformAsset(manifest.assets, platform, arch);
+  const hasUpdate = compareSemver(manifest.version, currentVersion) > 0;
+  return {
+    ok: true,
+    hasUpdate,
+    noStableRelease: false,
+    currentVersion,
+    latestVersion: manifest.version,
+    tag: manifest.tag,
+    prerelease: Boolean(manifest.prerelease || (parseSemver(manifest.version)?.pre.length ?? 0) > 0),
+    publishedAt: manifest.publishedAt || '',
+    releaseUrl: manifest.releaseUrl,
+    downloadUrl: matchedAsset?.url || manifest.releaseUrl,
+    assetName: matchedAsset?.name || '',
+    sha256: matchedAsset?.sha256 || '',
+    notes: manifest.releaseNotes || '',
+    manifestValidated: true,
+  };
+}
+
+async function tryDirectPublicUpdateManifest(params: {
+  fetcher: typeof fetch;
+  repo: string;
+  currentVersion: string;
+  includePrerelease: boolean;
+  platform: string;
+  arch: string;
+  timeoutMs: number;
+  baseEmpty: UpdateCheckResult;
+}): Promise<UpdateCheckResult | null> {
+  const { fetcher, repo, currentVersion, includePrerelease, platform, arch, timeoutMs, baseEmpty } = params;
+  const webHeaders = { 'User-Agent': `PM-Book/${currentVersion}` };
+
+  // 1. Direct stable latest update.json from github.com CDN (zero REST API quota, zero auth)
+  if (!includePrerelease) {
+    const directLatest = await fetchBodyWithTimeout<unknown>(
+      fetcher,
+      `https://github.com/${repo}/releases/latest/download/update.json`,
+      { headers: webHeaders },
+      timeoutMs,
+      'json'
+    );
+    if (directLatest.ok && directLatest.body && typeof directLatest.body === 'object' && !Array.isArray(directLatest.body)) {
+      const manifest = validateUpdateManifest(directLatest.body, { repo });
+      if (!manifest.prerelease && (parseSemver(manifest.version)?.pre.length ?? 0) === 0) {
+        return buildResultFromManifest(manifest, currentVersion, platform, arch);
+      }
+    }
+  }
+
+  // 2. Public Atom feed discovery -> direct release update.json download (supports RC/Beta & no-stable-yet repos)
+  const atomResp = await fetchBodyWithTimeout<string>(
+    fetcher,
+    `https://github.com/${repo}/releases.atom`,
+    { headers: webHeaders },
+    timeoutMs,
+    'text'
+  );
+  if (!atomResp.ok || typeof atomResp.body !== 'string') {
+    return null;
+  }
+
+  const allTags = extractReleaseTagsFromAtom(atomResp.body, repo).filter((t) => parseSemver(t) !== null);
+  const candidates = allTags
+    .filter((t) => includePrerelease || (parseSemver(t)?.pre.length ?? 0) === 0)
+    .sort((a, b) => compareSemver(b, a));
+
+  if (candidates.length === 0) {
+    const hasOnlyPrerelease = allTags.length > 0 && !includePrerelease;
+    return {
+      ...baseEmpty,
+      ok: true,
+      hasUpdate: false,
+      noStableRelease: hasOnlyPrerelease,
+      notes: hasOnlyPrerelease
+        ? '当前仓库暂未发布正式版，仅存在预发布（RC/Beta）版本；如需体验可开启「包含预发布版本」后重新检查。'
+        : '暂未发现任何已发布版本。',
+    };
+  }
+
+  for (const tag of candidates.slice(0, 3)) {
+    const mResp = await fetchBodyWithTimeout<unknown>(
+      fetcher,
+      `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/update.json`,
+      { headers: webHeaders },
+      timeoutMs,
+      'json'
+    );
+    if (!mResp.ok || !mResp.body) continue;
+    const manifest = validateUpdateManifest(mResp.body, { expectedTag: tag, repo });
+    if (!includePrerelease && manifest.prerelease) continue;
+    return buildResultFromManifest(manifest, currentVersion, platform, arch);
+  }
+
+  return null;
+}
+
 export async function checkForUpdates(options: {
   currentVersion: string;
   includePrerelease?: boolean;
@@ -331,12 +463,13 @@ export async function checkForUpdates(options: {
 }): Promise<UpdateCheckResult> {
   const currentVersion = normalizeVersion(options.currentVersion || '0.0.0');
   const includePrerelease = Boolean(options.includePrerelease);
-  const token = String(options.token || '').trim();
+  let activeToken = String(options.token || '').trim();
   const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 12000;
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const repo = options.repo || DEFAULT_UPDATE_REPO;
   const fetcher = options.fetchFn || fetch;
+  const useCache = !options.fetchFn && !activeToken;
 
   const baseEmpty: UpdateCheckResult = {
     ok: false,
@@ -354,38 +487,87 @@ export async function checkForUpdates(options: {
     manifestValidated: false,
   };
 
-  const apiHeaders: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': `PM-Book/${currentVersion}`,
+  const buildApiHeaders = (tok: string, etag?: string): Record<string, string> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': `PM-Book/${currentVersion}`,
+    };
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    if (etag) headers['If-None-Match'] = etag;
+    return headers;
   };
-  if (token) {
-    apiHeaders.Authorization = `Bearer ${token}`;
-  }
 
   try {
-    const resp = await fetchBodyWithTimeout<GithubRelease[]>(
+    const cachedEntry = useCache ? releaseListCache.get(repo) : undefined;
+    let resp = await fetchBodyWithTimeout<GithubRelease[]>(
       fetcher,
       `https://api.github.com/repos/${repo}/releases?per_page=20`,
-      { headers: apiHeaders },
+      { headers: buildApiHeaders(activeToken, cachedEntry?.etag) },
       timeoutMs,
       'json'
     );
-    if (!resp.ok) {
-      if (resp.status === 404 && !token) {
+
+    // If an ambient/expired token caused 401/403 on a public repo, immediately retry unauthenticated
+    if (!resp.ok && activeToken && (resp.status === 401 || resp.status === 403)) {
+      activeToken = '';
+      resp = await fetchBodyWithTimeout<GithubRelease[]>(
+        fetcher,
+        `https://api.github.com/repos/${repo}/releases?per_page=20`,
+        { headers: buildApiHeaders('') },
+        timeoutMs,
+        'json'
+      );
+    }
+
+    let releases: GithubRelease[] | undefined;
+    if (resp.ok && resp.status === 304 && cachedEntry) {
+      releases = cachedEntry.releases;
+    } else if (resp.ok) {
+      releases = resp.body;
+      if (useCache && resp.etag && Array.isArray(releases)) {
+        releaseListCache.set(repo, { etag: resp.etag, releases });
+      }
+    } else {
+      // Public zero-auth fallback: bypass api.github.com rate limits (HTTP 403/429/5xx) by fetching update.json directly from github.com
+      if (!activeToken && (resp.status === 403 || resp.status === 429 || resp.status >= 500)) {
+        const directRes = await tryDirectPublicUpdateManifest({
+          fetcher,
+          repo,
+          currentVersion,
+          includePrerelease,
+          platform,
+          arch,
+          timeoutMs,
+          baseEmpty,
+        });
+        if (directRes) return directRes;
+      }
+
+      if (resp.status === 404 && !activeToken) {
         return {
           ...baseEmpty,
-          error: `无法访问仓库 ${repo}（HTTP 404）。若该仓库为私有仓库，请在下方填入具有 Releases 只读权限的 GitHub Token（或配置环境变量 PMBOOK_GITHUB_TOKEN），或公开仓库后再检查更新。`,
+          error: `无法访问公开仓库 ${repo}（HTTP 404），请确认发布仓库已公开且存在 GitHub Releases。`,
         };
+      }
+      if (resp.status === 403 || resp.status === 429) {
+        const isRateLimited = resp.status === 429 || resp.rateLimitRemaining === '0' || !activeToken;
+        if (isRateLimited) {
+          return {
+            ...baseEmpty,
+            error: `GitHub 公开接口请求频率已达上限（HTTP ${resp.status}），请稍后再试。`,
+          };
+        }
       }
       if (resp.status === 401 || resp.status === 403) {
         return {
           ...baseEmpty,
-          error: `GitHub 认证失败或权限不足（HTTP ${resp.status}），请检查 GitHub Token 是否有效且包含 Contents/Releases 只读权限。`,
+          error: `访问私有仓库认证失败（HTTP ${resp.status}），请检查环境变量 PMBOOK_GITHUB_TOKEN。`,
         };
       }
       return { ...baseEmpty, error: `请求 GitHub Releases 失败（HTTP ${resp.status}）` };
     }
-    const releases = resp.body;
+
     if (!Array.isArray(releases)) {
       return { ...baseEmpty, error: 'GitHub Releases 返回数据格式异常。' };
     }
@@ -426,14 +608,14 @@ export async function checkForUpdates(options: {
       asset: GithubReleaseAsset,
       kind: 'json' | 'text'
     ): Promise<{ ok: boolean; status: number; body?: T }> => {
-      if (token && asset.url) {
+      if (activeToken && asset.url) {
         return fetchBodyWithTimeout<T>(
           fetcher,
           asset.url,
           {
             headers: {
               Accept: 'application/octet-stream',
-              Authorization: `Bearer ${token}`,
+              Authorization: `Bearer ${activeToken}`,
               'User-Agent': `PM-Book/${currentVersion}`,
             },
           },

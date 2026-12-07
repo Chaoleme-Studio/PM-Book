@@ -21,8 +21,8 @@
 ## 能做什么
 
 - **项目与人员**：查看并编辑项目矩阵，在共享人员池中维护参与关系、分工与跨项目投入。
-- **事项与会议**：快速记录事项和推进，支持维护历史提出日期与精度、结构化来源、多人分工、跟进时间、跨项目关联及会议行动候选。
-- **工作与工时**：选择任意日期记录工作，支持按人代填、补录、工作类别和可选记录性质；按设置的小时数折算人天。
+- **事项与会议**：快速记录事项和推进，默认展示项目全员事项并支持按成员（主责、分工、参与）与待办时间窗口（已超期/今日/本周/本月/自定义）筛选；支持维护历史提出日期与精度、结构化来源、多人分工、跨项目关联及会议行动候选。
+- **工作与工时**：选择任意日期记录工作，支持按人代填、补录、工作类别和可选记录性质；周末与内置国家法定节假日自动识别生效，按设置的小时数折算人天。
 - **统计与汇报**：按项目、人员、事项和工作类别查看投入；通过日历、图表和周月报回顾，支持冻结报告快照和导出 CSV。
 - **本地资料与合同**：映射已有目录、检查失联文件、重定位路径；记录合同、条款、分期条件、材料和收付款流水，支持手工维护合同条款并与事项双向关联。
 - **命令行与更新**：通过本地 CLI 查询、导入和更新数据；在设置中检查 GitHub Release 更新。
@@ -69,7 +69,7 @@ pnpm run pmbook -- items stale --days 14 --json
 pnpm run pmbook -- worklogs list --data "/path/to/pmbook.db" --json
 ```
 
-Agent 可以使用 CLI 读取或写入本地工作库。存在多个候选库时，写入命令要求使用 `--data` 或 `PMBOOK_DATA` 明确指定目标。CLI 与桌面端共享数据库和数据格式，命令实现并非全部复用同一个业务服务，具体能力见 [技术架构与 CLI](./docs/04-architecture-and-cli.md)。界面内的 CLI 抽屉是只读快捷查询面板，完整命令在系统终端执行。
+Agent 可以使用 CLI 读取或写入本地工作库。存在多个候选库时，写入命令要求使用 `--data` 或 `PMBOOK_DATA` 明确指定目标。日常操作步骤与完整 CLI 命令示例请见 **[软件与 CLI 使用手册](./docs/user-guide.md)**；架构与实现边界见 [技术架构与 CLI](./docs/04-architecture-and-cli.md)。界面内的 CLI 抽屉是只读快捷查询面板，完整命令在系统终端执行。
 
 ## Linux 桌面入口
 
@@ -77,9 +77,9 @@ Agent 可以使用 CLI 读取或写入本地工作库。存在多个候选库时
 
 ## 发布与更新
 
-普通推送不会触发 Release 工作流。发布 `v` 或 `V` 开头的版本 Release 时，GitHub Actions 构建 macOS arm64、Windows x64、Linux x64 和 Linux arm64 便携包，并附上校验文件与 `update.json`。设置页的检查更新校验的是发布**元数据**，不会自动下载安装包；下载后的文件需另行核对哈希。macOS 包目前为临时签名，未经过 Apple 公证。
+普通推送不会触发 Release 工作流。发布 `v` 或 `V` 开头的版本 Release 时，GitHub Actions 构建 macOS arm64、Windows x64、Linux x64 和 Linux arm64 便携包，并附上校验文件与 `update.json`。设置页的检查更新免登录直接校验公开的 `update.json` 发布**元数据**（遇到 GitHub API 限流时自动回退直连拉取公开清单），不会自动下载安装包；下载后的文件需另行核对哈希。macOS 包目前为临时签名，未经过 Apple 公证。
 
 ## 文档与许可
 
-- [文档索引](./docs/README.md) · [产品需求](./docs/01-product-prd.md) · [模块与交互](./docs/05-modules-spec.md) · [本地资料](./docs/03-local-filesystem-spec.md)
+- **[软件与 CLI 使用手册](./docs/user-guide.md)** · [文档索引](./docs/README.md) · [产品需求](./docs/01-product-prd.md) · [模块与交互](./docs/05-modules-spec.md) · [本地资料](./docs/03-local-filesystem-spec.md)
 - 本项目采用 [Apache-2.0](./LICENSE)；第三方依赖遵循各自许可。Highcharts 有独立许可条款，请根据实际用途核对 [Highcharts 许可](https://www.highcharts.com/license)及其[终端用户许可](https://www.highcharts.com/license-eula)。

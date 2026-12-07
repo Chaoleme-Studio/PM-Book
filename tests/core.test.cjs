@@ -902,6 +902,86 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     assert.equal(legacyShaTimeoutRes.hasUpdate, true);
     assert.equal(legacyShaTimeoutRes.sha256, '');
     assert.match(legacyShaTimeoutRes.shaWarning || '', /超时|失败/);
+
+    // Invalid/unrelated token (401/403) automatically retries unauthenticated on public repo
+    const badTokenRetryRes = await checkForUpdates({
+      currentVersion: '0.1.0',
+      token: 'ghp_invalid_or_other_org_pat',
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchFn: async (url, init) => {
+        const auth = init?.headers?.Authorization;
+        if (auth) {
+          return { ok: false, status: 403 };
+        }
+        if (String(url).includes('/releases?')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                tag_name: 'v0.2.0+build.1',
+                draft: false,
+                prerelease: false,
+                html_url: 'https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0+build.1',
+                assets: [
+                  {
+                    name: 'update.json',
+                    browser_download_url: 'https://github.com/NOBB2333/PM-Book/releases/download/v0.2.0+build.1/update.json',
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => manifest,
+        };
+      },
+    });
+    assert.equal(badTokenRetryRes.ok, true);
+    assert.equal(badTokenRetryRes.hasUpdate, true);
+    assert.equal(badTokenRetryRes.manifestValidated, true);
+
+    // GitHub REST API 403 rate-limit automatically falls back to public Atom + direct update.json CDN without auth error
+    const rateLimitFallbackRes = await checkForUpdates({
+      currentVersion: '0.1.0',
+      includePrerelease: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchFn: async (url) => {
+        const u = String(url);
+        if (u.includes('api.github.com')) {
+          return {
+            ok: false,
+            status: 403,
+            headers: { get: (k) => (k.toLowerCase() === 'x-ratelimit-remaining' ? '0' : null) },
+          };
+        }
+        if (u.endsWith('/releases.atom')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              `<feed><entry><link href="https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0%2Bbuild.1"/></entry></feed>`,
+          };
+        }
+        if (u.endsWith('/update.json')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => manifest,
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+    });
+    assert.equal(rateLimitFallbackRes.ok, true);
+    assert.equal(rateLimitFallbackRes.hasUpdate, true);
+    assert.equal(rateLimitFallbackRes.manifestValidated, true);
+    assert.equal(rateLimitFallbackRes.sha256, fakeSha);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
