@@ -317,7 +317,10 @@ function openWindow(): void {
 
 function createWindow(): void {
   const isMac = process.platform === 'darwin';
-  const appIconPath = path.join(brandingDirectory, 'app.png');
+  // Windows also uses the executable's multi-resolution ICO for its taskbar
+  // button. The PNG retains the extra inset intended for the macOS Dock.
+  const preferredIconPath = path.join(brandingDirectory, process.platform === 'win32' ? 'app.ico' : 'app.png');
+  const appIconPath = fs.existsSync(preferredIconPath) ? preferredIconPath : path.join(brandingDirectory, 'app.png');
 
   const win = new BrowserWindow({
     width: 1360,

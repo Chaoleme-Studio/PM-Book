@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const sourcePath = path.join(rootDir, 'icon.jpg');
+const sourceCandidates = [path.join(rootDir, 'icon.jpg'), path.join(rootDir, 'public', 'icon.jpg')];
+const sourcePath = sourceCandidates.find((candidate) => fs.existsSync(candidate)) || sourceCandidates[0];
 const outDir = path.join(rootDir, 'public', 'branding');
 
 if (!fs.existsSync(sourcePath)) {
@@ -39,6 +40,7 @@ let srcPath = args[1]
 let squareOut = args[2]
 let dockMasterOut = args[3]
 let trayMasterOut = args[4]
+let windowsMasterOut = args[5]
 
 guard let srcImage = NSImage(contentsOfFile: srcPath),
       let cgSrc = srcImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -123,7 +125,15 @@ savePNG(cropped, to: squareOut)
 let dockMaster = renderRoundedIcon(canvasSize: 1024, insetRatio: 0.088, cornerRatio: 0.225, addShadow: true)
 savePNG(dockMaster, to: dockMasterOut)
 
-// 3. Clean circular-rounded Tray master (256x256, minimal inset, 28% corner radius)
+// 3. Reuse the Dock image for Windows after removing most of its outer inset.
+// Keep a small margin around the artwork, which remains the same on both OSes.
+guard let windowsMaster = dockMaster.cropping(to: CGRect(x: 64, y: 64, width: 896, height: 896)) else {
+    fputs("Failed to crop Windows icon\\n", stderr)
+    exit(1)
+}
+savePNG(windowsMaster, to: windowsMasterOut)
+
+// 4. Clean circular-rounded Tray master (256x256, minimal inset, 28% corner radius)
 let trayMaster = renderRoundedIcon(canvasSize: 256, insetRatio: 0.04, cornerRatio: 0.28, addShadow: false)
 savePNG(trayMaster, to: trayMasterOut)
 `;
@@ -133,9 +143,10 @@ try {
   const squareOut = path.join(outDir, 'icon-source.png');
   const dockMaster = path.join(tmpDir, 'dock-1024.png');
   const trayMaster = path.join(tmpDir, 'tray-256.png');
+  const windowsMaster = path.join(tmpDir, 'windows-master.png');
 
   fs.writeFileSync(swiftFile, swiftScript, 'utf8');
-  execFileSync('swift', [swiftFile, sourcePath, squareOut, dockMaster, trayMaster], { stdio: 'inherit' });
+  execFileSync('swift', [swiftFile, sourcePath, squareOut, dockMaster, trayMaster, windowsMaster], { stdio: 'inherit' });
 
   const sips = (args) => execFileSync('sips', args, { stdio: 'pipe' });
 
@@ -172,7 +183,7 @@ try {
   const icoSizes = [16, 24, 32, 48, 64, 128, 256];
   const icoImages = icoSizes.map((px) => {
     const imagePath = path.join(tmpDir, `windows-${px}.png`);
-    sips(['-z', String(px), String(px), dockMaster, '--out', imagePath]);
+    sips(['-z', String(px), String(px), windowsMaster, '--out', imagePath]);
     return fs.readFileSync(imagePath);
   });
   const header = Buffer.alloc(6 + 16 * icoImages.length);
