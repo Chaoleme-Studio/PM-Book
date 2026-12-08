@@ -1,21 +1,27 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Bell, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
+import MentionText from '@/components/MentionText.vue';
+import MentionEditor from '@/components/MentionEditor.vue';
+import { Bell, CalendarClock, Check, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { formatLocalDate, parseLocalDate } from '@/utils/week';
-import type { WorkItem, Worklog } from '@/types/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
+import { meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
+import type { Meeting, MentionTodo, WorkItem, Worklog } from '@/types/pmbook';
 
 type CalendarMode = 'day' | 'week' | 'month' | 'year';
 
 interface CalendarSpanEvent {
   id: string;
-  kind: 'holiday' | 'workday' | 'item' | 'followup' | 'milestone' | 'meeting' | 'worklog';
+  kind: 'holiday' | 'workday' | 'item' | 'due' | 'followup' | 'milestone' | 'meeting' | 'worklog';
   title: string;
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD (inclusive)
   color?: string;
   targetType?: 'item' | 'meeting' | 'milestone' | 'worklog';
   targetId?: string;
+  occurrenceDate?: string;
   priority: number;  // lower = placed higher in week lanes
 }
 
@@ -61,14 +67,80 @@ const mode = ref<CalendarMode>('month');
 const anchorDate = ref<string>(store.currentDate);
 const selectedDate = ref<string>(store.currentDate);
 const personFilter = ref<string>('U-ME');
+const includeInactiveOrExternal = ref<boolean>(false);
 const projectFilter = ref<string>(store.scopedProject?.id ?? '');
 const showItems = ref<boolean>(true);
 
 // Quick daily log composer
 const quickProjectId = ref<string>(store.scopedProject?.id ?? '');
 const quickItemId = ref<string>('');
+const quickMeetingId = ref<string>('');
 const quickHours = ref<string | number>('');
 const quickNote = ref<string>('');
+
+const createKind = ref<'meeting' | '需求' | '任务' | ''>('');
+const createTitle = ref('');
+const createProjectId = ref('');
+const createParentId = ref('');
+const createModuleId = ref('');
+const createEndDate = ref('');
+const createDueDate = ref('');
+const createFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
+const createUntil = ref('');
+const createTime = ref('');
+const createParents = computed(() => store.workItems.filter((item) => item.type === '需求' && (!createProjectId.value || item.projectId === createProjectId.value || item.relatedProjectIds.includes(createProjectId.value))));
+const createModules = computed(() => store.contracts.filter((contract) => !createProjectId.value || contract.projectId === createProjectId.value).flatMap((contract) =>
+  flattenHierarchyTree(contract.modules ?? [], (module) => module.name).map(({ node, depth }) => ({ id: node.id, label: `${contract.name} · ${'—'.repeat(depth)}${node.name}` }))));
+watch(createProjectId, () => {
+  if (!createParents.value.some((item) => item.id === createParentId.value)) createParentId.value = '';
+  if (!createModules.value.some((module) => module.id === createModuleId.value)) createModuleId.value = '';
+});
+function startCreate(kind: 'meeting' | '需求' | '任务'): void {
+  createKind.value = kind;
+  createTitle.value = '';
+  createProjectId.value = projectFilter.value === 'COMMON' ? '' : projectFilter.value;
+  createParentId.value = '';
+  createModuleId.value = '';
+  createEndDate.value = selectedDate.value;
+  createDueDate.value = '';
+  createFrequency.value = '';
+  createUntil.value = '';
+  createTime.value = '';
+}
+function submitCreate(): void {
+  if (!createTitle.value.trim()) return;
+  if (createKind.value === 'meeting') {
+    const created = store.createMeeting({ projectId: createProjectId.value, title: createTitle.value, date: createTime.value ? `${selectedDate.value} ${createTime.value}` : selectedDate.value,
+      ...(createFrequency.value ? { recurrence: { frequency: createFrequency.value, ...(createUntil.value ? { until: createUntil.value } : {}) } } : {}) });
+    if (!created) return;
+  } else if (createKind.value === '需求' || createKind.value === '任务') {
+    const contract = createModuleId.value ? findContractAndModule(store.contracts, undefined, createModuleId.value).contract : null;
+    const created = store.createWorkItem({ title: createTitle.value, type: createKind.value, projectId: createProjectId.value,
+      parentId: createParentId.value || null, contractId: contract?.id, contractModuleId: createModuleId.value || undefined,
+      dueDate: createDueDate.value || undefined, startDate: selectedDate.value, endDate: createEndDate.value, openInInspector: false });
+    if (!created) return;
+  } else return;
+  createKind.value = '';
+  createTitle.value = '';
+}
+
+const selectablePeople = computed(() =>
+  includeInactiveOrExternal.value ? store.people.filter((person) => !person.temporary) : store.internalActivePeople
+);
+
+const visiblePersonIds = computed<Set<string>>(
+  () => new Set(selectablePeople.value.map((p) => p.id))
+);
+
+watch(
+  selectablePeople,
+  (list) => {
+    if (personFilter.value !== 'ALL' && !list.some((p) => p.id === personFilter.value)) {
+      personFilter.value = list.some((p) => p.id === 'U-ME') ? 'U-ME' : 'ALL';
+    }
+  },
+  { deep: true }
+);
 
 watch(
   () => store.scopedProject?.id,
@@ -114,13 +186,25 @@ function matchesProject(pid: string, related: string[] = []): boolean {
 }
 
 function matchesPersonForItem(w: WorkItem): boolean {
-  if (personFilter.value === 'ALL') return true;
+  if (personFilter.value === 'ALL') {
+    if (includeInactiveOrExternal.value) return true;
+    if (!w.ownerId || visiblePersonIds.value.has(w.ownerId)) return true;
+    return (
+      Boolean(w.participantIds?.some((uid) => visiblePersonIds.value.has(uid))) ||
+      Boolean(w.assignments?.some((a) => visiblePersonIds.value.has(a.personId) && a.status !== '已完成')) ||
+      w.actions.some((action) => visiblePersonIds.value.has(action.ownerId) && !action.done)
+    );
+  }
   return (
     w.ownerId === personFilter.value ||
     Boolean(w.participantIds?.includes(personFilter.value)) ||
     Boolean(w.assignments?.some((a) => a.personId === personFilter.value)) ||
     w.actions.some((action) => action.ownerId === personFilter.value && !action.done)
   );
+}
+
+function hasScheduledSpan(w: WorkItem): boolean {
+  return isYmd(w.startDate) && isYmd(w.endDate) && w.startDate.slice(0, 10) <= w.endDate.slice(0, 10);
 }
 
 // Navigation
@@ -191,10 +275,16 @@ const holidaySpanEvents = computed<CalendarSpanEvent[]>(() => {
   return merged;
 });
 
-// Compute filtered daily worklogs map
+// Compute filtered daily worklogs map (exclude archived/external people in default ALL view)
 const filteredWorklogs = computed<Worklog[]>(() =>
   store.worklogs.filter((wl) => {
-    if (personFilter.value !== 'ALL' && wl.personId !== personFilter.value) return false;
+    if (personFilter.value === 'ALL') {
+      if (!includeInactiveOrExternal.value && wl.personId && !visiblePersonIds.value.has(wl.personId)) {
+        return false;
+      }
+    } else if (wl.personId !== personFilter.value) {
+      return false;
+    }
     return matchesProject(wl.projectId);
   })
 );
@@ -204,7 +294,7 @@ const hoursByDate = computed<Record<string, number>>(() => {
   for (const wl of filteredWorklogs.value) {
     const d = wl.date.slice(0, 10);
     if (!isYmd(d)) continue;
-    map[d] = (map[d] || 0) + (wl.hours ?? 0);
+    if (!isPlannedWorklog(wl)) map[d] = (map[d] || 0) + (wl.hours ?? 0);
   }
   return map;
 });
@@ -215,12 +305,46 @@ const scheduledItems = computed<WorkItem[]>(() =>
     if (w.status === '已终止') return false;
     if (!matchesProject(w.projectId, w.relatedProjectIds)) return false;
     if (!matchesPersonForItem(w)) return false;
-    if (!isYmd(w.startDate) || !isYmd(w.endDate)) return false;
-    return w.startDate.slice(0, 10) <= w.endDate.slice(0, 10);
+    return hasScheduledSpan(w);
   })
 );
 
-// Build unified CalendarSpanEvent list: Holidays + Scheduled Multi-Day WorkItems + Follow-up Reminders + Milestones + Meetings + Daily Worklog Bars
+interface CalendarMeeting { meeting: Meeting; date: string; occurrenceDate?: string }
+function meetingEntries(from: string, to: string): CalendarMeeting[] {
+  const materialized = new Set(store.meetings.filter((meeting) => meeting.seriesId && meeting.occurrenceDate)
+    .map((meeting) => `${meeting.seriesId}|${meeting.occurrenceDate}`));
+  const entries: CalendarMeeting[] = [];
+  for (const meeting of store.meetings) {
+    if (meeting.cancelledOccurrence || meeting.cancelledSeries) continue;
+    if (!matchesProject(meeting.projectId, meeting.relatedProjectIds ?? [])) continue;
+    if (personFilter.value === 'ALL'
+      ? !includeInactiveOrExternal.value && meeting.attendees.length > 0 && !meeting.attendees.some((id) => visiblePersonIds.value.has(id))
+      : !meeting.attendees.includes(personFilter.value)) continue;
+    if (meeting.recurrence) {
+      for (const occurrence of meetingOccurrences(meeting, from, to)) {
+        if (!materialized.has(`${meeting.id}|${occurrence.key}`)) entries.push({ meeting, date: occurrence.date, occurrenceDate: occurrence.key });
+      }
+    } else {
+      const date = meeting.date.slice(0, 10);
+      if (isYmd(date) && date >= from && date <= to) entries.push({ meeting, date });
+    }
+  }
+  return entries;
+}
+const calendarMeetings = computed(() => {
+  const dt = parseLocalDate(anchorDate.value) ?? new Date();
+  if (mode.value === 'day') return meetingEntries(anchorDate.value, anchorDate.value);
+  if (mode.value === 'week') {
+    const start = mondayOfWeek(anchorDate.value);
+    return meetingEntries(start, addDays(start, 6));
+  }
+  if (mode.value === 'year') return meetingEntries(`${dt.getFullYear()}-01-01`, `${dt.getFullYear()}-12-31`);
+  const first = formatLocalDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+  const last = formatLocalDate(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
+  return meetingEntries(mondayOfWeek(first), addDays(mondayOfWeek(last), 6));
+});
+
+// Build unified CalendarSpanEvent list: Holidays + Scheduled Multi-Day WorkItems + V2 Single-Day DueDate + Follow-up Reminders + Milestones + Meetings + Daily Worklog Bars
 const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
   const list: CalendarSpanEvent[] = [...holidaySpanEvents.value];
 
@@ -243,6 +367,26 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
         priority: spanDays > 1 ? 1 : 3,
       });
     }
+  }
+
+  // 1b. V2 single-day dueDate bars for active items without cross-day startDate+endDate span
+  for (const w of store.workItems) {
+    if (w.status === '已终止' || w.status === '已完成') continue;
+    if (!matchesProject(w.projectId, w.relatedProjectIds)) continue;
+    if (!matchesPersonForItem(w)) continue;
+    if (!isYmd(w.dueDate)) continue;
+    if (hasScheduledSpan(w)) continue;
+    const d = w.dueDate.slice(0, 10);
+    list.push({
+      id: `DUE-${w.id}-${d}`,
+      kind: 'due',
+      title: `截止 · ${w.title}`,
+      startDate: d,
+      endDate: d,
+      targetType: 'item',
+      targetId: w.id,
+      priority: 2,
+    });
   }
 
   // 2. Follow-up reminders (single-day bar on nextFollowUpAt, never treated as item end date)
@@ -268,7 +412,13 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
   for (const ms of store.milestones) {
     if (!isYmd(ms.targetDate)) continue;
     if (!matchesProject(ms.projectId)) continue;
-    if (personFilter.value !== 'ALL' && ms.ownerId !== personFilter.value) continue;
+    if (
+      personFilter.value === 'ALL'
+        ? !includeInactiveOrExternal.value && ms.ownerId && !visiblePersonIds.value.has(ms.ownerId)
+        : ms.ownerId !== personFilter.value
+    ) {
+      continue;
+    }
     const d = ms.targetDate.slice(0, 10);
     list.push({
       id: `MS-${ms.id}`,
@@ -282,20 +432,17 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
     });
   }
 
-  // 4. Meetings
-  for (const m of store.meetings) {
-    if (!isYmd(m.date)) continue;
-    if (!matchesProject(m.projectId, m.relatedProjectIds)) continue;
-    if (personFilter.value !== 'ALL' && !m.attendees.includes(personFilter.value)) continue;
-    const d = m.date.slice(0, 10);
+  // 4. Meetings (materialized occurrences replace their generated instance)
+  for (const { meeting: m, date: d, occurrenceDate } of calendarMeetings.value) {
     list.push({
-      id: `MTG-${m.id}`,
+      id: `MTG-${m.id}-${occurrenceDate || d}`,
       kind: 'meeting',
       title: `会议 · ${m.title}`,
       startDate: d,
       endDate: d,
       targetType: 'meeting',
       targetId: m.id,
+      occurrenceDate,
       priority: 4,
     });
   }
@@ -310,12 +457,13 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
     logsByDay.set(d, arr);
   }
   for (const [d, logs] of logsByDay.entries()) {
-    const hrs = logs.reduce((s, l) => s + (l.hours ?? 0), 0);
+    const hrs = logs.filter((log) => !isPlannedWorklog(log)).reduce((s, l) => s + (l.hours ?? 0), 0);
+    const planned = logs.filter(isPlannedWorklog).reduce((s, l) => s + (l.hours ?? 0), 0);
     const first = logs[0];
     const firstProj = first.projectId ? store.getProject(first.projectId)?.name : '日常';
     const label = hrs > 0
-      ? `${hrs.toFixed(1)}h · ${firstProj}${logs.length > 1 ? ` 等${logs.length}条` : ''}`
-      : `待补工时 · ${logs.length}条记录`;
+      ? `实际 ${hrs.toFixed(1)}h${planned ? ` · 计划 ${planned.toFixed(1)}h` : ''} · ${firstProj}`
+      : planned ? `计划 ${planned.toFixed(1)}h · ${firstProj}` : `待补工时 · ${logs.length}条记录`;
     list.push({
       id: `WL-DAY-${d}`,
       kind: 'worklog',
@@ -477,6 +625,45 @@ const selectedDayItems = computed(() => {
       endDate: item.endDate!.slice(0, 10),
     }));
 });
+const selectedDayDueItems = computed<WorkItem[]>(() => {
+  const d = selectedDate.value;
+  return store.workItems.filter(
+    (w) =>
+      w.status !== '已终止' &&
+      w.status !== '已完成' &&
+      matchesProject(w.projectId, w.relatedProjectIds) &&
+      matchesPersonForItem(w) &&
+      isYmd(w.dueDate) &&
+      w.dueDate.slice(0, 10) === d
+  );
+});
+const selectedDayMentionTodos = computed<MentionTodo[]>(() => {
+  const d = selectedDate.value;
+  const meetingDateMap = new Map<string, string>();
+  for (const m of store.meetings) {
+    if (isYmd(m.date)) meetingDateMap.set(m.id, m.date.slice(0, 10));
+  }
+  const itemDueDateMap = new Map<string, string>();
+  for (const w of store.workItems) {
+    if (isYmd(w.dueDate)) itemDueDateMap.set(w.id, w.dueDate.slice(0, 10));
+  }
+  return store.mentionTodos.filter((t) => {
+    if (!matchesProject(t.projectId)) return false;
+    if (personFilter.value === 'ALL') {
+      if (!includeInactiveOrExternal.value && !visiblePersonIds.value.has(t.personId)) return false;
+    } else if (t.personId !== personFilter.value) {
+      return false;
+    }
+    if (isYmd(t.dueDate)) {
+      return t.dueDate.slice(0, 10) === d;
+    }
+    const linkedItemDue = t.targetItemId ? itemDueDateMap.get(t.targetItemId) : undefined;
+    if (linkedItemDue) return linkedItemDue === d;
+    const linkedMtgDate = t.meetingId ? meetingDateMap.get(t.meetingId) : undefined;
+    if (linkedMtgDate) return linkedMtgDate === d;
+    return isYmd(t.createdAt) && t.createdAt.slice(0, 10) === d;
+  });
+});
 const selectedDayFollowups = computed<WorkItem[]>(() => {
   const d = selectedDate.value;
   return store.workItems.filter(
@@ -489,29 +676,27 @@ const selectedDayFollowups = computed<WorkItem[]>(() => {
       w.nextFollowUpAt.slice(0, 10) === d
   );
 });
-const selectedDayMeetings = computed(() =>
-  store.meetings.filter(
-    (m) =>
-      m.date.slice(0, 10) === selectedDate.value &&
-      matchesProject(m.projectId, m.relatedProjectIds) &&
-      (personFilter.value === 'ALL' || m.attendees.includes(personFilter.value))
-  )
-);
+const selectedDayMeetings = computed(() => meetingEntries(selectedDate.value, selectedDate.value));
 const selectedDayMilestones = computed(() =>
   store.milestones.filter(
     (ms) =>
       ms.targetDate.slice(0, 10) === selectedDate.value &&
       matchesProject(ms.projectId) &&
-      (personFilter.value === 'ALL' || ms.ownerId === personFilter.value)
+      (personFilter.value === 'ALL'
+        ? includeInactiveOrExternal.value || !ms.ownerId || visiblePersonIds.value.has(ms.ownerId)
+        : ms.ownerId === personFilter.value)
   )
 );
 const selectedDayHours = computed(() =>
-  selectedDayWorklogs.value.reduce((s, wl) => s + (wl.hours ?? 0), 0)
+  selectedDayWorklogs.value.filter((wl) => !isPlannedWorklog(wl)).reduce((s, wl) => s + (wl.hours ?? 0), 0)
 );
+const selectedDayPlannedHours = computed(() => selectedDayWorklogs.value.filter(isPlannedWorklog).reduce((sum, log) => sum + (log.hours ?? 0), 0));
 const selectedDayHoliday = computed(() => store.getHolidayRule(selectedDate.value));
 const selectedDayEmpty = computed(
   () =>
     selectedDayItems.value.length === 0 &&
+    selectedDayDueItems.value.length === 0 &&
+    selectedDayMentionTodos.value.length === 0 &&
     selectedDayFollowups.value.length === 0 &&
     selectedDayMilestones.value.length === 0 &&
     selectedDayMeetings.value.length === 0 &&
@@ -537,6 +722,18 @@ watch(quickProjectId, () => {
   if (quickItemId.value && !quickSelectableItems.value.some((w) => w.id === quickItemId.value)) {
     quickItemId.value = '';
   }
+  if (quickMeetingId.value && !quickSelectableMeetings.value.some((meeting) => meeting.id === quickMeetingId.value)) quickMeetingId.value = '';
+});
+
+const quickSelectableMeetings = computed(() => store.meetings.filter((meeting) => !quickProjectId.value || meeting.projectId === quickProjectId.value || (meeting.relatedProjectIds ?? []).includes(quickProjectId.value)));
+const quickTarget = computed({
+  get: () => quickMeetingId.value ? `meeting:${quickMeetingId.value}` : quickItemId.value,
+  set: (value: string) => {
+    quickMeetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
+    quickItemId.value = quickMeetingId.value ? '' : value;
+    const meeting = store.meetings.find((entry) => entry.id === quickMeetingId.value);
+    if (meeting?.projectId && !quickProjectId.value) quickProjectId.value = meeting.projectId;
+  },
 });
 
 watch(quickItemId, (iid) => {
@@ -552,12 +749,27 @@ function handleBarClick(ev: CalendarSpanEvent): void {
   if (ev.targetType === 'item' && ev.targetId) {
     store.openInspector('item', ev.targetId);
   } else if (ev.targetType === 'meeting' && ev.targetId) {
-    store.selectedMeetingId = ev.targetId;
-    store.navigate('meetings');
+    if (ev.occurrenceDate) store.openMeetingOccurrence(ev.targetId, ev.occurrenceDate, ev.startDate);
+    else store.openMeeting(ev.targetId);
   } else if (ev.targetType === 'milestone') {
     store.navigate('milestones');
   } else if (ev.targetType === 'worklog' && ev.targetId) {
     selectedDate.value = ev.targetId;
+  }
+}
+
+function meetingLogInfo(log: Worklog) {
+  return resolveMeetingWorklog(log, store.meetings);
+}
+
+function openMeetingLog(log: Worklog): void {
+  const info = meetingLogInfo(log);
+  if (!info.target) return;
+  if (info.target.recurrence && log.meetingOccurrenceDate && info.date &&
+      meetingOccurrences(info.target, info.date, info.date).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
+    store.openMeetingOccurrence(info.target.id, log.meetingOccurrenceDate, info.date);
+  } else {
+    store.openMeeting(info.target.id);
   }
 }
 
@@ -570,6 +782,11 @@ function barStyle(bar: PlacedTrackBar): Record<string, string> {
     style.backgroundColor = `${bar.event.color}1F`;
     style.color = bar.event.color;
     style.borderColor = `${bar.event.color}40`;
+  } else if (bar.event.kind === 'due') {
+    const isOverdue = bar.event.startDate < today.value;
+    style.backgroundColor = isOverdue ? 'var(--danger-soft)' : 'var(--accent-soft)';
+    style.color = isOverdue ? 'var(--danger)' : 'var(--accent)';
+    style.borderColor = isOverdue ? 'rgba(220, 38, 38, 0.3)' : 'rgba(59, 91, 219, 0.28)';
   } else if (bar.event.kind === 'followup') {
     style.backgroundColor = 'var(--warn-soft)';
     style.color = 'var(--warn)';
@@ -590,14 +807,28 @@ function submitQuickLog(): void {
   const effectiveProjId =
     quickProjectId.value ||
     (quickItemId.value ? store.workItems.find((w) => w.id === quickItemId.value)?.projectId || '' : '');
-  store.addWorklog(
+  const targetPersonId =
+    personFilter.value !== 'ALL' &&
+    store.internalActivePeople.some((p) => p.id === personFilter.value)
+      ? personFilter.value
+      : 'U-ME';
+  const meeting = store.meetings.find((entry) => entry.id === quickMeetingId.value);
+  const occurrence = meeting?.recurrence ? meetingOccurrences(meeting, selectedDate.value, selectedDate.value)[0] : undefined;
+  if (meeting?.recurrence && !occurrence) {
+    store.pushToast('所选日期不是该系列的有效场次，请选择当日会议或其他关联对象', 'warn');
+    return;
+  }
+  const added = store.addWorklog(
     effectiveProjId,
     quickItemId.value,
     parsedH,
     cleanNote,
     selectedDate.value,
-    personFilter.value === 'ALL' ? 'U-ME' : personFilter.value
+    targetPersonId,
+    true,
+    meeting ? { meetingId: meeting.id, ...(occurrence ? { meetingOccurrenceDate: occurrence.key } : {}) } : undefined
   );
+  if (!added) return;
   quickNote.value = '';
   quickHours.value = '';
 }
@@ -640,13 +871,25 @@ function openYearDay(ymd: string): void {
         </button>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
-        <select v-model="personFilter" class="mini-select" aria-label="筛选人员">
-          <option value="ALL">全部成员</option>
-          <option v-for="p in store.people" :key="p.id" :value="p.id">{{ p.name }}</option>
+      <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; max-width: 100%">
+        <select v-model="personFilter" class="mini-select" style="min-width: 0; max-width: min(100%, 200px)" aria-label="筛选人员" :title="personFilter === 'ALL' ? (includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员') : (selectablePeople.find((person) => person.id === personFilter)?.name || personFilter)">
+          <option value="ALL">
+            {{ includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员' }}
+          </option>
+          <option v-for="p in selectablePeople" :key="p.id" :value="p.id">
+            {{ p.name }}{{ p.archived ? '（已停用）' : '' }}{{ p.external ? '（外部）' : '' }}
+          </option>
         </select>
 
-        <select v-model="projectFilter" class="mini-select" aria-label="筛选项目">
+        <label
+          style="display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer; user-select: none"
+          title="开启后可在人员筛选与日历视图中纳入已停用及外部人员供历史查询"
+        >
+          <input v-model="includeInactiveOrExternal" type="checkbox" style="cursor: pointer" />
+          <span>含停用/外部</span>
+        </label>
+
+        <select v-model="projectFilter" class="mini-select" style="min-width: 0; max-width: min(100%, 280px)" aria-label="筛选项目" :title="!projectFilter ? '全部项目' : projectFilter === 'COMMON' ? '跨项目日常' : (store.getProject(projectFilter)?.name || projectFilter)">
           <option value="">全部项目</option>
           <option value="COMMON">跨项目日常</option>
           <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -751,6 +994,11 @@ function openYearDay(ymd: string): void {
                   :style="{ background: bar.event.color }"
                 />
                 <span
+                  v-else-if="bar.event.kind === 'due' && !bar.contLeft"
+                  class="cal-span-dot"
+                  :style="{ background: bar.event.startDate < today ? 'var(--danger)' : 'var(--accent)' }"
+                />
+                <span
                   v-else-if="bar.event.kind === 'followup' && !bar.contLeft"
                   class="cal-span-dot"
                   style="background: var(--warn)"
@@ -837,6 +1085,11 @@ function openYearDay(ymd: string): void {
                   :style="{ background: bar.event.color }"
                 />
                 <span
+                  v-else-if="bar.event.kind === 'due' && !bar.contLeft"
+                  class="cal-span-dot"
+                  :style="{ background: bar.event.startDate < today ? 'var(--danger)' : 'var(--accent)' }"
+                />
+                <span
                   v-else-if="bar.event.kind === 'followup' && !bar.contLeft"
                   class="cal-span-dot"
                   style="background: var(--warn)"
@@ -919,12 +1172,47 @@ function openYearDay(ymd: string): void {
             </span>
           </div>
           <span class="mono tabular" style="font-size: 11.5px; color: var(--text-secondary)">
-            已登记 <strong>{{ selectedDayHours.toFixed(1) }}h</strong>
+            实际 <strong>{{ selectedDayHours.toFixed(1) }}h</strong>
+            <span v-if="selectedDayPlannedHours"> · 计划 {{ selectedDayPlannedHours.toFixed(1) }}h</span>
             <span style="color: var(--text-muted)">
               ({{ store.hoursToManDays(selectedDayHours).toFixed(2) }}人天)
             </span>
           </span>
         </div>
+
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px">
+          <button type="button" class="btn-secondary" @click="startCreate('meeting')">新建会议</button>
+          <button type="button" class="btn-secondary" @click="startCreate('需求')">新建需求</button>
+          <button type="button" class="btn-secondary" @click="startCreate('任务')">新建任务</button>
+        </div>
+        <form v-if="createKind" class="panel-body padded" style="display: flex; flex-direction: column; gap: 6px" @submit.prevent="submitCreate">
+          <strong>在 {{ selectedDate }} 新建{{ createKind === 'meeting' ? '会议' : createKind }}</strong>
+          <input v-model="createTitle" class="mini-input" aria-label="新建标题" placeholder="标题" required />
+          <select v-model="createProjectId" class="mini-select" aria-label="新建归属项目">
+            <option value="">不指定项目</option>
+            <option v-for="project in store.projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+          </select>
+          <template v-if="createKind !== 'meeting'">
+            <select v-model="createParentId" class="mini-select" aria-label="上级需求（可选）">
+              <option value="">无上级需求</option>
+              <option v-for="parent in createParents" :key="parent.id" :value="parent.id">{{ parent.id }} · {{ parent.title }}</option>
+            </select>
+            <select v-model="createModuleId" class="mini-select" aria-label="合同功能模块（可选）">
+              <option value="">合同功能模块：不指定</option>
+              <option v-for="module in createModules" :key="module.id" :value="module.id">{{ module.label }}</option>
+            </select>
+            <label>排期结束 <input v-model="createEndDate" type="date" class="mini-input" :min="selectedDate" required /></label>
+            <label>截止日期（可选） <input v-model="createDueDate" type="date" class="mini-input" /></label>
+          </template>
+          <template v-else>
+            <label>开始时间（可选） <input v-model="createTime" type="time" class="mini-input" aria-label="会议开始时间（可选）" /></label>
+            <select v-model="createFrequency" class="mini-select" aria-label="会议重复频率">
+              <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+            </select>
+            <label v-if="createFrequency">重复至（可选） <input v-model="createUntil" type="date" class="mini-input" :min="selectedDate" /></label>
+          </template>
+          <div style="display: flex; gap: 6px"><button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="createKind = ''">取消</button></div>
+        </form>
 
         <!-- Compact Stacked Quick Worklog Form -->
         <form
@@ -960,12 +1248,15 @@ function openYearDay(ymd: string): void {
               aria-label="工时小时数"
             />
           </div>
-          <select v-model="quickItemId" class="mini-select" style="width: 100%; min-width: 0" aria-label="关联事项">
-            <option value="">不绑具体事项</option>
+          <select v-model="quickTarget" class="mini-select" style="width: 100%; min-width: 0" aria-label="关联事项或会议">
+            <option value="">请选择需求、任务或会议</option>
             <optgroup v-if="quickActiveSelectableItems.length > 0" label="活跃事项">
               <option v-for="w in quickActiveSelectableItems" :key="w.id" :value="w.id">
                 {{ w.id }} · {{ w.title }}
               </option>
+            </optgroup>
+            <optgroup v-if="quickSelectableMeetings.length" label="会议">
+              <option v-for="meeting in quickSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
             </optgroup>
             <optgroup
               v-if="quickClosedSelectableItems.length > 0"
@@ -977,15 +1268,10 @@ function openYearDay(ymd: string): void {
             </optgroup>
           </select>
           <div style="display: flex; gap: 6px; align-items: center">
-            <input
-              v-model="quickNote"
-              type="text"
-              class="mini-input"
-              style="flex: 1; min-width: 0"
-              :placeholder="`记入 ${selectedDate} 的工作或推进说明...`"
-              aria-label="工作内容说明"
-            />
-            <button type="submit" class="btn-primary" style="height: 28px; padding: 0 10px" :disabled="!quickNote.trim()">
+            <div style="flex: 1; min-width: 0">
+              <MentionEditor v-model="quickNote" compact rows="1" class="mini-input" placeholder="工作内容" title="支持输入 @人员" aria-label="工作内容说明" @keydown.enter.exact.prevent="submitQuickLog" />
+            </div>
+            <button type="submit" class="btn-primary" style="height: 28px; padding: 0 10px" :disabled="!quickNote.trim() || !quickTarget">
               记入当日
             </button>
           </div>
@@ -1020,6 +1306,107 @@ function openYearDay(ymd: string): void {
                   </div>
                 </div>
                 <span class="pill slate" style="font-size: 10px; flex-shrink: 0">{{ entry.item.status }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1b. Due Items on Selected Day -->
+          <div v-if="selectedDayDueItems.length > 0">
+            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+              当日截止待办 ({{ selectedDayDueItems.length }})
+            </div>
+            <div class="source-chip-list">
+              <div
+                v-for="w in selectedDayDueItems"
+                :key="`due-${w.id}`"
+                class="source-row"
+                style="cursor: pointer"
+                :style="{
+                  borderColor: selectedDate < today ? 'rgba(220, 38, 38, 0.3)' : 'rgba(59, 91, 219, 0.25)',
+                }"
+                @click="store.openInspector('item', w.id)"
+              >
+                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                  <CalendarClock
+                    :size="12"
+                    :style="{ color: selectedDate < today ? 'var(--danger)' : 'var(--accent)', flexShrink: 0 }"
+                  />
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary)">
+                    <span class="mono" style="font-size: 10.5px; color: var(--text-muted); margin-right: 4px">{{ w.id }}</span>
+                    {{ w.title }}
+                  </span>
+                </div>
+                <span
+                  class="pill"
+                  :class="selectedDate < today ? 'danger' : 'accent'"
+                  style="font-size: 10px; flex-shrink: 0"
+                >
+                  {{ selectedDate < today ? '已超期' : '截止' }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1c. MentionTodos associated with Selected Day -->
+          <div v-if="selectedDayMentionTodos.length > 0">
+            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+              当日关联历史 @待办 ({{ selectedDayMentionTodos.length }})
+            </div>
+            <div class="source-chip-list">
+              <div
+                v-for="todo in selectedDayMentionTodos"
+                :key="todo.id"
+                class="source-row"
+                style="align-items: flex-start; gap: 6px"
+              >
+                <button
+                  type="button"
+                  class="row-icon-btn"
+                  style="width: 20px; height: 20px; margin-top: 1px"
+                  :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
+                  @click="store.toggleMentionTodo(todo.id)"
+                >
+                  <Check v-if="todo.status === 'done'" :size="12" style="color: var(--ok)" />
+                  <span
+                    v-else
+                    style="width: 10px; height: 10px; border: 1.5px solid var(--text-muted); border-radius: 3px; display: inline-block"
+                  />
+                </button>
+                <div style="min-width: 0; flex: 1; font-size: 11.5px">
+                  <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 2px">
+                    <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
+                      @{{ store.getPerson(todo.personId).name }}
+                    </span>
+                    <span
+                      v-if="todo.targetItemId"
+                      class="item-ref-tag"
+                      @click="store.openInspector('item', todo.targetItemId)"
+                    >
+                      #{{ todo.targetItemId }}
+                    </span>
+                    <span
+                      v-else-if="todo.meetingId"
+                      class="pill violet"
+                      style="cursor: pointer; font-size: 10px"
+                      @click="store.openMeeting(todo.meetingId)"
+                    >
+                      会议
+                    </span>
+                    <span class="pill" :class="todo.status === 'done' ? 'ok' : 'warn'" style="font-size: 10px">
+                      {{ todo.status === 'done' ? '已处理' : '待处理' }}
+                    </span>
+                  </div>
+                  <div
+                    style="word-break: break-word; line-height: 1.4"
+                    :style="
+                      todo.status === 'done'
+                        ? { textDecoration: 'line-through', color: 'var(--text-muted)' }
+                        : { color: 'var(--text-primary)' }
+                    "
+                  >
+                    <MentionText :text="todo.text" />
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1071,16 +1458,16 @@ function openYearDay(ymd: string): void {
                 <span class="pill ok" style="font-size: 10px; flex-shrink: 0">{{ ms.status }}</span>
               </div>
               <div
-                v-for="m in selectedDayMeetings"
-                :key="m.id"
+                v-for="entry in selectedDayMeetings"
+                :key="`${entry.meeting.id}-${entry.occurrenceDate || entry.date}`"
                 class="source-row"
                 style="cursor: pointer; color: var(--violet)"
-                @click="store.selectedMeetingId = m.id; store.navigate('meetings')"
+                @click="entry.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.id, entry.occurrenceDate, entry.date) : store.openMeeting(entry.meeting.id)"
               >
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
                   <Mic :size="12" style="flex-shrink: 0" />
                   <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                    {{ m.title }}
+                    {{ entry.meeting.title }}
                   </span>
                 </div>
                 <span class="pill violet" style="font-size: 10px; flex-shrink: 0">会议</span>
@@ -1117,6 +1504,13 @@ function openYearDay(ymd: string): void {
                     >
                       {{ wl.itemId }}
                     </span>
+                    <template v-if="wl.meetingId || wl.meetingTitle">
+                      <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" style="font-size: 10.5px; max-width: 100%; overflow-wrap: anywhere; text-align: left" @click="openMeetingLog(wl)">
+                        会议 · {{ meetingLogInfo(wl).title }}
+                      </button>
+                      <span v-else class="pill slate pill-square" style="font-size: 10px; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
+                      <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
+                    </template>
                   </div>
                   <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
                     <span v-if="wl.hours !== null" class="mono tabular" style="font-size: 11.5px; font-weight: 650; color: var(--accent)">

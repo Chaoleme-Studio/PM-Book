@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   Archive,
   ExternalLink,
@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Project, ProjectHealth, ProjectRole, WorkItem } from '@/types/pmbook';
 
 type RoleFilterValue = '全部' | ProjectRole;
@@ -49,9 +50,52 @@ const editColor = ref('#3B5BDB');
 const editFormError = ref('');
 const editNameInputRef = ref<HTMLInputElement | null>(null);
 
+interface EditProjectDraft {
+  name: string;
+  code: string;
+  client: string;
+  myRole: ProjectRole;
+  phase: string;
+  health: ProjectHealth;
+  progress: string;
+  budgetDays: string;
+  color: string;
+}
+
+function editProjectDraftKey(projectId: string): string {
+  return `edit-project:${projectId}`;
+}
+
 const editingProject = computed<Project | null>(() =>
   editingProjectId.value ? store.getProject(editingProjectId.value) : null
 );
+
+const isEditDirty = computed<boolean>(() => {
+  const proj = editingProject.value;
+  if (!proj) return false;
+  const initialBudget = proj.budgetDays && proj.budgetDays > 0 ? String(proj.budgetDays) : '';
+  const initialColor = proj.color || '#3B5BDB';
+  return (
+    editName.value !== proj.name ||
+    editCode.value !== proj.code ||
+    editClient.value !== proj.client ||
+    editMyRole.value !== proj.myRole ||
+    editPhase.value !== proj.phase ||
+    editHealth.value !== proj.health ||
+    String(editProgress.value ?? '') !== String(proj.progress) ||
+    String(editBudgetDays.value ?? '') !== initialBudget ||
+    editColor.value !== initialColor
+  );
+});
+
+const externalActivePeople = computed(() =>
+  store.activePeople.filter((p) => Boolean(p.external))
+);
+
+const assignablePeople = computed(() => [
+  ...store.internalActivePeople,
+  ...externalActivePeople.value,
+]);
 
 const editColorSwatches = computed<string[]>(() => {
   if (editColor.value && !colorPresets.includes(editColor.value)) {
@@ -110,7 +154,8 @@ function toggleMembersPanel(projectId: string): void {
   managingMembersProjId.value = projectId;
   const proj = store.getProject(projectId);
   const existingIds = new Set(proj?.members.map((m) => m.personId) ?? []);
-  const firstCandidate = store.people.find((p) => !existingIds.has(p.id)) ?? store.people[0];
+  const firstCandidate =
+    assignablePeople.value.find((p) => !existingIds.has(p.id)) ?? assignablePeople.value[0];
   selectedMemberPersonId.value = firstCandidate?.id ?? '';
   customMemberRole.value = '';
 }
@@ -189,24 +234,95 @@ function handleRestore(projectId: string): void {
 
 async function openEditProjectModal(proj: Project): Promise<void> {
   editingProjectId.value = proj.id;
-  editName.value = proj.name;
-  editCode.value = proj.code;
-  editClient.value = proj.client;
-  editMyRole.value = proj.myRole;
-  editPhase.value = proj.phase;
-  editHealth.value = proj.health;
-  editProgress.value = proj.progress;
-  editBudgetDays.value = proj.budgetDays && proj.budgetDays > 0 ? String(proj.budgetDays) : '';
-  editColor.value = proj.color || '#3B5BDB';
+  const draft = loadFormDraft<EditProjectDraft>(editProjectDraftKey(proj.id));
+  if (draft) {
+    editName.value = draft.name ?? proj.name;
+    editCode.value = draft.code ?? proj.code;
+    editClient.value = draft.client ?? proj.client;
+    editMyRole.value = draft.myRole ?? proj.myRole;
+    editPhase.value = draft.phase ?? proj.phase;
+    editHealth.value = draft.health ?? proj.health;
+    editProgress.value = draft.progress ?? String(proj.progress);
+    editBudgetDays.value =
+      draft.budgetDays ?? (proj.budgetDays && proj.budgetDays > 0 ? String(proj.budgetDays) : '');
+    editColor.value = draft.color ?? (proj.color || '#3B5BDB');
+  } else {
+    editName.value = proj.name;
+    editCode.value = proj.code;
+    editClient.value = proj.client;
+    editMyRole.value = proj.myRole;
+    editPhase.value = proj.phase;
+    editHealth.value = proj.health;
+    editProgress.value = proj.progress;
+    editBudgetDays.value = proj.budgetDays && proj.budgetDays > 0 ? String(proj.budgetDays) : '';
+    editColor.value = proj.color || '#3B5BDB';
+  }
   editFormError.value = '';
   await nextTick();
   editNameInputRef.value?.focus();
 }
 
-function closeEditProjectModal(): void {
+watch(
+  [
+    editingProject,
+    editName,
+    editCode,
+    editClient,
+    editMyRole,
+    editPhase,
+    editHealth,
+    editProgress,
+    editBudgetDays,
+    editColor,
+  ],
+  ([proj]) => {
+    if (!proj) return;
+    const key = editProjectDraftKey(proj.id);
+    if (isEditDirty.value) {
+      saveFormDraft<EditProjectDraft>(key, {
+        name: editName.value,
+        code: editCode.value,
+        client: editClient.value,
+        myRole: editMyRole.value,
+        phase: editPhase.value,
+        health: editHealth.value,
+        progress: String(editProgress.value ?? ''),
+        budgetDays: String(editBudgetDays.value ?? ''),
+        color: editColor.value,
+      });
+    } else {
+      clearFormDraft(key);
+    }
+  }
+);
+
+function forceCloseEditProjectModal(): void {
   editingProjectId.value = null;
   editFormError.value = '';
 }
+
+function requestCloseEditProjectModal(): void {
+  guardDirtyFormClose({
+    isDirty: isEditDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: forceCloseEditProjectModal,
+  });
+}
+
+function handleWindowKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && editingProject.value && !store.confirmDialog) {
+    e.preventDefault();
+    requestCloseEditProjectModal();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleWindowKeydown);
+});
 
 function submitEditProject(): void {
   const projectId = editingProjectId.value;
@@ -253,7 +369,8 @@ function submitEditProject(): void {
     budgetDays: parsedBudget,
     color: editColor.value,
   });
-  closeEditProjectModal();
+  clearFormDraft(editProjectDraftKey(projectId));
+  forceCloseEditProjectModal();
 }
 </script>
 
@@ -576,9 +693,19 @@ function submitEditProject(): void {
                         @submit.prevent="submitAddMember(p.id)"
                       >
                         <select v-model="selectedMemberPersonId" class="mini-select" style="min-width: 170px">
-                          <option v-for="person in store.people" :key="person.id" :value="person.id">
-                            {{ person.name }}（{{ person.title || person.dept || '人员池' }}）
+                          <option v-if="assignablePeople.length === 0" value="" disabled>
+                            暂无可用活跃成员
                           </option>
+                          <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                            <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
+                              {{ person.name }}（{{ person.title || person.dept || '内部成员' }}）
+                            </option>
+                          </optgroup>
+                          <optgroup v-if="externalActivePeople.length > 0" label="外部对接人">
+                            <option v-for="person in externalActivePeople" :key="person.id" :value="person.id">
+                              {{ person.name }}（{{ person.title || person.dept || '外部对接' }}）
+                            </option>
+                          </optgroup>
                         </select>
                         <input
                           v-model="customMemberRole"
@@ -799,9 +926,19 @@ function submitEditProject(): void {
 
               <form style="display: flex; flex-direction: column; gap: 5px" @submit.prevent="submitAddMember(p.id)">
                 <select v-model="selectedMemberPersonId" class="mini-select" style="width: 100%">
-                  <option v-for="person in store.people" :key="person.id" :value="person.id">
-                    {{ person.name }}（{{ person.title || person.dept || '人员池' }}）
+                  <option v-if="assignablePeople.length === 0" value="" disabled>
+                    暂无可用活跃成员
                   </option>
+                  <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                    <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
+                      {{ person.name }}（{{ person.title || person.dept || '内部成员' }}）
+                    </option>
+                  </optgroup>
+                  <optgroup v-if="externalActivePeople.length > 0" label="外部对接人">
+                    <option v-for="person in externalActivePeople" :key="person.id" :value="person.id">
+                      {{ person.name }}（{{ person.title || person.dept || '外部对接' }}）
+                    </option>
+                  </optgroup>
                 </select>
                 <div style="display: flex; gap: 5px">
                   <input
@@ -836,8 +973,7 @@ function submitEditProject(): void {
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-project-modal-title"
-      @click.self="closeEditProjectModal"
-      @keydown.esc.prevent="closeEditProjectModal"
+      @keydown.esc.prevent.stop="requestCloseEditProjectModal"
     >
       <form
         class="action-modal-card"
@@ -858,7 +994,7 @@ function submitEditProject(): void {
             class="icon-btn"
             title="关闭"
             aria-label="关闭编辑项目窗口"
-            @click="closeEditProjectModal"
+            @click="requestCloseEditProjectModal"
           >
             <X :size="14" />
           </button>
@@ -1011,7 +1147,7 @@ function submitEditProject(): void {
         </div>
 
         <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
-          <button type="button" class="btn-ghost" @click="closeEditProjectModal">取消</button>
+          <button type="button" class="btn-ghost" @click="requestCloseEditProjectModal">取消</button>
           <button type="submit" class="btn-primary" :disabled="!editName.trim()">保存修改</button>
         </div>
       </form>

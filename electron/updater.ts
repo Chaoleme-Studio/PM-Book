@@ -1,6 +1,7 @@
 import path from 'node:path';
 
-export const DEFAULT_UPDATE_REPO = 'NOBB2333/PM-Book';
+export const DEFAULT_UPDATE_REPO = 'Chaoleme-Studio/PM-Book';
+export const LEGACY_UPDATE_REPOS: readonly string[] = ['NOBB2333/PM-Book'];
 
 export interface UpdateAsset {
   name: string;
@@ -134,12 +135,15 @@ export function isAllowedReleaseUrl(rawUrl: string, repo = DEFAULT_UPDATE_REPO):
     if (u.username || u.password) return false;
     if (u.hostname.toLowerCase() !== 'github.com') return false;
     const normalizedPath = path.posix.normalize(decodeURIComponent(u.pathname));
-    const expectedPrefix = `/${repo}/releases`;
-    return (
-      normalizedPath === expectedPrefix ||
-      normalizedPath === `${expectedPrefix}/` ||
-      normalizedPath.startsWith(`${expectedPrefix}/`)
-    );
+    const allowedRepos = repo === DEFAULT_UPDATE_REPO ? [repo, ...LEGACY_UPDATE_REPOS] : [repo];
+    return allowedRepos.some((r) => {
+      const expectedPrefix = `/${r}/releases`;
+      return (
+        normalizedPath === expectedPrefix ||
+        normalizedPath === `${expectedPrefix}/` ||
+        normalizedPath.startsWith(`${expectedPrefix}/`)
+      );
+    });
   } catch {
     return false;
   }
@@ -174,12 +178,18 @@ export function validateUpdateManifest(
   if (typeof obj.prerelease !== 'boolean') {
     throw new Error('更新清单 prerelease 字段必须为布尔值。');
   }
-  const repo = options?.repo || DEFAULT_UPDATE_REPO;
+  const allowedRepos =
+    options?.repo && options.repo !== DEFAULT_UPDATE_REPO
+      ? [options.repo]
+      : [DEFAULT_UPDATE_REPO, ...LEGACY_UPDATE_REPOS];
   const releaseUrl = typeof obj.releaseUrl === 'string' ? obj.releaseUrl.trim() : '';
-  if (!isAllowedReleaseUrl(releaseUrl, repo)) {
+  if (!allowedRepos.some((r) => isAllowedReleaseUrl(releaseUrl, r))) {
     throw new Error('更新清单 releaseUrl 不是合法的官方 GitHub Releases 链接。');
   }
   const releaseUrlPath = path.posix.normalize(decodeURIComponent(new URL(releaseUrl).pathname));
+  const repo =
+    allowedRepos.find((r) => releaseUrlPath === `/${r}/releases` || releaseUrlPath.startsWith(`/${r}/releases/`)) ||
+    allowedRepos[0];
   if (releaseUrlPath !== `/${repo}/releases/tag/${tag}`) {
     throw new Error(`更新清单 releaseUrl（${releaseUrl}）与当前发布标签（${tag}）不匹配。`);
   }

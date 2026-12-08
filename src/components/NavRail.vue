@@ -124,7 +124,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
     items: [
       {
         route: 'items',
-        label: '事项台账',
+        label: '需求与任务',
         icon: CheckSquare,
         badge: scopedActiveCount.value,
       },
@@ -152,7 +152,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
         route: 'people',
         label: '共享人员池',
         icon: Users,
-        badge: store.people.length,
+        badge: store.internalActivePeople.length,
       },
     ],
   },
@@ -163,6 +163,11 @@ const navGroups = computed<NavGroupDef[]>(() => [
         route: 'calendar',
         label: '个人日历视图',
         icon: CalendarDays,
+      },
+      {
+        route: 'worklogs',
+        label: '工作与工时',
+        icon: Clock,
       },
       {
         route: 'hours-dashboard',
@@ -176,7 +181,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
       },
       {
         route: 'reports',
-        label: '周报与月报',
+        label: '工作报告',
         icon: ClipboardList,
       },
     ],
@@ -195,11 +200,6 @@ const navGroups = computed<NavGroupDef[]>(() => [
         route: 'contracts',
         label: '合同与付款',
         icon: FileText,
-      },
-      {
-        route: 'worklogs',
-        label: '工作与工时',
-        icon: Clock,
       },
     ],
   },

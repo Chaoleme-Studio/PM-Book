@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import MentionEditor from '@/components/MentionEditor.vue';
+import MentionText from '@/components/MentionText.vue';
 import {
   AlertTriangle,
   Check,
@@ -526,14 +528,9 @@ function confirmDelete(r: RiskItem): void {
           aria-label="标题"
         />
 
-        <input
-          v-model="newMitigation"
-          type="text"
-          class="mini-input"
-          style="flex: 1.4; min-width: 220px"
-          placeholder="应对措施、兜底方案或决策依据（可选）"
-          aria-label="应对措施"
-        />
+        <div style="flex: 1.4; min-width: 220px">
+          <MentionEditor v-model="newMitigation" rows="1" class="mini-input" placeholder="应对措施、兜底方案或决策依据（可选）" aria-label="应对措施" />
+        </div>
 
         <button type="submit" class="btn-primary" :disabled="!canCreate">
           <ShieldAlert :size="13" />
@@ -621,7 +618,7 @@ function confirmDelete(r: RiskItem): void {
                     </div>
                   </td>
                   <td class="cell-wrap">
-                    <textarea
+                    <MentionEditor
                       v-model="editMitigation"
                       rows="2"
                       class="field-textarea"
@@ -717,7 +714,7 @@ function confirmDelete(r: RiskItem): void {
                     </div>
                   </td>
                   <td class="cell-wrap" style="font-size: 12px; color: var(--text-secondary); line-height: 1.45">
-                    {{ r.mitigation || '—' }}
+                    <MentionText :text="r.mitigation || '—'" />
                   </td>
                   <td>
                     <select

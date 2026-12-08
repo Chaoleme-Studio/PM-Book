@@ -1,15 +1,33 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { Pencil } from 'lucide-vue-next';
+import MentionEditor from '@/components/MentionEditor.vue';
+import MentionText from '@/components/MentionText.vue';
+import { FolderOpen, Paperclip, Pencil, Plus } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
+import { clearFormDraft, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { isPlannedWorklog } from '@/utils/itemActivity';
+import {
+  canSetWorkItemParent,
+  computeExpectedWorkItemRelativeDir,
+  flattenHierarchyTree,
+  getDirectChildItems,
+  normalizeBoundFolderPath,
+  resolveItemAttribution,
+  type RollupBucket,
+} from '@/utils/hierarchyRollup';
 import { isDateInWeek } from '@/utils/week';
 import type {
   ActivityEntry,
   AssignmentStatus,
+  CanonicalWorkItemType,
+  Contract,
+  ContractModule,
+  ContractScope,
   InspectorState,
   LocalFileRef,
+  MentionTodo,
   Person,
   Project,
   SourceRef,
@@ -22,12 +40,32 @@ import type {
 type DesktopFileBridge = NonNullable<Window['desktop']> & {
   openLocalPath?: (targetPath: string) => Promise<string | void> | void;
   revealLocalPath?: (targetPath: string) => Promise<void> | void;
+  getPathForFile?: (file: File) => string;
 };
+
+interface ProgressComposerDraft {
+  text: string;
+  hoursInput: string;
+  attachmentIds: string[];
+}
 
 const store = usePmBookStore();
 const progressDraft = ref('');
-const progressHours = ref<string | number>(0);
+const hoursInput = ref<string>('');
 const isResizing = ref(false);
+const stagedAttachmentIds = ref<string[]>([]);
+const fileImportMode = ref<'copy' | 'reference'>('copy');
+const isComposerDragOver = ref(false);
+
+const dueDateDraft = ref('');
+const riskNoteDraft = ref('');
+const childTypeDraft = ref<CanonicalWorkItemType>('任务');
+const childTitleDraft = ref('');
+const pendingDirMigration = ref<{ itemId: string; oldDir: string; newDir: string } | null>(null);
+const dismissedDirMigrationKey = ref<string | null>(null);
+const editingManualDir = ref(false);
+const manualDirDraft = ref('');
+const migratingDir = ref(false);
 
 const ASSIGNMENT_STATUSES: AssignmentStatus[] = ['未开始', '进行中', '待反馈', '已阻塞', '已完成'];
 const SOURCE_TYPES: SourceRef['type'][] = ['手工记录', '客户反馈', '会议原文', '合同条款', '本地文件'];
@@ -136,14 +174,149 @@ const itemTotalHours = computed<number>(() =>
   itemWorklogs.value.reduce((sum, l) => sum + (l.hours ?? 0), 0)
 );
 
+const itemRollupBucket = computed<RollupBucket>(() => {
+  const item = activeItem.value;
+  if (!item) {
+    return { directHours: 0, descendantHours: 0, cumulativeHours: 0, directLogCount: 0 };
+  }
+  return (
+    store.workspaceRollup.byItemId.get(item.id) ?? {
+      directHours: itemTotalHours.value,
+      descendantHours: 0,
+      cumulativeHours: itemTotalHours.value,
+      directLogCount: itemWorklogs.value.length,
+    }
+  );
+});
+
+const itemMentionTodos = computed<MentionTodo[]>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  return store.mentionTodos.filter((t) => t.targetItemId === item.id);
+});
+
+const personMentionTodos = computed<MentionTodo[]>(() => {
+  const person = activePerson.value;
+  if (!person) return [];
+  return store.mentionTodos.filter((t) => t.personId === person.id);
+});
+
+const stagedAttachments = computed<LocalFileRef[]>(() =>
+  stagedAttachmentIds.value
+    .map((id) => store.files.find((f) => f.id === id))
+    .filter((f): f is LocalFileRef => Boolean(f))
+);
+
+const activeParentItem = computed<WorkItem | null>(() => {
+  const pid = activeItem.value?.parentId;
+  if (!pid) return null;
+  return store.workItems.find((w) => w.id === pid) ?? null;
+});
+
+const directChildItems = computed<WorkItem[]>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  return getDirectChildItems(store.workItems, item.id);
+});
+
+const parentRequirementOptions = computed<Array<{ id: string; label: string }>>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  const relatedSet = new Set(item.relatedProjectIds ?? []);
+  const eligible = store.workItems.filter((cand) => {
+    if (cand.type !== '需求') return false;
+    if (!canSetWorkItemParent(store.workItems, item.id, cand.id).ok) return false;
+    if (cand.id === item.parentId) return true;
+    if (!item.projectId) return true;
+    return cand.projectId === item.projectId || relatedSet.has(cand.projectId) || !cand.projectId;
+  });
+  const flat = flattenHierarchyTree(eligible, (w) => w.title);
+  return flat.map((entry) => ({
+    id: entry.node.id,
+    label: `${'\u00A0\u00A0'.repeat(entry.depth)}${entry.depth > 0 ? '└ ' : ''}${entry.node.id} · ${entry.node.title}`,
+  }));
+});
+
+const availableProjectContracts = computed<Contract[]>(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  const relatedSet = new Set(item.relatedProjectIds ?? []);
+  return store.contracts.filter((c) => {
+    if (c.id === item.contractId) return true;
+    if (!item.projectId) return true;
+    return c.projectId === item.projectId || relatedSet.has(c.projectId);
+  });
+});
+
+const contractModuleSelectGroups = computed<
+  Array<{
+    contractId: string;
+    contractLabel: string;
+    modules: Array<{ value: string; label: string }>;
+  }>
+>(() => {
+  return availableProjectContracts.value.map((ct) => {
+    const flat = flattenHierarchyTree<ContractModule>(
+      ct.modules ?? [],
+      (m) => (m.code ? `${m.code} ${m.name}` : m.name)
+    );
+    return {
+      contractId: ct.id,
+      contractLabel: ct.code ? `${ct.code} · ${ct.name}` : ct.name,
+      modules: flat.map((n) => ({
+        value: `${ct.id}\u0000${n.node.id}`,
+        label: `${'\u00A0\u00A0'.repeat(n.depth)}${n.depth > 0 ? '└ ' : ''}${n.node.code ? `${n.node.code} ` : ''}${n.node.name} (${n.node.scope === 'out' ? '合同外' : '合同内'})`,
+      })),
+    };
+  });
+});
+
+const selectedContractModuleKey = computed<string>(() => {
+  const item = activeItem.value;
+  if (!item) return '';
+  if (item.attributionMode === 'unassigned') return '';
+  if (!item.contractModuleId && !item.contractId && item.parentId) {
+    return '__INHERIT__';
+  }
+  if (item.contractModuleId) {
+    const ctId =
+      item.contractId ||
+      store.contracts.find((c) => (c.modules ?? []).some((m) => m.id === item.contractModuleId))?.id ||
+      '';
+    return ctId ? `${ctId}\u0000${item.contractModuleId}` : '';
+  }
+  if (item.contractId) return `${item.contractId}\u0000`;
+  return '';
+});
+
+const itemEffectiveContractScope = computed<ContractScope>(() => {
+  const item = activeItem.value;
+  if (!item) return 'out';
+  const itemById = new Map<string, WorkItem>(store.workItems.map((w) => [w.id, w]));
+  return resolveItemAttribution(item, itemById, store.contracts).contractScope;
+});
+
+const itemExpectedDir = computed<string>(() =>
+  activeItem.value ? store.getWorkItemExpectedDir(activeItem.value.id) : ''
+);
+
 const itemParticipants = computed<Person[]>(() => {
   const ids = activeItem.value?.participantIds ?? [];
   return ids.map((pid) => store.getPerson(pid));
 });
 
-const availableParticipants = computed<Person[]>(() => {
+const externalActivePeople = computed<Person[]>(() =>
+  store.activePeople.filter((p) => p.external)
+);
+
+const availableInternalParticipants = computed<Person[]>(() => {
   const existing = new Set(activeItem.value?.participantIds ?? []);
-  return store.activePeople.filter((p) => !existing.has(p.id));
+  return store.internalActivePeople.filter((p) => !existing.has(p.id));
+});
+
+const availableExternalParticipants = computed<Person[]>(() => {
+  const existing = new Set(activeItem.value?.participantIds ?? []);
+  return externalActivePeople.value.filter((p) => !existing.has(p.id));
 });
 
 const itemAssignments = computed<WorkItemAssignment[]>(() => activeItem.value?.assignments ?? []);
@@ -153,13 +326,6 @@ const availableRelatedProjects = computed<Project[]>(() => {
   if (!item) return [];
   const excluded = new Set([item.projectId, ...item.relatedProjectIds]);
   return store.activeProjects.filter((p) => !excluded.has(p.id));
-});
-
-const itemOwnerOptions = computed<Person[]>(() => {
-  const active = store.activePeople;
-  const owner = itemOwner.value;
-  if (!owner || active.some((p) => p.id === owner.id)) return active;
-  return [owner, ...active];
 });
 
 const itemProjectOptions = computed<Project[]>(() => {
@@ -187,12 +353,13 @@ watch(
   () => [
     activeItem.value?.id,
     activeItem.value?.title,
+    activeItem.value?.titleMentionText,
     activeItem.value?.summary,
     activeItem.value?.plannedAt,
     activeItem.value?.nextFollowUpAt,
   ],
   () => {
-    titleDraft.value = activeItem.value?.title ?? '';
+    titleDraft.value = activeItem.value?.titleMentionText ?? activeItem.value?.title ?? '';
     summaryDraft.value = activeItem.value?.summary ?? '';
     plannedAtDraft.value = activeItem.value?.plannedAt ?? '';
     nextFollowUpAtDraft.value = activeItem.value?.nextFollowUpAt ?? '';
@@ -208,7 +375,7 @@ watch(
     asgPersonId.value =
       owner && !owner.archived
         ? owner.id
-        : store.activePeople[0]?.id || 'U-ME';
+        : store.internalActivePeople[0]?.id || store.activePeople[0]?.id || 'U-ME';
     participantToAdd.value = '';
     relatedProjectToAdd.value = '';
     fileToLink.value = '';
@@ -257,6 +424,123 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => [activeItem.value?.id, activeItem.value?.dueDate, activeItem.value?.plannedAt, activeItem.value?.riskNote],
+  () => {
+    dueDateDraft.value = activeItem.value?.dueDate ?? activeItem.value?.plannedAt ?? '';
+    riskNoteDraft.value = activeItem.value?.riskNote ?? '';
+  },
+  { immediate: true }
+);
+
+let isRestoringProgressDraft = false;
+
+function persistProgressDraftForItem(itemId: string): void {
+  const text = progressDraft.value;
+  const hrs = String(hoursInput.value ?? '');
+  const attachmentIds = [...stagedAttachmentIds.value];
+  const hasHours = hrs.trim() !== '' && hrs.trim() !== '0';
+  if (text.length > 0 || hasHours || attachmentIds.length > 0) {
+    saveFormDraft<ProgressComposerDraft>(`item-progress:${itemId}`, {
+      text,
+      hoursInput: hrs,
+      attachmentIds,
+    });
+  } else {
+    clearFormDraft(`item-progress:${itemId}`);
+  }
+}
+
+watch(
+  [() => activeItem.value?.id, () => store.isSampleMode],
+  ([newId]) => {
+    isRestoringProgressDraft = true;
+    try {
+      if (newId) {
+        const draft = loadFormDraft<Partial<ProgressComposerDraft>>(`item-progress:${newId}`);
+        if (draft) {
+          const validFileIds = new Set(store.files.map((f) => f.id));
+          progressDraft.value = typeof draft.text === 'string' ? draft.text : '';
+          hoursInput.value =
+            draft.hoursInput !== undefined && draft.hoursInput !== null ? String(draft.hoursInput) : '';
+          stagedAttachmentIds.value = Array.isArray(draft.attachmentIds)
+            ? draft.attachmentIds.filter((id): id is string => typeof id === 'string' && validFileIds.has(id))
+            : [];
+        } else {
+          progressDraft.value = '';
+          hoursInput.value = '';
+          stagedAttachmentIds.value = [];
+        }
+      } else {
+        progressDraft.value = '';
+        hoursInput.value = '';
+        stagedAttachmentIds.value = [];
+      }
+      pendingDirMigration.value = null;
+      dismissedDirMigrationKey.value = null;
+      childTitleDraft.value = '';
+      editingManualDir.value = false;
+      manualDirDraft.value = '';
+    } finally {
+      isRestoringProgressDraft = false;
+    }
+  },
+  { immediate: true, flush: 'sync' }
+);
+
+function getAutoDirMigrationCandidate(
+  item: WorkItem | null
+): { itemId: string; oldDir: string; newDir: string } | null {
+  if (!item || !item.boundFolderPath || !item.boundFolderPath.trim()) return null;
+  const rawBound = item.boundFolderPath.trim();
+  const isAbs = /^(?:[A-Za-z]:[\\/]|\/|\\\\|\/\/)/.test(rawBound);
+  const normOld = normalizeBoundFolderPath(rawBound);
+  if (!normOld) return null;
+
+  if (isAbs) {
+    const projectRoot = store.getProject(item.projectId)?.rootPath?.trim() || '';
+    if (!projectRoot || !normOld.includes('/04 工作记录/')) return null;
+    const normRoot = normalizeBoundFolderPath(projectRoot);
+    if (!normRoot) return null;
+    const rootPrefix = normRoot.endsWith('/') ? normRoot : `${normRoot}/`;
+    if (normOld === normRoot || normOld.startsWith(rootPrefix)) return null;
+  }
+
+  const itemById = new Map<string, WorkItem>(store.workItems.map((w) => [w.id, w]));
+  const ruleDir = computeExpectedWorkItemRelativeDir(
+    { ...item, boundFolderPath: undefined },
+    itemById,
+    store.contracts
+  );
+  if (!ruleDir || ruleDir === normOld) return null;
+  return { itemId: item.id, oldDir: normOld, newDir: ruleDir };
+}
+
+watch(
+  () => getAutoDirMigrationCandidate(activeItem.value),
+  (candidate) => {
+    if (!candidate) {
+      pendingDirMigration.value = null;
+      return;
+    }
+    const key = `${candidate.itemId}::${candidate.oldDir}->${candidate.newDir}`;
+    if (dismissedDirMigrationKey.value === key) return;
+    pendingDirMigration.value = candidate;
+  },
+  { immediate: true, flush: 'sync' }
+);
+
+watch(
+  [progressDraft, hoursInput, stagedAttachmentIds],
+  () => {
+    if (isRestoringProgressDraft) return;
+    const itemId = activeItem.value?.id;
+    if (!itemId) return;
+    persistProgressDraftForItem(itemId);
+  },
+  { deep: true, flush: 'sync' }
+);
+
 const personMemberships = computed(() => {
   const person = activePerson.value;
   if (!person) return [];
@@ -303,15 +587,20 @@ const personWorklogs = computed<Worklog[]>(() => {
 });
 
 const personTotalHours = computed<number>(() =>
-  personWorklogs.value.reduce((sum, l) => sum + (l.hours ?? 0), 0)
+  personWorklogs.value.filter((l) => !isPlannedWorklog(l)).reduce((sum, l) => sum + (l.hours ?? 0), 0)
 );
 
 const personWeekHours = computed<number>(() => {
   const today = store.currentDate;
   return personWorklogs.value
-    .filter((l) => isDateInWeek(l.date, today))
+    .filter((l) => isDateInWeek(l.date, today) && !isPlannedWorklog(l))
     .reduce((sum, l) => sum + (l.hours ?? 0), 0);
 });
+
+const personWeekPlannedHours = computed<number>(() =>
+  personWorklogs.value.filter((l) => isDateInWeek(l.date, store.currentDate) && isPlannedWorklog(l))
+    .reduce((sum, l) => sum + (l.hours ?? 0), 0)
+);
 
 function isCurrentWeekWorklog(dateStr: string): boolean {
   return isDateInWeek(dateStr, store.currentDate);
@@ -678,10 +967,10 @@ function commitItemTitle(): void {
   const next = titleDraft.value.trim();
   if (!next) {
     store.pushToast('事项标题不能为空', 'warn');
-    titleDraft.value = item.title;
+    titleDraft.value = item.titleMentionText ?? item.title;
     return;
   }
-  if (next === item.title) return;
+  if (next === (item.titleMentionText ?? item.title)) return;
   store.updateWorkItem(item.id, { title: next });
 }
 
@@ -831,6 +1120,415 @@ function timelineKindClass(kind: ActivityEntry['kind']): string {
   return '';
 }
 
+function isImageFile(file: LocalFileRef): boolean {
+  if (file.isImage || file.preview?.startsWith('data:image')) return true;
+  const ext = (file.ext || '').toLowerCase();
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext);
+}
+
+function getFileMediaSrc(file: LocalFileRef): string {
+  if (file.absolutePath) return `pmbook-media://local?path=${encodeURIComponent(file.absolutePath)}`;
+  if (file.preview?.startsWith('data:image')) return file.preview;
+  return '';
+}
+
+function getActivityAttachments(act: ActivityEntry): LocalFileRef[] {
+  const ids = act.attachmentFileIds ?? [];
+  if (ids.length === 0) return [];
+  return ids
+    .map((id) => store.files.find((f) => f.id === id))
+    .filter((f): f is LocalFileRef => Boolean(f));
+}
+
+function openAttachmentFile(file: LocalFileRef): void {
+  if (file.absolutePath && desktopBridge.value?.openLocalPath) {
+    void openLocalPath(file.absolutePath);
+  } else {
+    store.openInspector('file', file.id);
+  }
+}
+
+function itemHasBoundOrFilesInDir(item: WorkItem, dir: string): boolean {
+  if (item.boundFolderPath && item.boundFolderPath.trim()) return true;
+  const cleanDir = normalizeBoundFolderPath(dir);
+  if (!cleanDir) return false;
+  return itemLinkedFiles.value.some((f) => {
+    const workDir = normalizeBoundFolderPath(f.workItemDir || '');
+    const rel = normalizeBoundFolderPath(f.relativePath || '');
+    return workDir === cleanDir || rel === cleanDir || rel.startsWith(`${cleanDir}/`);
+  });
+}
+
+function computeRuleExpectedDirIgnoringBound(item: WorkItem, oldDir: string): string {
+  const itemById = new Map<string, WorkItem>(store.workItems.map((w) => [w.id, w]));
+  const cleanBound = item.boundFolderPath ? normalizeBoundFolderPath(item.boundFolderPath) : '';
+  const cleanOldDir = normalizeBoundFolderPath(oldDir);
+  const itemForCompute: WorkItem =
+    cleanBound && cleanBound === cleanOldDir ? { ...item, boundFolderPath: undefined } : item;
+  return computeExpectedWorkItemRelativeDir(itemForCompute, itemById, store.contracts);
+}
+
+function checkDirectoryMigrationAfterChange(itemId: string, oldDir: string, hadBoundOrFiles: boolean): void {
+  const updated = store.workItems.find((w) => w.id === itemId);
+  if (!updated || !oldDir) {
+    pendingDirMigration.value = null;
+    return;
+  }
+  const nextDir = computeRuleExpectedDirIgnoringBound(updated, oldDir);
+  if (nextDir && nextDir !== oldDir && hadBoundOrFiles) {
+    pendingDirMigration.value = { itemId, oldDir, newDir: nextDir };
+  } else {
+    pendingDirMigration.value = null;
+  }
+}
+
+function handleParentChange(event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const nextParentId = (event.target as HTMLSelectElement).value || null;
+  if ((item.parentId ?? null) === nextParentId) return;
+  const oldDir = store.getWorkItemExpectedDir(item.id);
+  const hadBoundOrFiles = itemHasBoundOrFilesInDir(item, oldDir);
+  const ok = store.setWorkItemParent(item.id, nextParentId);
+  if (ok) {
+    checkDirectoryMigrationAfterChange(item.id, oldDir, hadBoundOrFiles);
+  }
+}
+
+function handleContractModuleChange(event: Event): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const raw = String((event.target as HTMLSelectElement).value ?? '');
+  const oldDir = store.getWorkItemExpectedDir(item.id);
+  const hadBoundOrFiles = itemHasBoundOrFilesInDir(item, oldDir);
+
+  if (raw === '__INHERIT__') {
+    store.updateWorkItem(item.id, { attributionMode: 'inherit', contractId: '', contractModuleId: '' });
+  } else if (!raw) {
+    store.updateWorkItem(item.id, { attributionMode: 'unassigned', contractId: '', contractModuleId: '' });
+  } else {
+    const [ctId, modId] = raw.split('\u0000');
+    store.updateWorkItem(item.id, {
+      attributionMode: 'custom',
+      contractId: ctId || '',
+      contractModuleId: modId || '',
+    });
+  }
+  checkDirectoryMigrationAfterChange(item.id, oldDir, hadBoundOrFiles);
+}
+
+function dismissPendingDirMigration(): void {
+  if (pendingDirMigration.value) {
+    const p = pendingDirMigration.value;
+    dismissedDirMigrationKey.value = `${p.itemId}::${p.oldDir}->${p.newDir}`;
+  }
+  pendingDirMigration.value = null;
+}
+
+function setContractScope(scope: ContractScope): void {
+  const item = activeItem.value;
+  if (!item || itemEffectiveContractScope.value === scope) return;
+  store.updateWorkItem(item.id, { contractScope: scope });
+}
+
+async function confirmMigrateDirectory(): Promise<void> {
+  const pending = pendingDirMigration.value;
+  if (!pending || migratingDir.value) return;
+  migratingDir.value = true;
+  try {
+    const ok = await store.migrateWorkItemDirectory(pending.itemId, pending.oldDir);
+    if (ok) {
+      pendingDirMigration.value = null;
+    }
+  } finally {
+    migratingDir.value = false;
+  }
+}
+
+function submitQuickChild(): void {
+  const item = activeItem.value;
+  if (!item || item.type !== '需求') return;
+  const title = childTitleDraft.value.trim();
+  if (!title) return;
+  const created = store.createWorkItem({
+    title,
+    type: childTypeDraft.value,
+    parentId: item.id,
+    projectId: item.projectId,
+    openInInspector: false,
+  });
+  if (created) {
+    childTitleDraft.value = '';
+  }
+}
+
+function commitDueDate(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const next = dueDateDraft.value.trim();
+  if ((item.dueDate ?? '') === next) return;
+  store.updateWorkItem(item.id, { dueDate: next });
+}
+
+function clearDueDate(): void {
+  dueDateDraft.value = '';
+  const item = activeItem.value;
+  if (!item) return;
+  if (item.dueDate || item.plannedAt) {
+    store.updateWorkItem(item.id, { dueDate: '', plannedAt: '' });
+  }
+}
+
+function toggleRiskFlag(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  store.updateWorkItem(item.id, { riskFlag: !item.riskFlag });
+}
+
+function commitRiskNote(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  const next = riskNoteDraft.value.trim();
+  if ((item.riskNote ?? '') === next) return;
+  store.updateWorkItem(item.id, { riskNote: next });
+}
+
+async function handleBindWorkItemFolder(): Promise<void> {
+  const item = activeItem.value;
+  if (!item) return;
+  if (desktopBridge.value?.selectDirectory) {
+    try {
+      const selectedPath = await desktopBridge.value.selectDirectory();
+      if (!selectedPath) return;
+      let targetPath = selectedPath;
+      const rootPath = itemProject.value?.rootPath;
+      if (rootPath) {
+        const normRoot = rootPath.trim().replace(/\\+/g, '/').replace(/\/+$/, '');
+        const normSel = selectedPath.trim().replace(/\\+/g, '/').replace(/\/+$/, '');
+        if (normSel.toLowerCase().startsWith(`${normRoot.toLowerCase()}/`)) {
+          targetPath = normSel.slice(normRoot.length + 1);
+        } else if (normSel.toLowerCase() === normRoot.toLowerCase()) {
+          targetPath = '';
+        }
+      }
+      store.bindWorkItemFolder(item.id, targetPath);
+    } catch {
+      store.pushToast('选择本地文件夹失败，请检查系统权限', 'error');
+    }
+    return;
+  }
+  manualDirDraft.value = item.boundFolderPath || itemExpectedDir.value;
+  editingManualDir.value = !editingManualDir.value;
+}
+
+function submitManualFolderBind(): void {
+  const item = activeItem.value;
+  if (!item) return;
+  store.bindWorkItemFolder(item.id, manualDirDraft.value);
+  editingManualDir.value = false;
+}
+
+async function handleOpenWorkItemDir(): Promise<void> {
+  const item = activeItem.value;
+  if (!item) return;
+  const relDir = itemExpectedDir.value;
+  const isAbs = /^(?:[A-Za-z]:[\\/]|\/|\\\\|\/\/)/.test(relDir);
+  const rootPath = itemProject.value?.rootPath?.trim() || '';
+  if (!rootPath && !isAbs) {
+    store.pushToast('所属项目尚未绑定本地根目录，请先在「本地资料」中绑定根目录', 'warn');
+    return;
+  }
+  const sep = rootPath.includes('\\') ? '\\' : '/';
+  const base = rootPath ? rootPath.replace(/[/\\]+$/, '') : '';
+  const fullPath = isAbs ? relDir : relDir ? `${base}${sep}${relDir.split('/').join(sep)}` : base;
+
+  if (!desktopBridge.value?.openLocalPath && !desktopBridge.value?.revealLocalPath) {
+    store.pushToast(`浏览器预览模式：目标路径 ${fullPath}`, 'info');
+    return;
+  }
+  if (desktopBridge.value.checkPathsExist) {
+    const checks = await desktopBridge.value.checkPathsExist([fullPath]);
+    if (!checks[fullPath]) {
+      if (base) {
+        store.pushToast('该事项目录尚未在磁盘创建（首次粘贴截图或添加附件时将按需创建），已定位项目根目录', 'info');
+        await revealLocalPath(base);
+      } else {
+        store.pushToast('所绑定的本地目录尚未在磁盘创建（首次粘贴截图或添加附件时将按需创建）', 'info');
+      }
+      return;
+    }
+  }
+  if (desktopBridge.value.openLocalPath) {
+    const err = await desktopBridge.value.openLocalPath(fullPath);
+    if (typeof err === 'string' && err) {
+      if (base) {
+        await revealLocalPath(base);
+      } else {
+        store.pushToast(`打开本地目录失败：${err}`, 'warn');
+      }
+    }
+  } else {
+    await revealLocalPath(fullPath);
+  }
+}
+
+function formatDropFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function appendSavedAttachmentForTargetItem(targetId: string, fileId: string): void {
+  if (activeItem.value?.id === targetId) {
+    if (!stagedAttachmentIds.value.includes(fileId)) {
+      stagedAttachmentIds.value.push(fileId);
+      persistProgressDraftForItem(targetId);
+    }
+    return;
+  }
+  const prev = loadFormDraft<Partial<ProgressComposerDraft>>(`item-progress:${targetId}`);
+  const prevIds = Array.isArray(prev?.attachmentIds)
+    ? prev.attachmentIds.filter((id): id is string => typeof id === 'string')
+    : [];
+  const nextIds = Array.from(new Set([...prevIds, fileId]));
+  saveFormDraft<ProgressComposerDraft>(`item-progress:${targetId}`, {
+    text: typeof prev?.text === 'string' ? prev.text : '',
+    hoursInput:
+      prev?.hoursInput !== undefined && prev?.hoursInput !== null ? String(prev.hoursInput) : '',
+    attachmentIds: nextIds,
+  });
+}
+
+async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
+  const item = activeItem.value;
+  if (!item) return;
+  const targetItemId = item.id;
+  const clipItems = event.clipboardData?.items;
+  if (!clipItems || clipItems.length === 0) return;
+
+  const imageFiles: File[] = [];
+  for (const ci of Array.from(clipItems)) {
+    if (ci.kind === 'file' && ci.type.startsWith('image/')) {
+      const f = ci.getAsFile();
+      if (f) imageFiles.push(f);
+    }
+  }
+  if (imageFiles.length === 0) return;
+
+  event.preventDefault();
+  for (const imgFile of imageFiles) {
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(imgFile);
+    });
+    if (!dataUrl) continue;
+    const saved = await store.pasteScreenshotToWorkItem(targetItemId, dataUrl, imgFile.name || undefined);
+    if (saved) {
+      appendSavedAttachmentForTargetItem(targetItemId, saved.id);
+    }
+  }
+}
+
+async function handleComposerDrop(event: DragEvent): Promise<void> {
+  isComposerDragOver.value = false;
+  const item = activeItem.value;
+  if (!item) return;
+  const targetItemId = item.id;
+  const dropped = event.dataTransfer?.files;
+  if (!dropped || dropped.length === 0) return;
+
+  const attachDropped = store.attachDroppedFileToWorkItem as (
+    itemId: string,
+    fileMeta: { name: string; absolutePath?: string; bytes?: Uint8Array; size?: string; ext?: string },
+    mode?: 'copy' | 'reference'
+  ) => Promise<LocalFileRef | null>;
+
+  for (const file of Array.from(dropped)) {
+    try {
+      const absPath = (
+        desktopBridge.value?.getPathForFile?.(file) ||
+        (file as File & { path?: string }).path ||
+        ''
+      ).trim();
+      const ext = file.name.includes('.') ? file.name.split('.').pop()?.toLowerCase() || 'file' : 'file';
+      const size = formatDropFileSize(file.size);
+      const importMode = fileImportMode.value;
+      let attached: LocalFileRef | null = null;
+
+      if (absPath) {
+        attached = await attachDropped(
+          targetItemId,
+          { name: file.name, absolutePath: absPath, size, ext },
+          importMode
+        );
+      } else if (importMode === 'copy') {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        attached = await attachDropped(
+          targetItemId,
+          { name: file.name, bytes, size, ext },
+          'copy'
+        );
+      } else {
+        attached = await attachDropped(
+          targetItemId,
+          { name: file.name, size, ext },
+          'reference'
+        );
+      }
+
+      if (attached) {
+        appendSavedAttachmentForTargetItem(targetItemId, attached.id);
+      }
+    } catch {
+      store.pushToast(`读取拖入文件「${file.name}」失败，请重试`, 'error');
+    }
+  }
+}
+
+async function handlePickComposerFiles(): Promise<void> {
+  const item = activeItem.value;
+  if (!item) return;
+  const targetItemId = item.id;
+  if (!desktopBridge.value?.selectFiles) {
+    store.pushToast('浏览器预览模式可直接将文件拖入推进输入框，或 Ctrl/Cmd+V 粘贴截图', 'info');
+    return;
+  }
+  try {
+    const picked = await desktopBridge.value.selectFiles();
+    for (const pf of picked) {
+      const attached = await store.attachDroppedFileToWorkItem(
+        targetItemId,
+        {
+          name: pf.name,
+          absolutePath: pf.absolutePath,
+          size: pf.size,
+          ext: pf.ext,
+        },
+        fileImportMode.value
+      );
+      if (attached) {
+        appendSavedAttachmentForTargetItem(targetItemId, attached.id);
+      }
+    }
+  } catch {
+    store.pushToast('选择附件失败，请重试', 'error');
+  }
+}
+
+function removeStagedAttachment(fileId: string): void {
+  stagedAttachmentIds.value = stagedAttachmentIds.value.filter((id) => id !== fileId);
+}
+
+function mentionSourceLabel(kind: MentionTodo['sourceKind']): string {
+  if (kind === 'activity') return '推进记录';
+  if (kind === 'meeting') return '会议纪要';
+  if (kind === 'note') return '自由笔记';
+  if (kind === 'risk') return '风险与问题';
+  return '事项正文';
+}
+
 function activityKindLabel(kind: ActivityEntry['kind']): { text: string; tone: string } {
   const map: Record<ActivityEntry['kind'], { text: string; tone: string }> = {
     created: { text: '创建', tone: 'slate' },
@@ -851,19 +1549,44 @@ function setInspectorTab(tab: InspectorState['tab']): void {
 function submitProgress(): void {
   const item = activeItem.value;
   if (!item) return;
-  const text = progressDraft.value.trim();
-  const rawHrs = String(progressHours.value ?? '').trim();
-  const hrs = rawHrs === '' ? 0 : Number(rawHrs) || 0;
-  if (!text && hrs <= 0) return;
+  const cleanText = progressDraft.value.trim();
+  const rawHrs = String(hoursInput.value ?? '').trim();
+  const parsedHours = rawHrs === '' ? 0 : Number(rawHrs);
+  const hasValidHours = Number.isFinite(parsedHours) && parsedHours > 0;
+  const attIds = [...stagedAttachmentIds.value];
+  if (!cleanText && !hasValidHours && attIds.length === 0) return;
 
-  const note = text || '推进事项并同步登记工时';
-  if (hrs > 0) {
-    store.addWorklog(item.projectId, item.id, hrs, note);
+  if (hasValidHours) {
+    const worklogNote = cleanText || '推进事项并同步登记工时';
+    const addWorklogWithAtt = store.addWorklog as (
+      projectId: string,
+      itemId: string,
+      hours: number | null,
+      note: string,
+      date?: string,
+      personId?: string,
+      syncToItem?: boolean,
+      extra?: { attachmentFileIds?: string[] }
+    ) => Worklog;
+    addWorklogWithAtt(
+      item.projectId,
+      item.id,
+      parsedHours,
+      worklogNote,
+      store.currentDate,
+      'U-ME',
+      true,
+      { attachmentFileIds: attIds }
+    );
   } else {
-    store.appendWorkItemProgress(item.id, note);
+    store.addWorkItemActivity(item.id, cleanText, { attachmentFileIds: attIds });
   }
+  clearFormDraft(`item-progress:${item.id}`);
+  isRestoringProgressDraft = true;
   progressDraft.value = '';
-  progressHours.value = 0;
+  hoursInput.value = '';
+  stagedAttachmentIds.value = [];
+  isRestoringProgressDraft = false;
 }
 
 function handleStatusChange(event: Event): void {
@@ -973,19 +1696,43 @@ onUnmounted(() => {
                 {{ st.key }}
               </option>
             </select>
-            <span class="pill slate pill-square">{{ activeItem.type }}</span>
+            <span
+              class="pill pill-square"
+              :class="activeItem.type === '需求' ? 'violet' : 'accent'"
+            >
+              {{ activeItem.type }}
+            </span>
+            <span
+              v-if="activeItem.legacyType && activeItem.legacyType !== activeItem.type"
+              class="pill slate pill-square"
+              style="opacity: 0.85"
+              title="历史迁移来源类型"
+            >
+              原:{{ activeItem.legacyType }}
+            </span>
+            <span v-if="activeItem.riskFlag" class="pill danger pill-square">⚠ 风险</span>
             <span v-if="activeItem.priority === '高'" class="pill danger pill-square">高优</span>
+            <button
+              type="button"
+              class="btn-secondary"
+              style="height: 22px; padding: 0 8px; font-size: 11px"
+              title="无损转换事项类型（保留全部记录、附件、人员与工时）"
+              @click="store.convertWorkItemType(activeItem.id, activeItem.type === '任务' ? '需求' : '任务')"
+            >
+              {{ activeItem.type === '任务' ? '转为需求（可拆解子项）' : '转为任务' }}
+            </button>
           </div>
 
           <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
             <button
               v-if="itemOwner"
               type="button"
-              class="text-btn"
-              style="font-size: 11px; color: var(--text-muted)"
+              class="mention-tag"
+              style="border: none; font-size: 11px"
+              title="点击查看负责人详情"
               @click="store.openInspector('person', itemOwner.id)"
             >
-              主责：{{ itemOwner.name.split(' ')[0] }}
+              @{{ itemOwner.name.split(' ')[0] }}
             </button>
             <button
               type="button"
@@ -999,8 +1746,8 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <h2 class="inspector-title">{{ activeItem.title }}</h2>
-        <div style="font-size: 12px; color: var(--text-secondary)">{{ activeItem.summary }}</div>
+        <h2 class="inspector-title"><MentionText :text="activeItem.titleMentionText || activeItem.title" /></h2>
+        <div style="font-size: 12px; color: var(--text-secondary)"><MentionText :text="activeItem.summary" /></div>
       </div>
 
       <!-- 4 Inspector Tabs -->
@@ -1035,7 +1782,7 @@ onUnmounted(() => {
           :class="{ active: store.inspector.tab === 'time' }"
           @click="setInspectorTab('time')"
         >
-          工时({{ itemTotalHours.toFixed(1) }}h)
+          工时({{ itemRollupBucket.cumulativeHours.toFixed(1) }}h)
         </button>
       </div>
 
@@ -1065,20 +1812,20 @@ onUnmounted(() => {
             <div style="display: flex; flex-direction: column; gap: 6px">
               <label style="display: flex; flex-direction: column; gap: 2px">
                 <span class="kv-label">事项标题</span>
-                <input
+                <MentionEditor
                   v-model="titleDraft"
-                  type="text"
+                  rows="1"
                   class="mini-input"
                   style="width: 100%; height: 27px; font-size: 12px; font-weight: 600"
                   placeholder="输入事项标题..."
                   aria-label="事项标题"
-                  @change="commitItemTitle"
+                  @blur="commitItemTitle"
                   @keydown.enter.prevent="commitItemTitle"
                 />
               </label>
               <label style="display: flex; flex-direction: column; gap: 2px">
                 <span class="kv-label">摘要与背景说明</span>
-                <textarea
+                <MentionEditor
                   v-model="summaryDraft"
                   rows="2"
                   class="field-textarea"
@@ -1098,9 +1845,19 @@ onUnmounted(() => {
                     aria-label="主责人"
                     @change="handleItemOwnerChange"
                   >
-                    <option v-for="p in itemOwnerOptions" :key="p.id" :value="p.id">
-                      {{ p.name }}{{ p.archived ? ' (已停用)' : '' }}
+                    <option v-if="itemOwner?.archived" :value="itemOwner.id" disabled>
+                      @{{ itemOwner.name }}（已停用·仅历史保留）
                     </option>
+                    <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                      <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+                        @{{ p.name }}
+                      </option>
+                    </optgroup>
+                    <optgroup v-if="externalActivePeople.length > 0" label="外部协作人员">
+                      <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
+                        @{{ p.name }}
+                      </option>
+                    </optgroup>
                   </select>
                 </label>
                 <label style="display: flex; flex-direction: column; gap: 2px">
@@ -1119,6 +1876,471 @@ onUnmounted(() => {
                   </select>
                 </label>
               </div>
+            </div>
+          </div>
+
+          <!-- Hierarchy (Parent Requirement + Direct Children & Quick Add) -->
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>父子层级关系与子项拆解</span>
+              <button
+                v-if="activeParentItem"
+                type="button"
+                class="text-btn"
+                @click="store.openInspector('item', activeParentItem.id)"
+              >
+                跳转上级 {{ activeParentItem.id }} →
+              </button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 8px">
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">上级需求（支持无限父子层级，仅可选需求节点）</span>
+                <select
+                  :value="activeItem.parentId ?? ''"
+                  class="mini-select"
+                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  aria-label="上级需求"
+                  @change="handleParentChange"
+                >
+                  <option value="">无上级（顶层独立）</option>
+                  <option v-for="opt in parentRequirementOptions" :key="opt.id" :value="opt.id">
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </label>
+
+              <div
+                v-if="activeParentItem"
+                class="source-row"
+                style="cursor: pointer"
+                @click="store.openInspector('item', activeParentItem.id)"
+              >
+                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                  <span class="pill violet pill-square" style="flex-shrink: 0">上级需求</span>
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550">
+                    {{ activeParentItem.id }} · {{ activeParentItem.title }}
+                  </span>
+                </div>
+                <span class="text-btn">查看详情 →</span>
+              </div>
+
+              <template v-if="activeItem.type === '需求'">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 2px">
+                  <span class="kv-label">直接下级子需求与任务 ({{ directChildItems.length }})</span>
+                </div>
+                <div v-if="directChildItems.length > 0" class="source-chip-list">
+                  <div
+                    v-for="child in directChildItems"
+                    :key="child.id"
+                    class="source-row"
+                    style="cursor: pointer"
+                    @click="store.openInspector('item', child.id)"
+                  >
+                    <div style="min-width: 0; flex: 1">
+                      <div style="display: flex; align-items: center; gap: 5px">
+                        <span
+                          class="pill pill-square"
+                          :class="child.type === '需求' ? 'violet' : 'accent'"
+                          style="font-size: 10px; padding: 1px 5px; flex-shrink: 0"
+                        >
+                          {{ child.type }}
+                        </span>
+                        <span style="font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                          {{ child.id }} · {{ child.title }}
+                        </span>
+                      </div>
+                      <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
+                        @{{ store.getPerson(child.ownerId).name.split(' ')[0] }}
+                        · {{ child.dueDate || '未设截止' }}
+                        · 累计 {{ (store.workspaceRollup.byItemId.get(child.id)?.cumulativeHours ?? 0).toFixed(1) }}h
+                      </div>
+                    </div>
+                    <span
+                      class="pill"
+                      :class="pillTone(store.getStatusMeta(child.status).tone)"
+                      style="flex-shrink: 0"
+                    >
+                      {{ child.status }}
+                    </span>
+                  </div>
+                </div>
+                <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+                  暂无下级子需求或任务，可在下方直接拆解添加。
+                </div>
+
+                <form
+                  style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap"
+                  @submit.prevent="submitQuickChild"
+                >
+                  <select
+                    v-model="childTypeDraft"
+                    class="mini-select"
+                    style="width: 82px; height: 26px; font-size: 11.5px"
+                    aria-label="子项类型"
+                  >
+                    <option value="任务">任务</option>
+                    <option value="需求">子需求</option>
+                  </select>
+                  <input
+                    v-model="childTitleDraft"
+                    type="text"
+                    class="mini-input"
+                    style="flex: 1; min-width: 140px; height: 26px; font-size: 11.5px"
+                    placeholder="输入子需求或任务标题（自动继承项目与合同模块）..."
+                    aria-label="新建子项标题"
+                  />
+                  <button
+                    type="submit"
+                    class="btn-secondary"
+                    style="height: 26px; font-size: 11.5px"
+                    :disabled="!childTitleDraft.trim()"
+                  >
+                    <Plus :size="12" />
+                    <span>新建子项</span>
+                  </button>
+                </form>
+              </template>
+            </div>
+          </div>
+
+          <!-- Due Date (Optional), Risk Flag & Deduplicated Hours Rollup -->
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>截止日期、风险标记与工时汇总</span>
+              <span
+                v-if="itemRollupBucket.descendantHours > 0"
+                class="pill accent tabular"
+                style="font-size: 10.5px"
+              >
+                累计 {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h
+              </span>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px">
+              <div style="display: flex; flex-direction: column; gap: 3px">
+                <div style="display: flex; align-items: center; justify-content: space-between">
+                  <span class="kv-label">截止日期（可选）</span>
+                  <button
+                    v-if="dueDateDraft || activeItem.dueDate"
+                    type="button"
+                    class="text-btn"
+                    style="font-size: 10.5px"
+                    @click="clearDueDate"
+                  >
+                    清空
+                  </button>
+                </div>
+                <input
+                  v-model="dueDateDraft"
+                  type="date"
+                  class="mini-input mono"
+                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  aria-label="截止日期"
+                  @change="commitDueDate"
+                />
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 3px">
+                <span class="kv-label">风险标记</span>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 26px; justify-content: flex-start; font-size: 11.5px"
+                  :style="
+                    activeItem.riskFlag
+                      ? { background: 'var(--danger-soft)', borderColor: 'rgba(220, 38, 38, 0.35)', color: 'var(--danger)' }
+                      : undefined
+                  "
+                  @click="toggleRiskFlag"
+                >
+                  <span>{{ activeItem.riskFlag ? '⚠ 已标记风险（点击取消）' : '☆ 正常（点击标记风险）' }}</span>
+                </button>
+              </div>
+            </div>
+
+            <label
+              v-if="activeItem.riskFlag || activeItem.riskNote"
+              style="display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px"
+            >
+              <span class="kv-label">风险说明</span>
+              <input
+                v-model="riskNoteDraft"
+                type="text"
+                class="mini-input"
+                style="width: 100%; height: 26px; font-size: 11.5px"
+                placeholder="填写风险原因、卡点影响或缓解措施..."
+                aria-label="风险说明"
+                @change="commitRiskNote"
+                @keydown.enter.prevent="commitRiskNote"
+              />
+            </label>
+
+            <div
+              style="
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 8px;
+                padding-top: 8px;
+                border-top: 1px solid var(--border-hairline);
+              "
+            >
+              <div class="kv-item">
+                <span class="kv-label">本级直接投入</span>
+                <span class="kv-val tabular">
+                  {{ itemRollupBucket.directHours.toFixed(1) }}h
+                  <span style="font-size: 11px; color: var(--text-muted); font-weight: 400">
+                    ({{ store.hoursToManDays(itemRollupBucket.directHours).toFixed(2) }} 人天)
+                  </span>
+                </span>
+              </div>
+              <div class="kv-item">
+                <span class="kv-label">含下级累计投入（已去重）</span>
+                <span class="kv-val tabular">
+                  {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h
+                  <span style="font-size: 11px; color: var(--text-muted); font-weight: 400">
+                    ({{ store.hoursToManDays(itemRollupBucket.cumulativeHours).toFixed(2) }} 人天)
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Contract Module, Scope & On-Demand Local Working Directory -->
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>合同功能模块与本地工作目录</span>
+              <div class="seg-group">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 7px; font-size: 10.5px"
+                  :class="{ active: itemEffectiveContractScope === 'in' }"
+                  @click="setContractScope('in')"
+                >
+                  合同内
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 7px; font-size: 10.5px"
+                  :class="{ active: itemEffectiveContractScope === 'out' }"
+                  @click="setContractScope('out')"
+                >
+                  合同外
+                </button>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 8px">
+              <label style="display: flex; flex-direction: column; gap: 2px">
+                <span class="kv-label">合同 / 多级功能模块</span>
+                <select
+                  :value="selectedContractModuleKey"
+                  class="mini-select"
+                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  aria-label="合同功能模块"
+                  @change="handleContractModuleChange"
+                >
+                  <option value="">未关联合同功能模块</option>
+                  <option v-if="activeItem.parentId" value="__INHERIT__">跟随上级需求继承功能模块</option>
+                  <optgroup
+                    v-for="grp in contractModuleSelectGroups"
+                    :key="grp.contractId"
+                    :label="grp.contractLabel"
+                  >
+                    <option :value="`${grp.contractId}\u0000`">
+                      仅关联合同（未指定功能模块）
+                    </option>
+                    <option v-for="mod in grp.modules" :key="mod.value" :value="mod.value">
+                      {{ mod.label }}
+                    </option>
+                  </optgroup>
+                </select>
+              </label>
+
+              <!-- Module Change Directory Migration Prompt -->
+              <div
+                v-if="pendingDirMigration && pendingDirMigration.itemId === activeItem.id"
+                style="
+                  padding: 8px 10px;
+                  border-radius: var(--radius-sm);
+                  background: var(--warn-soft);
+                  border: 1px solid rgba(217, 119, 6, 0.32);
+                  display: flex;
+                  flex-direction: column;
+                  gap: 6px;
+                  font-size: 11.5px;
+                "
+              >
+                <div style="font-weight: 650; color: var(--warn)">
+                  {{
+                    /^(?:[A-Za-z]:[\\/]|\/|\\\\|\/\/)/.test(pendingDirMigration.oldDir)
+                      ? '所属项目或目录路径已变更，是否迁移本地工作文件夹至当前项目目录？'
+                      : '所属功能模块已变更，是否同步迁移本地工作文件夹？'
+                  }}
+                </div>
+                <div class="mono" style="font-size: 10.5px; color: var(--text-secondary); word-break: break-all">
+                  <div>原目录：{{ pendingDirMigration.oldDir }}</div>
+                  <div>新目录：{{ pendingDirMigration.newDir }}</div>
+                </div>
+                <div style="display: flex; gap: 6px; align-items: center">
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    style="height: 24px; font-size: 11px; padding: 0 9px"
+                    :disabled="migratingDir"
+                    @click="confirmMigrateDirectory"
+                  >
+                    {{ migratingDir ? '迁移中...' : '同步迁移文件夹' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost"
+                    style="height: 24px; font-size: 11px; padding: 0 7px"
+                    @click="dismissPendingDirMigration"
+                  >
+                    暂不迁移
+                  </button>
+                </div>
+              </div>
+
+              <!-- Local Working Directory (On-Demand Creation) -->
+              <div
+                style="
+                  padding: 8px 9px;
+                  border-radius: var(--radius-sm);
+                  background: var(--bg-surface-2);
+                  border: 1px solid var(--border-hairline);
+                  display: flex;
+                  flex-direction: column;
+                  gap: 6px;
+                "
+              >
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
+                  <span class="kv-label">本地工作目录（首次粘贴截图或添加附件时按需创建目录）</span>
+                  <span
+                    class="pill pill-square"
+                    :class="activeItem.boundFolderPath ? 'ok' : 'slate'"
+                    style="font-size: 10px"
+                  >
+                    {{ activeItem.boundFolderPath ? '已绑定自定义目录' : '按规则自动映射' }}
+                  </span>
+                </div>
+                <div class="mono" style="font-size: 11px; color: var(--text-primary); word-break: break-all">
+                  {{ itemExpectedDir || '04 工作记录/未关联合同模块的工作' }}
+                </div>
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    @click="handleBindWorkItemFolder"
+                  >
+                    <FolderOpen :size="12" />
+                    <span>绑定已有文件夹</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    @click="handleOpenWorkItemDir"
+                  >
+                    <span>打开目录</span>
+                  </button>
+                  <button
+                    v-if="activeItem.boundFolderPath"
+                    type="button"
+                    class="text-btn"
+                    style="font-size: 11px; color: var(--text-muted)"
+                    @click="store.bindWorkItemFolder(activeItem.id, '')"
+                  >
+                    恢复默认规则目录
+                  </button>
+                </div>
+                <form
+                  v-if="editingManualDir"
+                  style="display: flex; gap: 6px; align-items: center; margin-top: 2px"
+                  @submit.prevent="submitManualFolderBind"
+                >
+                  <input
+                    v-model="manualDirDraft"
+                    type="text"
+                    class="mini-input mono"
+                    style="flex: 1; height: 24px; font-size: 11px"
+                    placeholder="输入相对项目根目录的文件夹路径..."
+                    aria-label="自定义相对工作目录"
+                  />
+                  <button type="submit" class="btn-primary" style="height: 24px; font-size: 11px; padding: 0 8px">
+                    确认绑定
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost"
+                    style="height: 24px; font-size: 11px; padding: 0 6px"
+                    @click="editingManualDir = false"
+                  >
+                    取消
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+
+          <!-- Personal @Mention Todos linked to this WorkItem -->
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>事项关联的历史 @待办 ({{ itemMentionTodos.filter((t) => t.status === 'pending').length }} 待处理 / 共 {{ itemMentionTodos.length }})</span>
+            </div>
+            <div v-if="itemMentionTodos.length > 0" class="source-chip-list">
+              <label
+                v-for="todo in itemMentionTodos"
+                :key="todo.id"
+                class="source-row"
+                style="cursor: pointer; align-items: flex-start"
+              >
+                <div style="display: flex; align-items: flex-start; gap: 7px; min-width: 0; flex: 1">
+                  <input
+                    type="checkbox"
+                    style="margin-top: 2px"
+                    :checked="todo.status === 'done'"
+                    @change="store.toggleMentionTodo(todo.id)"
+                  />
+                  <div style="min-width: 0; flex: 1">
+                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                      <span
+                        class="mention-tag"
+                        @click.stop.prevent="store.openInspector('person', todo.personId)"
+                      >
+                        @{{ store.getPerson(todo.personId).name }}
+                      </span>
+                      <span class="pill slate pill-square" style="font-size: 10px">
+                        {{ mentionSourceLabel(todo.sourceKind) }}
+                      </span>
+                      <span v-if="todo.dueDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                        {{ todo.dueDate }}
+                      </span>
+                    </div>
+                    <div
+                      style="margin-top: 3px; word-break: break-word"
+                      :style="{
+                        textDecoration: todo.status === 'done' ? 'line-through' : 'none',
+                        color: todo.status === 'done' ? 'var(--text-muted)' : 'var(--text-primary)',
+                      }"
+                    >
+                      <MentionText :text="todo.text" />
+                    </div>
+                  </div>
+                </div>
+                <span
+                  class="pill"
+                  :class="todo.status === 'done' ? 'ok' : 'warn'"
+                  style="flex-shrink: 0"
+                >
+                  {{ todo.status === 'done' ? '已处理' : '待处理' }}
+                </span>
+              </label>
+            </div>
+            <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+              暂无历史 @待办；在推进记录或正文中 @人员 会加入事项参与人
             </div>
           </div>
 
@@ -1270,14 +2492,13 @@ onUnmounted(() => {
           <div class="section-block">
             <div class="section-block-title">
               <span>跨项目关联</span>
-              <button
+              <span
                 v-if="itemOwner"
-                type="button"
-                class="text-btn"
+                class="mention-tag"
                 @click="store.openInspector('person', itemOwner.id)"
               >
-                主责人：{{ itemOwner.name }} →
-              </button>
+                @{{ itemOwner.name }}
+              </span>
             </div>
             <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
               <span
@@ -1329,7 +2550,7 @@ onUnmounted(() => {
             <div class="section-block-title">
               <span>参与人员 ({{ itemParticipants.length }})</span>
               <select
-                v-if="availableParticipants.length > 0"
+                v-if="availableInternalParticipants.length > 0 || availableExternalParticipants.length > 0"
                 v-model="participantToAdd"
                 class="mini-select"
                 style="height: 24px; font-size: 11px; max-width: 150px"
@@ -1337,9 +2558,16 @@ onUnmounted(() => {
                 @change="handleAddParticipant"
               >
                 <option value="">+ 添加参与人...</option>
-                <option v-for="p in availableParticipants" :key="p.id" :value="p.id">
-                  {{ p.name }}{{ p.title ? ` (${p.title})` : '' }}
-                </option>
+                <optgroup v-if="availableInternalParticipants.length > 0" label="内部活跃成员">
+                  <option v-for="p in availableInternalParticipants" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="availableExternalParticipants.length > 0" label="外部协作人员">
+                  <option v-for="p in availableExternalParticipants" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
               </select>
             </div>
             <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
@@ -1347,17 +2575,17 @@ onUnmounted(() => {
                 <span
                   v-for="person in itemParticipants"
                   :key="person.id"
-                  class="pill accent pill-square"
+                  class="mention-tag"
                   style="gap: 4px"
                 >
-                  <span style="cursor: pointer" @click="store.openInspector('person', person.id)">
+                  <span @click="store.openInspector('person', person.id)">
                     @{{ person.name }}
                   </span>
                   <button
                     type="button"
                     title="移除参与人员"
                     aria-label="移除参与人员"
-                    style="border: none; background: transparent; padding: 0 2px; font-size: 12px; line-height: 1; color: inherit; opacity: 0.8"
+                    style="border: none; background: transparent; padding: 0 2px; font-size: 12px; line-height: 1; color: inherit; opacity: 0.8; cursor: pointer"
                     @click.stop="store.toggleWorkItemParticipant(activeItem.id, person.id)"
                   >
                     ×
@@ -1443,12 +2671,19 @@ onUnmounted(() => {
               <select
                 v-model="asgPersonId"
                 class="mini-select"
-                style="width: 105px; height: 26px; font-size: 11.5px"
+                style="width: 115px; height: 26px; font-size: 11.5px"
                 aria-label="分工执行人"
               >
-                <option v-for="p in store.activePeople" :key="p.id" :value="p.id">
-                  {{ p.name }}
-                </option>
+                <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                  <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="externalActivePeople.length > 0" label="外部协作人员">
+                  <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
               </select>
               <input
                 v-model="asgTaskDraft"
@@ -1880,7 +3115,7 @@ onUnmounted(() => {
                         ×
                       </button>
                     </div>
-                    <div v-if="src.quote" style="color: var(--text-secondary)">“{{ src.quote }}”</div>
+                    <div v-if="src.quote" style="color: var(--text-secondary)">“<MentionText :text="src.quote" />”</div>
                   </template>
                 </div>
               </template>
@@ -1927,25 +3162,117 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Quick Progress Composer -->
-          <div class="progress-composer">
-            <textarea
+          <!-- Quick Progress Composer (Supports Paste Screenshot, Drag-Drop, @Mention & Attachments) -->
+          <div
+            class="progress-composer"
+            :style="
+              isComposerDragOver
+                ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
+                : undefined
+            "
+            @dragover.prevent="isComposerDragOver = true"
+            @dragleave="isComposerDragOver = false"
+            @drop.prevent="handleComposerDrop"
+          >
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
+              <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 23px; font-size: 11px; padding: 0 7px"
+                  title="选择本地文件并关联到本次推进"
+                  @click="handlePickComposerFiles"
+                >
+                  <Paperclip :size="11" />
+                  <span>+ 附件</span>
+                </button>
+              </div>
+              <div class="seg-group" title="拖入或选择外部文件时的处理方式">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 6px; font-size: 10.5px"
+                  :class="{ active: fileImportMode === 'copy' }"
+                  @click="fileImportMode = 'copy'"
+                >
+                  复制到任务目录
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 6px; font-size: 10.5px"
+                  :class="{ active: fileImportMode === 'reference' }"
+                  @click="fileImportMode = 'reference'"
+                >
+                  仅关联路径
+                </button>
+              </div>
+            </div>
+
+            <MentionEditor
               v-model="progressDraft"
-              placeholder="记录最新推进情况、会议结论或卡点说明（支持 @姓名）..."
+              placeholder="记录最新推进情况、会议结论或卡点说明（支持 @姓名、Ctrl/Cmd+V 粘贴截图、拖拽文件到此处）..."
+              @paste="handleComposerPaste"
               @keydown.meta.enter.prevent="submitProgress"
               @keydown.ctrl.enter.prevent="submitProgress"
             />
+
+            <div
+              v-if="stagedAttachments.length > 0"
+              style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center"
+            >
+              <div
+                v-for="att in stagedAttachments"
+                :key="att.id"
+                style="
+                  display: inline-flex;
+                  align-items: center;
+                  gap: 6px;
+                  padding: 3px 6px;
+                  border-radius: var(--radius-xs);
+                  background: var(--bg-surface);
+                  border: 1px solid var(--border-hairline);
+                  font-size: 11px;
+                  max-width: 200px;
+                "
+              >
+                <img
+                  v-if="isImageFile(att) && getFileMediaSrc(att)"
+                  :src="getFileMediaSrc(att)"
+                  :alt="att.name"
+                  style="width: 28px; height: 28px; object-fit: cover; border-radius: 3px; flex-shrink: 0"
+                />
+                <span
+                  style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  :title="att.name"
+                >
+                  {{ att.name }}
+                </span>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  style="width: 16px; height: 16px; font-size: 12px; flex-shrink: 0"
+                  title="从本次推进移除该附件"
+                  aria-label="从本次推进移除该附件"
+                  @click="removeStagedAttachment(att.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
-                  v-model="progressHours"
+                  v-model="hoursInput"
                   type="number"
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
                   min="0"
                   max="16"
                   step="0.5"
+                  placeholder="0"
                 />
                 <span>h</span>
               </div>
@@ -1953,7 +3280,7 @@ onUnmounted(() => {
                 type="button"
                 class="btn-primary"
                 style="height: 26px; font-size: 11.5px"
-                :disabled="!progressDraft.trim() && (Number(String(progressHours ?? '').trim()) || 0) <= 0"
+                :disabled="!progressDraft.trim() && (Number(String(hoursInput ?? '').trim()) || 0) <= 0 && stagedAttachments.length === 0"
                 @click="submitProgress"
               >
                 追加推进记录 (⌘Enter)
@@ -1964,24 +3291,116 @@ onUnmounted(() => {
 
         <!-- TAB 2: Immutable Timeline -->
         <template v-else-if="store.inspector.tab === 'timeline'">
-          <div class="progress-composer">
-            <textarea
+          <div
+            class="progress-composer"
+            :style="
+              isComposerDragOver
+                ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
+                : undefined
+            "
+            @dragover.prevent="isComposerDragOver = true"
+            @dragleave="isComposerDragOver = false"
+            @drop.prevent="handleComposerDrop"
+          >
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
+              <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 23px; font-size: 11px; padding: 0 7px"
+                  title="选择本地文件并关联到本次推进"
+                  @click="handlePickComposerFiles"
+                >
+                  <Paperclip :size="11" />
+                  <span>+ 附件</span>
+                </button>
+              </div>
+              <div class="seg-group" title="拖入或选择外部文件时的处理方式">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 6px; font-size: 10.5px"
+                  :class="{ active: fileImportMode === 'copy' }"
+                  @click="fileImportMode = 'copy'"
+                >
+                  复制到任务目录
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  style="padding: 1px 6px; font-size: 10.5px"
+                  :class="{ active: fileImportMode === 'reference' }"
+                  @click="fileImportMode = 'reference'"
+                >
+                  仅关联路径
+                </button>
+              </div>
+            </div>
+
+            <MentionEditor
               v-model="progressDraft"
-              placeholder="记录最新推进情况、会议结论或卡点说明（⌘Enter 快速提交）..."
+              placeholder="记录最新推进情况、会议结论或卡点说明（支持 @姓名、Ctrl/Cmd+V 粘贴截图、拖拽文件，⌘Enter 快速提交）..."
+              @paste="handleComposerPaste"
               @keydown.meta.enter.prevent="submitProgress"
               @keydown.ctrl.enter.prevent="submitProgress"
             />
+
+            <div
+              v-if="stagedAttachments.length > 0"
+              style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center"
+            >
+              <div
+                v-for="att in stagedAttachments"
+                :key="att.id"
+                style="
+                  display: inline-flex;
+                  align-items: center;
+                  gap: 6px;
+                  padding: 3px 6px;
+                  border-radius: var(--radius-xs);
+                  background: var(--bg-surface);
+                  border: 1px solid var(--border-hairline);
+                  font-size: 11px;
+                  max-width: 200px;
+                "
+              >
+                <img
+                  v-if="isImageFile(att) && getFileMediaSrc(att)"
+                  :src="getFileMediaSrc(att)"
+                  :alt="att.name"
+                  style="width: 28px; height: 28px; object-fit: cover; border-radius: 3px; flex-shrink: 0"
+                />
+                <span
+                  style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  :title="att.name"
+                >
+                  {{ att.name }}
+                </span>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  style="width: 16px; height: 16px; font-size: 12px; flex-shrink: 0"
+                  title="从本次推进移除该附件"
+                  aria-label="从本次推进移除该附件"
+                  @click="removeStagedAttachment(att.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
-                  v-model="progressHours"
+                  v-model="hoursInput"
                   type="number"
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
                   min="0"
                   max="16"
                   step="0.5"
+                  placeholder="0"
                 />
                 <span>h</span>
               </div>
@@ -1989,7 +3408,7 @@ onUnmounted(() => {
                 type="button"
                 class="btn-primary"
                 style="height: 26px; font-size: 11.5px"
-                :disabled="!progressDraft.trim() && (Number(String(progressHours ?? '').trim()) || 0) <= 0"
+                :disabled="!progressDraft.trim() && (Number(String(hoursInput ?? '').trim()) || 0) <= 0 && stagedAttachments.length === 0"
                 @click="submitProgress"
               >
                 追加推进记录 (⌘Enter)
@@ -2004,7 +3423,7 @@ onUnmounted(() => {
             <div class="timeline-list">
               <div
                 v-for="(act, idx) in activeItem.activities"
-                :key="idx"
+                :key="act.id || idx"
                 class="timeline-entry"
                 :class="timelineKindClass(act.kind)"
               >
@@ -2015,7 +3434,55 @@ onUnmounted(() => {
                     {{ activityKindLabel(act.kind).text }}
                   </span>
                 </div>
-                <div style="margin-top: 2px">{{ act.text }}</div>
+                <div style="margin-top: 2px; white-space: pre-wrap"><MentionText :text="act.text" /></div>
+                <div
+                  v-if="getActivityAttachments(act).length > 0"
+                  style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px"
+                >
+                  <template v-for="att in getActivityAttachments(act)" :key="att.id">
+                    <div
+                      v-if="isImageFile(att) && getFileMediaSrc(att)"
+                      style="
+                        display: flex;
+                        flex-direction: column;
+                        gap: 2px;
+                        cursor: pointer;
+                        max-width: 140px;
+                      "
+                      :title="`点击打开原图：${att.absolutePath || att.name}`"
+                      @click="openAttachmentFile(att)"
+                    >
+                      <img
+                        :src="getFileMediaSrc(att)"
+                        :alt="att.name"
+                        style="
+                          max-height: 78px;
+                          max-width: 140px;
+                          object-fit: cover;
+                          border-radius: var(--radius-xs);
+                          border: 1px solid var(--border-hairline);
+                        "
+                      />
+                      <span
+                        style="font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                      >
+                        {{ att.name }}
+                      </span>
+                    </div>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn-secondary"
+                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      :title="att.absolutePath || att.relativePath || att.name"
+                      @click="openAttachmentFile(att)"
+                    >
+                      <Paperclip :size="11" />
+                      <span>{{ att.name }}</span>
+                      <span v-if="att.size" style="color: var(--text-muted)">({{ att.size }})</span>
+                    </button>
+                  </template>
+                </div>
               </div>
             </div>
           </div>
@@ -2023,6 +3490,40 @@ onUnmounted(() => {
 
         <!-- TAB 3: Linked Local Files -->
         <template v-else-if="store.inspector.tab === 'files'">
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>本地工作目录（Section 4.2 按需建目录）</span>
+              <span class="pill pill-square" :class="activeItem.boundFolderPath ? 'ok' : 'slate'">
+                {{ activeItem.boundFolderPath ? '已绑定自定义目录' : '按规则自动计算' }}
+              </span>
+            </div>
+            <div class="mono" style="font-size: 11px; color: var(--text-primary); word-break: break-all; margin-bottom: 6px">
+              {{ itemExpectedDir || '04 工作记录/未关联合同模块的工作' }}
+            </div>
+            <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px">
+              首次粘贴截图或添加附件时按需创建目录，避免无效空文件夹堆积。
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+              <button
+                type="button"
+                class="btn-secondary"
+                style="height: 25px; font-size: 11px; padding: 0 8px"
+                @click="handleBindWorkItemFolder"
+              >
+                <FolderOpen :size="12" />
+                <span>绑定已有文件夹</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                style="height: 25px; font-size: 11px; padding: 0 8px"
+                @click="handleOpenWorkItemDir"
+              >
+                <span>打开目录</span>
+              </button>
+            </div>
+          </div>
+
           <div class="section-block">
             <div class="section-block-title">
               <span>已关联本地资料 ({{ itemLinkedFiles.length }} 份 · 原件不复制)</span>
@@ -2048,7 +3549,7 @@ onUnmounted(() => {
                     f.projectId && f.projectId !== activeItem.projectId
                       ? `[${store.getProject(f.projectId)?.name || f.projectId}] `
                       : ''
-                  }}{{ f.folder }}/{{ f.name }}
+                  }}{{ f.relativePath || `${f.folder}/${f.name}` }}
                 </option>
               </select>
             </div>
@@ -2061,15 +3562,26 @@ onUnmounted(() => {
                   style="cursor: pointer"
                   @click="store.openInspector('file', f.id)"
                 >
+                  <img
+                    v-if="isImageFile(f) && getFileMediaSrc(f)"
+                    :src="getFileMediaSrc(f)"
+                    :alt="f.name"
+                    style="width: 32px; height: 32px; object-fit: cover; border-radius: 4px; flex-shrink: 0"
+                  />
                   <div style="min-width: 0; flex: 1">
-                    <div style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                      {{ f.name }}
+                    <div style="display: flex; align-items: center; gap: 5px">
+                      <span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                        {{ f.name }}
+                      </span>
+                      <span v-if="f.activityId" class="pill violet pill-square" style="font-size: 10px; flex-shrink: 0">
+                        推进附件
+                      </span>
                     </div>
                     <div
                       class="mono"
                       style="font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
                     >
-                      {{ f.absolutePath || `${f.folder}/${f.name}` }}
+                      {{ f.absolutePath || f.relativePath || `${f.folder}/${f.name}` }}
                     </div>
                   </div>
                   <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
@@ -2098,10 +3610,24 @@ onUnmounted(() => {
 
         <!-- TAB 4: Worklogs / Hours -->
         <template v-else-if="store.inspector.tab === 'time'">
+          <div class="kv-grid">
+            <div class="kv-item">
+              <span class="kv-label">本级直接投入 ({{ itemRollupBucket.directLogCount }} 条)</span>
+              <span class="kv-val tabular">
+                {{ itemRollupBucket.directHours.toFixed(1) }}h · {{ store.hoursToManDays(itemRollupBucket.directHours).toFixed(2) }} 人天
+              </span>
+            </div>
+            <div class="kv-item">
+              <span class="kv-label">含下级累计投入（已去重）</span>
+              <span class="kv-val tabular">
+                {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h · {{ store.hoursToManDays(itemRollupBucket.cumulativeHours).toFixed(2) }} 人天
+              </span>
+            </div>
+          </div>
           <div class="section-block">
             <div class="section-block-title">
               <span>
-                本事项已登记工时 (总计 {{ itemTotalHours.toFixed(1) }}h / {{ store.hoursToManDays(itemTotalHours).toFixed(2) }}人天 · 按 {{ store.hoursPerDay }}h/人天)
+                本级工时明细 (直接 {{ itemTotalHours.toFixed(1) }}h / 含下级 {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h · 按 {{ store.hoursPerDay }}h/人天)
               </span>
             </div>
             <div class="source-chip-list">
@@ -2135,7 +3661,7 @@ onUnmounted(() => {
       <div class="inspector-head">
         <div class="inspector-top-row">
           <div style="display: flex; align-items: center; gap: 6px">
-            <span class="pill accent pill-square">人员档案 · 全局共用</span>
+            <span class="pill accent pill-square">{{ activePerson.temporary ? '临时人员' : '人员档案 · 全局共用' }}</span>
             <span v-if="activePerson.external" class="pill warn pill-square">外部干系人</span>
           </div>
           <button
@@ -2152,6 +3678,13 @@ onUnmounted(() => {
         <div style="font-size: 12px; color: var(--text-muted)">
           {{ activePerson.title }} · {{ activePerson.dept }} · 周产能 {{ activePerson.capacityHours }}h
         </div>
+        <div v-if="activePerson.company || activePerson.phone || activePerson.email || activePerson.notes" style="display: grid; gap: 5px; margin-top: 10px; font-size: 12px; overflow-wrap: anywhere">
+          <span v-if="activePerson.company">单位：{{ activePerson.company }}</span>
+          <span v-if="activePerson.phone">电话：{{ activePerson.phone }}</span>
+          <span v-if="activePerson.email">邮箱：{{ activePerson.email }}</span>
+          <span v-if="activePerson.notes">备注：{{ activePerson.notes }}</span>
+        </div>
+        <button v-if="activePerson.temporary" type="button" class="btn-secondary" style="margin-top: 10px" @click="store.updatePerson(activePerson.id, { temporary: false })">加入共享人员池</button>
       </div>
 
       <div class="inspector-body">
@@ -2168,6 +3701,9 @@ onUnmounted(() => {
             <span class="kv-label">本周已登记工时</span>
             <span class="kv-val tabular">
               {{ personWeekHours.toFixed(1) }}h ({{ store.hoursToManDays(personWeekHours).toFixed(2) }}人天)
+              <span v-if="personWeekPlannedHours > 0" style="font-size: 11px; font-weight: 400; color: var(--text-muted); margin-left: 4px">
+                · 计划/预填 {{ personWeekPlannedHours.toFixed(1) }}h
+              </span>
               <span
                 v-if="personTotalHours > personWeekHours"
                 style="font-size: 11px; font-weight: 400; color: var(--text-muted); margin-left: 4px"
@@ -2205,6 +3741,69 @@ onUnmounted(() => {
               </div>
             </template>
             <div v-else style="font-size: 12px; color: var(--text-muted)">暂未关联到任何项目</div>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-block-title">
+            <span>
+              历史 @待办清单 (待处理 {{ personMentionTodos.filter((t) => t.status === 'pending').length }} / 共 {{ personMentionTodos.length }})
+            </span>
+          </div>
+          <div class="source-chip-list">
+            <template v-if="personMentionTodos.length > 0">
+              <label
+                v-for="todo in personMentionTodos"
+                :key="todo.id"
+                class="source-row"
+                style="cursor: pointer; align-items: flex-start"
+              >
+                <div style="display: flex; align-items: flex-start; gap: 7px; min-width: 0; flex: 1">
+                  <input
+                    type="checkbox"
+                    style="margin-top: 2px"
+                    :checked="todo.status === 'done'"
+                    @change="store.toggleMentionTodo(todo.id)"
+                  />
+                  <div style="min-width: 0; flex: 1">
+                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                      <span class="pill slate pill-square" style="font-size: 10px">
+                        {{ mentionSourceLabel(todo.sourceKind) }}
+                      </span>
+                      <button
+                        v-if="todo.targetItemId"
+                        type="button"
+                        class="text-btn"
+                        style="font-size: 11px"
+                        @click.stop.prevent="store.openInspector('item', todo.targetItemId)"
+                      >
+                        {{ todo.targetItemId }} →
+                      </button>
+                      <span v-if="todo.dueDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                        {{ todo.dueDate }}
+                      </span>
+                    </div>
+                    <div
+                      style="margin-top: 3px; word-break: break-word"
+                      :style="{
+                        textDecoration: todo.status === 'done' ? 'line-through' : 'none',
+                        color: todo.status === 'done' ? 'var(--text-muted)' : 'var(--text-primary)',
+                      }"
+                    >
+                      <MentionText :text="todo.text" />
+                    </div>
+                  </div>
+                </div>
+                <span
+                  class="pill"
+                  :class="todo.status === 'done' ? 'ok' : 'warn'"
+                  style="flex-shrink: 0"
+                >
+                  {{ todo.status === 'done' ? '已处理' : '待处理' }}
+                </span>
+              </label>
+            </template>
+            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无名下历史 @待办记录</div>
           </div>
         </div>
 
@@ -2279,7 +3878,7 @@ onUnmounted(() => {
                   :class="log.hours === null ? 'warn' : isCurrentWeekWorklog(log.date) ? 'ok' : 'slate'"
                   style="flex-shrink: 0"
                 >
-                  {{ log.hours !== null ? `${log.hours.toFixed(1)}h` : '待补工时' }}
+                  {{ log.hours !== null ? `${log.hours.toFixed(1)}h` : '待补工时' }}{{ isPlannedWorklog(log) ? ' · 计划/预填' : '' }}
                 </span>
               </div>
             </template>

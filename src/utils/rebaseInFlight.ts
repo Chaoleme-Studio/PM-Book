@@ -10,10 +10,12 @@ const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }
   meetings: { prefix: 'MTG', padWidth: 3 },
   files: { prefix: 'F', padWidth: 3 },
   contracts: { prefix: 'CT', padWidth: 3 },
+  contractModules: { prefix: 'MOD', padWidth: 3 },
   worklogs: { prefix: 'WL', padWidth: 3 },
   notes: { prefix: 'NOTE', padWidth: 3 },
   milestones: { prefix: 'MS', padWidth: 3 },
   risks: { prefix: 'RSK', padWidth: 3 },
+  mentionTodos: { prefix: 'MTD', padWidth: 3 },
 };
 
 function remapStr(val: unknown, map: Record<string, string> | undefined): unknown {
@@ -26,6 +28,21 @@ function remapStrArr(arr: unknown, map: Record<string, string> | undefined): unk
   return arr.map((v) => remapStr(v, map));
 }
 
+function remapMentionMarkup(value: unknown, people: Record<string, string>): unknown {
+  if (typeof value === 'string') {
+    return value
+      .replace(/(@[^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)\(([^()\s]+)\)/g,
+        (full, name: string, id: string) => people[id] ? `${name}(${people[id]})` : full)
+      .replace(/(data-person-id=["'])([^"']+)(["'])/g,
+        (full, prefix: string, id: string, suffix: string) => people[id] ? `${prefix}${people[id]}${suffix}` : full);
+  }
+  if (Array.isArray(value)) return value.map((entry) => remapMentionMarkup(entry, people));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, remapMentionMarkup(entry, people)]));
+  }
+  return value;
+}
+
 function applyRefRemapsToPayload(
   payload: Record<string, unknown>,
   remaps: IdRemapTable,
@@ -34,8 +51,12 @@ function applyRefRemapsToPayload(
   const projMap = remaps.projects;
   const personMap = remaps.people;
   const itemMap = remaps.workItems;
+  const meetingMap = remaps.meetings;
+  const meetingCandidateMap = remaps.meetingCandidates;
+  const meetingMediaMap = remaps.meetingMedia;
   const fileMap = remaps.files;
   const contractMap = remaps.contracts;
+  const moduleMap = remaps.contractModules;
   const worklogMap = remaps.worklogs;
   const allMap: Record<string, string> = {};
   for (const colMap of Object.values(remaps)) {
@@ -49,6 +70,20 @@ function applyRefRemapsToPayload(
     if (!set) return false;
     return typeof rec.id === 'string' && set.has(rec.id);
   };
+
+  if (personMap) {
+    const fields: Record<string, string[]> = {
+      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'notesHtml', 'transcriptSnippet', 'candidates'],
+      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
+    };
+    for (const [collection, names] of Object.entries(fields)) {
+      if (!Array.isArray(payload[collection])) continue;
+      for (const record of payload[collection] as Array<Record<string, unknown>>) {
+        if (!shouldTouch(collection, record)) continue;
+        for (const name of names) record[name] = remapMentionMarkup(record[name], personMap);
+      }
+    }
+  }
 
   if (Array.isArray(payload.projects) && personMap) {
     for (const p of payload.projects as Array<Record<string, unknown>>) {
@@ -71,6 +106,15 @@ function applyRefRemapsToPayload(
       w.participantIds = remapStrArr(w.participantIds, personMap);
       w.fileIds = remapStrArr(w.fileIds, fileMap);
       w.linkedItemIds = remapStrArr(w.linkedItemIds, itemMap);
+      if (typeof w.parentId === 'string') {
+        w.parentId = remapStr(w.parentId, itemMap);
+      }
+      if (typeof w.contractId === 'string') {
+        w.contractId = remapStr(w.contractId, contractMap);
+      }
+      if (typeof w.contractModuleId === 'string') {
+        w.contractModuleId = remapStr(w.contractModuleId, moduleMap);
+      }
       if (Array.isArray(w.assignments) && personMap) {
         w.assignments = (w.assignments as Array<Record<string, unknown>>).map((a) => ({
           ...a,
@@ -87,10 +131,14 @@ function applyRefRemapsToPayload(
         const ref = w.contractRef as Record<string, unknown>;
         w.contractRef = { ...ref, contractId: remapStr(ref.contractId, contractMap) };
       }
-      if (Array.isArray(w.activities) && worklogMap) {
+      if (Array.isArray(w.activities) && (worklogMap || fileMap || personMap)) {
         w.activities = (w.activities as Array<Record<string, unknown>>).map((a) => ({
           ...a,
           worklogId: remapStr(a.worklogId, worklogMap),
+          ...(Array.isArray(a.attachmentFileIds)
+            ? { attachmentFileIds: remapStrArr(a.attachmentFileIds, fileMap) }
+            : {}),
+          ...(Array.isArray(a.mentions) ? { mentions: remapStrArr(a.mentions, personMap) } : {}),
         }));
       }
       if (Array.isArray(w.sources)) {
@@ -106,9 +154,16 @@ function applyRefRemapsToPayload(
       if (!shouldTouch('worklogs', wl)) continue;
       wl.projectId = remapStr(wl.projectId, projMap);
       wl.itemId = remapStr(wl.itemId, itemMap);
+      if (typeof wl.meetingId === 'string') wl.meetingId = remapStr(wl.meetingId, meetingMap);
       wl.personId = remapStr(wl.personId, personMap);
       if (typeof wl.recorderId === 'string') {
         wl.recorderId = remapStr(wl.recorderId, personMap);
+      }
+      if (typeof wl.contractId === 'string') {
+        wl.contractId = remapStr(wl.contractId, contractMap);
+      }
+      if (typeof wl.contractModuleId === 'string') {
+        wl.contractModuleId = remapStr(wl.contractModuleId, moduleMap);
       }
     }
   }
@@ -124,12 +179,25 @@ function applyRefRemapsToPayload(
   if (Array.isArray(payload.meetings)) {
     for (const m of payload.meetings as Array<Record<string, unknown>>) {
       if (!shouldTouch('meetings', m)) continue;
+      if (typeof m.seriesId === 'string') m.seriesId = remapStr(m.seriesId, meetingMap);
+      if (typeof m.id === 'string') {
+        for (const [field, map] of [['candidates', meetingCandidateMap], ['mediaFiles', meetingMediaMap]] as const) {
+          if (!map || !Array.isArray(m[field])) continue;
+          for (const child of m[field] as Array<Record<string, unknown>>) {
+            if (typeof child.id === 'string') child.id = map[`${m.id}|${child.id}`] ?? child.id;
+          }
+        }
+      }
       m.projectId = remapStr(m.projectId, projMap);
       m.relatedProjectIds = remapStrArr(m.relatedProjectIds, projMap);
       m.attendees = remapStrArr(m.attendees, personMap);
       if (Array.isArray(m.candidates)) {
         m.candidates = (m.candidates as Array<Record<string, unknown>>).map((c) => ({
           ...c,
+          ...(typeof c.projectId === 'string' ? { projectId: remapStr(c.projectId, projMap) } : {}),
+          ...(typeof c.contractModuleId === 'string'
+            ? { contractModuleId: remapStr(c.contractModuleId, moduleMap) }
+            : {}),
           ownerId: remapStr(c.ownerId, personMap),
           targetItemId: remapStr(c.targetItemId, itemMap),
         }));
@@ -154,6 +222,13 @@ function applyRefRemapsToPayload(
           memberIds: remapStrArr(t.memberIds, personMap),
         }));
       }
+      if (Array.isArray(c.modules) && (contractMap || moduleMap)) {
+        c.modules = (c.modules as Array<Record<string, unknown>>).map((mod) => ({
+          ...mod,
+          ...(typeof mod.contractId === 'string' ? { contractId: remapStr(mod.contractId, contractMap) } : {}),
+          ...(typeof mod.parentId === 'string' ? { parentId: remapStr(mod.parentId, moduleMap) } : {}),
+        }));
+      }
     }
   }
 
@@ -162,6 +237,8 @@ function applyRefRemapsToPayload(
       if (!shouldTouch('milestones', ms)) continue;
       ms.projectId = remapStr(ms.projectId, projMap);
       ms.ownerId = remapStr(ms.ownerId, personMap);
+      ms.contractId = remapStr(ms.contractId, contractMap);
+      ms.contractModuleId = remapStr(ms.contractModuleId, moduleMap);
       ms.fileIds = remapStrArr(ms.fileIds, fileMap);
     }
   }
@@ -189,6 +266,37 @@ function applyRefRemapsToPayload(
       s.mentions = remapStrArr(s.mentions, personMap);
     }
   }
+
+  if (Array.isArray(payload.mentionTodos)) {
+    for (const mt of payload.mentionTodos as Array<Record<string, unknown>>) {
+      if (!shouldTouch('mentionTodos', mt)) continue;
+      mt.personId = remapStr(mt.personId, personMap);
+      mt.projectId = remapStr(mt.projectId, projMap);
+      if (typeof mt.targetItemId === 'string') {
+        mt.targetItemId = remapStr(mt.targetItemId, itemMap);
+      }
+      if (typeof mt.meetingId === 'string') {
+        mt.meetingId = remapStr(mt.meetingId, meetingMap);
+      }
+      if (meetingCandidateMap && mt.sourceKind === 'meeting' && typeof mt.meetingId === 'string' && typeof mt.sourceRefId === 'string') {
+        const prefix = mt.sourceRefId.startsWith('cand:') ? 'cand:' : '';
+        const candidateId = prefix ? mt.sourceRefId.slice(prefix.length) : mt.sourceRefId;
+        const remapped = meetingCandidateMap[`${mt.meetingId}|${candidateId}`];
+        if (remapped) mt.sourceRefId = `${prefix}${remapped}`;
+      }
+      if (typeof mt.sourceRefId === 'string') {
+        if (mt.sourceKind === 'item_body') {
+          mt.sourceRefId = remapStr(mt.sourceRefId, itemMap);
+        } else if (mt.sourceKind === 'meeting') {
+          mt.sourceRefId = remapStr(mt.sourceRefId, meetingMap);
+        } else if (mt.sourceKind === 'note') {
+          mt.sourceRefId = remapStr(mt.sourceRefId, remaps.notes);
+        } else if (mt.sourceKind === 'risk') {
+          mt.sourceRefId = remapStr(mt.sourceRefId, remaps.risks);
+        }
+      }
+    }
+  }
 }
 
 /** Only reports created after the common base can refer to the new desktop IDs. */
@@ -205,12 +313,15 @@ function remapNewReportSnapshots(
     `(?<![A-Za-z0-9_-])(?:${ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![A-Za-z0-9_-])`
   );
   for (const snapshot of payload.reportSnapshots as Array<Record<string, unknown>>) {
+    snapshot.reportProjectId = remapStr(snapshot.reportProjectId, remaps.projects);
     if (typeof snapshot.id !== 'string' || existingSnapshotIds.has(snapshot.id)) continue;
     if (Array.isArray(snapshot.entries)) {
       for (const entry of snapshot.entries as Array<Record<string, unknown>>) {
         entry.projectId = remapStr(entry.projectId, remaps.projects);
         entry.itemId = remapStr(entry.itemId, remaps.workItems);
         entry.personId = remapStr(entry.personId, remaps.people);
+        entry.worklogId = remapStr(entry.worklogId, remaps.worklogs);
+        entry.meetingId = remapStr(entry.meetingId, remaps.meetings);
       }
     }
     if (snapshot.referenceIds && typeof snapshot.referenceIds === 'object') {
@@ -310,6 +421,43 @@ export function rebaseInFlightAfterMerge(
 
   for (const [col, colMap] of Object.entries(idRemaps)) {
     if (!colMap || Object.keys(colMap).length === 0) continue;
+    if (col === 'contractModules') {
+      const extractMods = (contractsVal: unknown): Array<Record<string, unknown>> =>
+        (Array.isArray(contractsVal) ? (contractsVal as Array<Record<string, unknown>>) : []).flatMap((c) =>
+          Array.isArray(c.modules) ? (c.modules as Array<Record<string, unknown>>) : []
+        );
+      const sentMods = extractMods(rebasedSent.contracts);
+      const liveMods = extractMods(rebasedLive.contracts);
+      const serverMods = extractMods(serverRec.contracts);
+
+      const sentIdSet = new Set(sentMods.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean));
+      const occupiedIds = new Set<string>([
+        ...Object.values(colMap),
+        ...serverMods.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean),
+      ]);
+      const allUsedIds = new Set<string>([
+        ...occupiedIds,
+        ...sentIdSet,
+        ...liveMods.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean),
+      ]);
+
+      const newPostIds = new Set<string>();
+      for (const rec of liveMods) {
+        const id = typeof rec.id === 'string' ? rec.id : '';
+        if (!id || sentIdSet.has(id)) continue;
+        if (occupiedIds.has(id)) {
+          const fresh = allocateFreshLocalId('contractModules', allUsedIds, mergedSeq);
+          if (!postSendRemaps.contractModules) postSendRemaps.contractModules = {};
+          postSendRemaps.contractModules[id] = fresh;
+          rec.id = fresh;
+          newPostIds.add(fresh);
+        } else {
+          newPostIds.add(id);
+        }
+      }
+      postSendNewIdsByCol.contractModules = newPostIds;
+      continue;
+    }
     const sentList = Array.isArray(rebasedSent[col]) ? (rebasedSent[col] as Array<Record<string, unknown>>) : [];
     const liveList = Array.isArray(rebasedLive[col]) ? (rebasedLive[col] as Array<Record<string, unknown>>) : [];
     const serverList = Array.isArray(serverRec[col]) ? (serverRec[col] as Array<Record<string, unknown>>) : [];
@@ -329,6 +477,15 @@ export function rebaseInFlightAfterMerge(
     for (const rec of liveList) {
       const id = typeof rec.id === 'string' ? rec.id : '';
       if (!id || sentIdSet.has(id)) continue;
+      if (col === 'meetings' && typeof rec.seriesId === 'string' && typeof rec.occurrenceDate === 'string' &&
+          id === `${rec.seriesId}@${rec.occurrenceDate}` && colMap[rec.seriesId]) {
+        const shifted = `${colMap[rec.seriesId]}@${rec.occurrenceDate}`;
+        if (!postSendRemaps.meetings) postSendRemaps.meetings = {};
+        postSendRemaps.meetings[id] = shifted;
+        rec.id = shifted;
+        newPostIds.add(shifted);
+        continue;
+      }
       if (occupiedIds.has(id)) {
         const fresh = allocateFreshLocalId(col, allUsedIds, mergedSeq);
         if (!postSendRemaps[col]) postSendRemaps[col] = {};
@@ -351,6 +508,20 @@ export function rebaseInFlightAfterMerge(
   // Step 2: Apply Save 1's idRemaps to sentPayload AND to matching pre-existing records/refs in livePayload
   for (const [col, colMap] of Object.entries(idRemaps)) {
     if (!colMap || Object.keys(colMap).length === 0) continue;
+    if (col === 'contractModules') {
+      const postNewSet = postSendNewIdsByCol.contractModules ?? new Set<string>();
+      for (const ct of (Array.isArray(rebasedSent.contracts) ? rebasedSent.contracts : []) as Array<Record<string, unknown>>) {
+        for (const mod of (Array.isArray(ct.modules) ? ct.modules : []) as Array<Record<string, unknown>>) {
+          if (typeof mod.id === 'string' && colMap[mod.id]) mod.id = colMap[mod.id];
+        }
+      }
+      for (const ct of (Array.isArray(rebasedLive.contracts) ? rebasedLive.contracts : []) as Array<Record<string, unknown>>) {
+        for (const mod of (Array.isArray(ct.modules) ? ct.modules : []) as Array<Record<string, unknown>>) {
+          if (typeof mod.id === 'string' && !postNewSet.has(mod.id) && colMap[mod.id]) mod.id = colMap[mod.id];
+        }
+      }
+      continue;
+    }
     const sentList = Array.isArray(rebasedSent[col]) ? (rebasedSent[col] as Array<Record<string, unknown>>) : [];
     const liveList = Array.isArray(rebasedLive[col]) ? (rebasedLive[col] as Array<Record<string, unknown>>) : [];
     const postNewSet = postSendNewIdsByCol[col] ?? new Set<string>();

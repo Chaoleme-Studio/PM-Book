@@ -27,10 +27,15 @@ export function isSettingForPlatform(platform: NodeJS.Platform, key: unknown, va
   return false;
 }
 
-export function readSettings(userDataDir: string): Settings {
-  const filePath = path.join(userDataDir, 'settings.json');
+export const CONFIG_FILENAME = 'config.json';
+export const LEGACY_SETTINGS_FILENAME = 'settings.json';
+
+export function readSettings(baseDir: string): Settings {
+  const configPath = path.join(baseDir, CONFIG_FILENAME);
+  const legacyPath = path.join(baseDir, LEGACY_SETTINGS_FILENAME);
+  const targetPath = fs.existsSync(configPath) ? configPath : legacyPath;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<Settings>;
+    const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as Partial<Settings>;
     return {
       showDock: typeof parsed.showDock === 'boolean' ? parsed.showDock : defaultSettings.showDock,
       showTray: typeof parsed.showTray === 'boolean' ? parsed.showTray : defaultSettings.showTray,
@@ -43,10 +48,27 @@ export function readSettings(userDataDir: string): Settings {
   }
 }
 
-export function writeSettings(userDataDir: string, next: Settings): void {
-  fs.mkdirSync(userDataDir, { recursive: true });
-  const filePath = path.join(userDataDir, 'settings.json');
+export function writeSettings(baseDir: string, next: Settings): void {
+  fs.mkdirSync(baseDir, { recursive: true });
+  const filePath = path.join(baseDir, CONFIG_FILENAME);
+  let existing: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existing = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    // Ignore malformed existing config when overwriting
+  }
+  const merged = { ...existing, ...next };
   const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    if (process.platform !== 'win32') fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    // Best-effort permission lock
+  }
   fs.renameSync(tmpPath, filePath);
 }

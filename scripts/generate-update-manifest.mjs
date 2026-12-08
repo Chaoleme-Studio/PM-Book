@@ -125,7 +125,7 @@ if (isMainModule()) {
         : undefined;
   const manifest = buildUpdateManifestFromDir({
     tag: flags.tag,
-    repo: flags.repo || 'NOBB2333/PM-Book',
+    repo: flags.repo || 'Chaoleme-Studio/PM-Book',
     dir: flags.dir || 'build/release',
     notes: typeof flags.notes === 'string' ? flags.notes : '',
     prerelease: parsedPrerelease,

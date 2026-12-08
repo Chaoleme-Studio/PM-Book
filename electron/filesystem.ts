@@ -1,21 +1,15 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeFileQuickHash } from './db';
 
 export const LIFECYCLE_FOLDERS: readonly string[] = [
-  '01-前期对接',
-  '02-采购与立项',
-  '03-合同与付款',
-  '04-项目档案',
-  '05-人员协作',
-  '06-事项资料',
-  '07-会议记录',
-  '08-研发与交付',
-  '09-运营与运维',
-  '10-汇报与沟通',
-  '11-验收与移交',
-  '12-结项归档',
-  '99-未归档',
+  '00 需求对接',
+  '01 采购流程及文件',
+  '02 合同材料',
+  '03 人员管理',
+  '04 工作记录',
+  '05 会议纪要',
 ];
 
 export interface ScannedDiskFile {
@@ -493,8 +487,41 @@ export function batchRelocateProjectFiles(
   };
 }
 
+function atomicMoveFileWithoutOverwrite(sourcePath: string, targetPath: string): void {
+  try {
+    fs.linkSync(sourcePath, targetPath);
+    try {
+      fs.unlinkSync(sourcePath);
+    } catch (unlinkErr) {
+      console.warn('源文件硬链接移动后清理旧路径失败:', unlinkErr);
+    }
+  } catch (linkErr) {
+    const code = (linkErr as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST') {
+      throw new Error(`目标位置已存在同名文件，已取消覆盖: ${targetPath}`, { cause: linkErr });
+    }
+    if (code === 'EXDEV' || code === 'ENOTSUP' || code === 'ENOSYS' || code === 'EPERM') {
+      try {
+        fs.copyFileSync(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+      } catch (copyErr) {
+        if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error(`目标位置已存在同名文件，已取消覆盖: ${targetPath}`, { cause: copyErr });
+        }
+        throw copyErr;
+      }
+      try {
+        fs.unlinkSync(sourcePath);
+      } catch (unlinkErr) {
+        console.warn('源文件跨卷复制移动后清理旧路径失败:', unlinkErr);
+      }
+      return;
+    }
+    throw linkErr;
+  }
+}
+
 /**
- * Real disk move / rename within or across folders (safe, refuses silent overwrite).
+ * Real disk move / rename within or across folders (kernel-atomic, refuses silent overwrite).
  */
 export function moveOrRenameDiskFile(
   oldAbsolutePath: string,
@@ -503,29 +530,462 @@ export function moveOrRenameDiskFile(
 ): { absolutePath: string; relativePath: string; folder: string; name: string } {
   const src = path.resolve(oldAbsolutePath);
   const dst = path.resolve(newAbsolutePath);
-  if (!fs.existsSync(src)) {
-    throw new Error(`原文件不存在: ${src}`);
+  let srcStat: fs.Stats;
+  try {
+    srcStat = fs.lstatSync(src);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error(`原文件不存在: ${src}`, { cause: err });
+    }
+    throw err;
+  }
+  if (!srcStat.isFile()) {
+    throw new Error(`原路径不是普通文件，无法移动或重命名: ${src}`);
   }
   if (src === dst) {
     const rel = projectRootPath ? toPosixRel(path.resolve(projectRootPath), dst) : path.basename(dst);
     return { absolutePath: dst, relativePath: rel, folder: topFolderFromRel(rel), name: path.basename(dst) };
   }
-  if (fs.existsSync(dst)) {
-    throw new Error(`目标位置已存在同名文件，已取消覆盖: ${dst}`);
-  }
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
+
+  let dstStat: fs.Stats | null = null;
   try {
-    fs.renameSync(src, dst);
-  } catch {
-    // Fallback for cross-device move
-    fs.copyFileSync(src, dst);
-    fs.unlinkSync(src);
+    dstStat = fs.lstatSync(dst);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      throw err;
+    }
   }
+
+  if (dstStat) {
+    const sameDirCaseOnly =
+      normalizeComparePath(src) === normalizeComparePath(dst) ||
+      (normalizeComparePath(path.dirname(src)) === normalizeComparePath(path.dirname(dst)) &&
+        path.basename(src).toLowerCase() === path.basename(dst).toLowerCase());
+    const isSameInodeCaseRename =
+      srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino && srcStat.ino > 0 && sameDirCaseOnly;
+    if (!isSameInodeCaseRename) {
+      throw new Error(`目标位置已存在同名文件，已取消覆盖: ${dst}`);
+    }
+    const tempSibling = path.join(
+      path.dirname(src),
+      `.pmbook-case-tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`
+    );
+    fs.renameSync(src, tempSibling);
+    atomicMoveFileWithoutOverwrite(tempSibling, dst);
+  } else {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    atomicMoveFileWithoutOverwrite(src, dst);
+  }
+
   const rel = projectRootPath ? toPosixRel(path.resolve(projectRootPath), dst) : path.basename(dst);
   return {
     absolutePath: dst,
     relativePath: rel,
     folder: topFolderFromRel(rel),
     name: path.basename(dst),
+  };
+}
+
+export interface RelocateWorkDirResult {
+  moved: boolean;
+  oldAbsPath: string;
+  newAbsPath: string;
+  newRelDir: string;
+}
+
+function normalizeComparePath(p: string): string {
+  const resolved = path.resolve(p);
+  let cursor = resolved;
+  const trailing: string[] = [];
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    trailing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let baseReal = cursor;
+  try {
+    if (fs.existsSync(cursor)) baseReal = fs.realpathSync(cursor);
+  } catch {
+    // Fall back to lexical resolved path
+  }
+  const combined = trailing.length > 0 ? path.join(baseReal, ...trailing) : baseReal;
+  return process.platform === 'darwin' || process.platform === 'win32' ? combined.toLowerCase() : combined;
+}
+
+function isInsideOrEqual(parentDir: string, childPath: string): boolean {
+  const normParent = normalizeComparePath(parentDir);
+  const normChild = normalizeComparePath(childPath);
+  if (normParent === normChild) return true;
+  const rel = path.relative(normParent, normChild);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function hasParentTraversal(rawPath: string): boolean {
+  return String(rawPath ?? '')
+    .split(/[/\\]+/)
+    .some((seg) => seg === '..');
+}
+
+function resolveWorkTargetDir(projectRootPath: string, targetDirPath: string): { resolvedRoot: string; resolvedTargetDir: string } {
+  const rawTarget = String(targetDirPath ?? '').trim();
+  if (!rawTarget) {
+    throw new Error('目标工作目录不能为空。');
+  }
+  if (hasParentTraversal(rawTarget)) {
+    throw new Error(`非法目录路径（禁止包含 .. 越界片段）：${targetDirPath}`);
+  }
+
+  const hasRoot = Boolean(projectRootPath && projectRootPath.trim());
+  const resolvedRoot = hasRoot ? path.resolve(projectRootPath.trim()) : '';
+
+  const isAbsTarget =
+    path.isAbsolute(rawTarget) || /^[A-Za-z]:[\\/]/.test(rawTarget) || /^(?:\\\\|\/\/)/.test(rawTarget);
+  if (isAbsTarget) {
+    const resolvedTarget = path.resolve(rawTarget);
+    if (resolvedRoot && isInsideOrEqual(resolvedRoot, resolvedTarget)) {
+      if (fs.existsSync(resolvedTarget) && !fs.statSync(resolvedTarget).isDirectory()) {
+        throw new Error(`目标路径已存在且不是目录：${resolvedTarget}`);
+      }
+      return { resolvedRoot, resolvedTargetDir: resolvedTarget };
+    }
+    if (fs.existsSync(resolvedTarget)) {
+      if (!fs.statSync(resolvedTarget).isDirectory()) {
+        throw new Error(`目标路径已存在且不是目录：${resolvedTarget}`);
+      }
+      return { resolvedRoot, resolvedTargetDir: resolvedTarget };
+    }
+    const parentDir = path.dirname(resolvedTarget);
+    if (!fs.existsSync(parentDir) || !fs.statSync(parentDir).isDirectory()) {
+      throw new Error(`外部绑定目录不存在或父目录无效：${resolvedTarget}`);
+    }
+    return { resolvedRoot, resolvedTargetDir: resolvedTarget };
+  }
+
+  if (!resolvedRoot || !fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+    throw new Error('项目本地根目录未设置或不存在，无法解析相对工作目录。');
+  }
+  const cleanRel = rawTarget.replace(/^[/\\]+|[/\\]+$/g, '');
+  const resolvedTarget = cleanRel ? path.resolve(resolvedRoot, cleanRel) : resolvedRoot;
+  if (!isInsideOrEqual(resolvedRoot, resolvedTarget)) {
+    throw new Error(`目标目录越界逃逸出项目根目录：${targetDirPath}`);
+  }
+  if (fs.existsSync(resolvedTarget) && !fs.statSync(resolvedTarget).isDirectory()) {
+    throw new Error(`目标路径已存在且不是目录：${resolvedTarget}`);
+  }
+  return { resolvedRoot, resolvedTargetDir: resolvedTarget };
+}
+
+function buildScannedFileForTarget(resolvedRoot: string, fullPath: string, stat: fs.Stats): ScannedDiskFile {
+  if (resolvedRoot && isInsideOrEqual(resolvedRoot, fullPath)) {
+    return buildScannedFile(resolvedRoot, fullPath, stat);
+  }
+  const name = path.basename(fullPath);
+  const ext = path.extname(name).replace(/^\./, '').toLowerCase() || 'file';
+  return {
+    folder: '99-未归档',
+    relativePath: name,
+    name,
+    size: formatFileSize(stat.size),
+    sizeBytes: stat.size,
+    mtimeMs: Math.round(stat.mtimeMs),
+    updatedAt: formatDateYMD(stat.mtime),
+    ext,
+    absolutePath: fullPath,
+    sha256Prefix: computeFileQuickHash(fullPath),
+  };
+}
+
+function buildUniqueCandidatePath(targetDir: string, stem: string, extWithDot: string, idx: number): string {
+  return idx === 0
+    ? path.join(targetDir, `${stem}${extWithDot}`)
+    : path.join(targetDir, `${stem}-${idx}${extWithDot}`);
+}
+
+function writeBufferExclusivelyToUniquePath(
+  targetDir: string,
+  stem: string,
+  extWithDot: string,
+  buffer: Buffer
+): string {
+  for (let idx = 0; idx < 10000; idx += 1) {
+    const candidate = buildUniqueCandidatePath(targetDir, stem, extWithDot, idx);
+    let fd: number;
+    try {
+      fd = fs.openSync(candidate, 'wx');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        continue;
+      }
+      throw err;
+    }
+    let closed = false;
+    try {
+      fs.writeFileSync(fd, buffer);
+      return candidate;
+    } catch (writeErr) {
+      try {
+        fs.closeSync(fd);
+        closed = true;
+        if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+      } catch {
+        // Ignore cleanup error
+      }
+      throw writeErr;
+    } finally {
+      if (!closed) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  }
+  throw new Error('目标目录同名文件过多，无法分配唯一文件名。');
+}
+
+function copyFileExclusivelyToUniquePath(
+  sourcePath: string,
+  targetDir: string,
+  stem: string,
+  extWithDot: string
+): string {
+  for (let idx = 0; idx < 10000; idx += 1) {
+    const candidate = buildUniqueCandidatePath(targetDir, stem, extWithDot, idx);
+    try {
+      fs.copyFileSync(sourcePath, candidate, fs.constants.COPYFILE_EXCL);
+      return candidate;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('目标目录同名文件过多，无法分配唯一文件名。');
+}
+
+function formatImageTimestamp(date: Date): string {
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
+}
+
+export function savePastedImageToWorkDir(
+  projectRootPath: string,
+  targetDirPath: string,
+  dataUrl: string,
+  suggestedName?: string
+): ScannedDiskFile {
+  const { resolvedRoot, resolvedTargetDir } = resolveWorkTargetDir(projectRootPath, targetDirPath);
+  const raw = String(dataUrl ?? '').trim();
+  if (!raw) {
+    throw new Error('截图数据为空，无法保存。');
+  }
+
+  let ext = 'png';
+  let base64Body = raw;
+  if (raw.startsWith('data:')) {
+    const match = /^data:image\/(png|jpeg|jpg|webp|gif)(?:;[^;,=]+=[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+    if (!match) {
+      throw new Error('不支持的图片数据格式，仅支持 PNG/JPEG/WEBP/GIF 的 Base64 数据。');
+    }
+    ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+    base64Body = match[2];
+  }
+
+  const buffer = Buffer.from(base64Body.replace(/\s+/g, ''), 'base64');
+  if (buffer.length === 0) {
+    throw new Error('截图内容解码后为空，保存已取消。');
+  }
+
+  fs.mkdirSync(resolvedTargetDir, { recursive: true });
+
+  let stem = `截图-${formatImageTimestamp(new Date())}`;
+  if (typeof suggestedName === 'string' && suggestedName.trim()) {
+    const baseOnly = path.basename(suggestedName.trim());
+    const parsed = path.parse(baseOnly);
+    const rawStem = /\.(png|jpe?g|webp|gif)$/i.test(baseOnly) ? parsed.name : baseOnly;
+    const sanitized = rawStem
+      .replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.+$/, '');
+    if (sanitized) stem = sanitized.slice(0, 80);
+  }
+
+  const destPath = writeBufferExclusivelyToUniquePath(resolvedTargetDir, stem, `.${ext}`, buffer);
+  const stat = fs.statSync(destPath);
+  return buildScannedFileForTarget(resolvedRoot, destPath, stat);
+}
+
+export function saveDroppedFileBufferToWorkDir(
+  projectRootPath: string,
+  targetDirPath: string,
+  fileName: string,
+  bytes: Uint8Array
+): ScannedDiskFile {
+  const rawName = path.basename(String(fileName ?? '').trim());
+  if (!rawName || rawName === '.' || rawName === '..') {
+    throw new Error('文件名不能为空。');
+  }
+  if (!bytes || typeof bytes.byteLength !== 'number' || bytes.byteLength <= 0) {
+    throw new Error('文件内容为空，保存已取消。');
+  }
+
+  const { resolvedRoot, resolvedTargetDir } = resolveWorkTargetDir(projectRootPath, targetDirPath);
+  fs.mkdirSync(resolvedTargetDir, { recursive: true });
+
+  const parsed = path.parse(rawName);
+  const sanitizedStem = parsed.name
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '');
+  const safeStem = (sanitizedStem || 'file').slice(0, 120);
+  const safeExt = parsed.ext.replace(/[<>:"/\\|?*\p{Cc}]/gu, '');
+
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const destPath = writeBufferExclusivelyToUniquePath(resolvedTargetDir, safeStem, safeExt, buffer);
+  const stat = fs.statSync(destPath);
+  return buildScannedFileForTarget(resolvedRoot, destPath, stat);
+}
+
+export function importFileToWorkDir(
+  projectRootPath: string,
+  targetDirPath: string,
+  sourceAbsPath: string,
+  mode: 'copy' | 'reference'
+): ScannedDiskFile {
+  const rawSource = String(sourceAbsPath ?? '').trim();
+  if (!rawSource) {
+    throw new Error('源文件路径不能为空。');
+  }
+  const resolvedSource = path.resolve(rawSource);
+  if (!fs.existsSync(resolvedSource) || !fs.statSync(resolvedSource).isFile()) {
+    throw new Error(`源文件不存在或不是有效文件：${sourceAbsPath}`);
+  }
+
+  const hasRoot = Boolean(projectRootPath && projectRootPath.trim());
+  const resolvedRoot = hasRoot ? path.resolve(projectRootPath.trim()) : '';
+  const hasTarget = Boolean(targetDirPath && targetDirPath.trim());
+
+  if (mode === 'reference') {
+    const stat = fs.statSync(resolvedSource);
+    return buildScannedFileForTarget(resolvedRoot, resolvedSource, stat);
+  }
+
+  const targetInfo = resolveWorkTargetDir(projectRootPath, hasTarget ? targetDirPath : '');
+  const resolvedTargetDir = targetInfo.resolvedTargetDir;
+  if (isInsideOrEqual(resolvedTargetDir, resolvedSource)) {
+    const stat = fs.statSync(resolvedSource);
+    return buildScannedFileForTarget(targetInfo.resolvedRoot, resolvedSource, stat);
+  }
+
+  fs.mkdirSync(resolvedTargetDir, { recursive: true });
+  const parsed = path.parse(path.basename(resolvedSource));
+  const destPath = copyFileExclusivelyToUniquePath(resolvedSource, resolvedTargetDir, parsed.name || 'file', parsed.ext);
+  const stat = fs.statSync(destPath);
+  return buildScannedFileForTarget(targetInfo.resolvedRoot, destPath, stat);
+}
+
+export function relocateWorkSubdirectory(
+  projectRootPath: string,
+  oldRelOrAbsDir: string,
+  newRelDir: string,
+  allowedOldRootPath?: string
+): RelocateWorkDirResult {
+  if (!projectRootPath || !projectRootPath.trim()) {
+    throw new Error('未配置项目本地根目录，无法迁移工作目录。');
+  }
+  const resolvedRoot = path.resolve(projectRootPath.trim());
+  const rawOld = String(oldRelOrAbsDir ?? '').trim();
+  const rawNew = String(newRelDir ?? '').trim();
+  if (!rawOld || !rawNew) {
+    throw new Error('原目录与目标目录路径均不能为空。');
+  }
+  if (hasParentTraversal(rawOld) || hasParentTraversal(rawNew)) {
+    throw new Error('目录路径不能包含 .. 越界片段。');
+  }
+
+  const isAbsOld = path.isAbsolute(rawOld);
+  const oldAbsPath = isAbsOld
+    ? path.resolve(rawOld)
+    : path.resolve(resolvedRoot, rawOld.replace(/^[/\\]+|[/\\]+$/g, ''));
+
+  const isSameAsCurrentRoot = normalizeComparePath(oldAbsPath) === normalizeComparePath(resolvedRoot);
+  const resolvedAllowedOldRoot =
+    typeof allowedOldRootPath === 'string' && allowedOldRootPath.trim()
+      ? path.resolve(allowedOldRootPath.trim())
+      : '';
+  const isSameAsAllowedOldRoot =
+    Boolean(resolvedAllowedOldRoot) &&
+    normalizeComparePath(oldAbsPath) === normalizeComparePath(resolvedAllowedOldRoot);
+
+  const isInsideCurrentRoot = isInsideOrEqual(resolvedRoot, oldAbsPath) && !isSameAsCurrentRoot;
+  const isInsideAllowedOldRoot =
+    isAbsOld &&
+    Boolean(resolvedAllowedOldRoot) &&
+    fs.existsSync(resolvedAllowedOldRoot) &&
+    fs.statSync(resolvedAllowedOldRoot).isDirectory() &&
+    isInsideOrEqual(resolvedAllowedOldRoot, oldAbsPath) &&
+    !isSameAsAllowedOldRoot;
+  const isExistingAbsDir =
+    isAbsOld &&
+    !isSameAsCurrentRoot &&
+    !isSameAsAllowedOldRoot &&
+    fs.existsSync(oldAbsPath) &&
+    fs.statSync(oldAbsPath).isDirectory();
+
+  if (!isInsideCurrentRoot && !isInsideAllowedOldRoot && !isExistingAbsDir) {
+    throw new Error(`原目录必须位于项目根目录内的子目录：${oldRelOrAbsDir}`);
+  }
+
+  const cleanNewRel = path.isAbsolute(rawNew) ? rawNew : rawNew.replace(/^[/\\]+|[/\\]+$/g, '');
+  const newAbsPath = path.isAbsolute(cleanNewRel)
+    ? path.resolve(cleanNewRel)
+    : path.resolve(resolvedRoot, cleanNewRel);
+  if (!isInsideOrEqual(resolvedRoot, newAbsPath) || normalizeComparePath(newAbsPath) === normalizeComparePath(resolvedRoot)) {
+    throw new Error(`目标目录必须位于项目根目录内的子目录：${newRelDir}`);
+  }
+
+  const normalizedNewRelDir = toPosixRel(resolvedRoot, newAbsPath);
+  if (!fs.existsSync(oldAbsPath) || !fs.statSync(oldAbsPath).isDirectory()) {
+    return { moved: false, oldAbsPath, newAbsPath, newRelDir: normalizedNewRelDir };
+  }
+  if (normalizeComparePath(oldAbsPath) === normalizeComparePath(newAbsPath)) {
+    return { moved: false, oldAbsPath, newAbsPath, newRelDir: normalizedNewRelDir };
+  }
+  if (isInsideOrEqual(oldAbsPath, newAbsPath)) {
+    throw new Error(`目标目录不能位于原目录内部：${normalizedNewRelDir}`);
+  }
+
+  if (fs.existsSync(newAbsPath)) {
+    const st = fs.lstatSync(newAbsPath);
+    if (!st.isDirectory()) {
+      throw new Error(`目标路径已存在同名文件，无法迁移目录：${newAbsPath}`);
+    }
+    if (fs.readdirSync(newAbsPath).length > 0) {
+      throw new Error(`目标目录已存在且非空，已拒绝覆盖：${newAbsPath}`);
+    }
+    fs.rmdirSync(newAbsPath);
+  }
+
+  fs.mkdirSync(path.dirname(newAbsPath), { recursive: true });
+  try {
+    fs.renameSync(oldAbsPath, newAbsPath);
+  } catch (renameErr) {
+    if ((renameErr as NodeJS.ErrnoException)?.code !== 'EXDEV') {
+      throw renameErr;
+    }
+    fs.cpSync(oldAbsPath, newAbsPath, { recursive: true, force: false, errorOnExist: true });
+    fs.rmSync(oldAbsPath, { recursive: true, force: true });
+  }
+
+  return {
+    moved: true,
+    oldAbsPath,
+    newAbsPath,
+    newRelDir: normalizedNewRelDir,
   };
 }

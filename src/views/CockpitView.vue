@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { Clock, FolderPlus, Zap } from 'lucide-vue-next';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import type { Meeting, MeetingCandidate, Project, ProjectHealth, ProjectRole, SemanticTone, WorkItem } from '@/types/pmbook';
 
@@ -67,7 +68,16 @@ function isAttentionItem(item: WorkItem): boolean {
   const stale = getStaleDays(item);
   const followDue = Boolean(item.nextFollowUpAt && item.nextFollowUpAt <= today.value);
   const reviewDue = Boolean(item.reviewAt && item.reviewAt <= today.value);
-  return item.status === '已阻塞' || item.status === '待反馈' || followDue || reviewDue || (stale ?? 0) >= 14;
+  const dueSoonOrOverdue = Boolean(item.dueDate && item.dueDate.slice(0, 10) <= today.value);
+  return (
+    item.status === '已阻塞' ||
+    item.status === '待反馈' ||
+    Boolean(item.riskFlag) ||
+    dueSoonOrOverdue ||
+    followDue ||
+    reviewDue ||
+    (stale ?? 0) >= 14
+  );
 }
 
 function getUnresolvedMeetingActions(projectId: string | null): UnresolvedMeetingAction[] {
@@ -129,7 +139,7 @@ function getPersonStats(personId: string): {
       Boolean(w.assignments?.some((a) => a.personId === personId && a.status === '已阻塞'))
   );
   const hours = store.worklogs
-    .filter((wl) => wl.personId === personId && isDateInWeek(wl.date, today.value))
+    .filter((wl) => !isPlannedWorklog(wl) && wl.personId === personId && isDateInWeek(wl.date, today.value))
     .reduce((acc, wl) => acc + (wl.hours ?? 0), 0);
   return { projects, items, waitingItems, hours };
 }
@@ -239,6 +249,7 @@ const myWeekHours = computed(() =>
   store.worklogs
     .filter(
       (wl) =>
+        !isPlannedWorklog(wl) &&
         wl.personId === 'U-ME' &&
         isDateInWeek(wl.date, today.value) &&
         (!store.activeTab.projectId || wl.projectId === store.activeTab.projectId)
@@ -250,13 +261,35 @@ const teamWeekHours = computed(() =>
   store.worklogs
     .filter(
       (wl) =>
+        !isPlannedWorklog(wl) &&
         isDateInWeek(wl.date, today.value) &&
         (!store.activeTab.projectId || wl.projectId === store.activeTab.projectId)
     )
     .reduce((sum, x) => sum + (x.hours ?? 0), 0)
 );
 
-const internalPeople = computed(() => store.people.filter((p) => !p.external).slice(0, 6));
+const internalPeople = computed(() => store.internalActivePeople.slice(0, 6));
+
+const pendingMentionTodosCount = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.mentionTodos.filter(
+    (t) =>
+      t.status === 'pending' &&
+      (!pid || t.projectId === pid) &&
+      (!t.projectId || !archivedProjectIds.value.has(t.projectId) || Boolean(pid))
+  ).length;
+});
+
+const myPendingMentionTodosCount = computed(() => {
+  const pid = store.activeTab.projectId;
+  return store.mentionTodos.filter(
+    (t) =>
+      t.status === 'pending' &&
+      t.personId === 'U-ME' &&
+      (!pid || t.projectId === pid) &&
+      (!t.projectId || !archivedProjectIds.value.has(t.projectId) || Boolean(pid))
+  ).length;
+});
 
 function openMeeting(meetingId: string): void {
   store.selectedMeetingId = meetingId;
@@ -376,7 +409,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             载入示例工作区
           </div>
           <div class="signal-sub">
-            <span>体验多项目矩阵、合同分期付款、会议追踪与周报快照</span>
+            <span>体验多项目矩阵、合同分期付款、会议追踪与工作报告</span>
           </div>
         </div>
       </section>
@@ -439,7 +472,15 @@ function getMeetingElapsedDays(dateStr: string): number {
           <div class="signal-sub">
             <span v-if="maxAgeDays !== null">跨月留存最久 {{ maxAgeDays }} 天</span>
             <span v-else>提出时间待补</span> ·
-            <span>收件箱 {{ store.signals.length }} 待梳</span>
+            <span>收件箱 {{ store.signals.length }} 待梳</span> ·
+            <span
+              class="pill accent"
+              style="font-size: 10px; padding: 0 5px; cursor: pointer"
+              title="点击前往台账查看 @待办 提醒"
+              @click.stop="store.navigate('items')"
+            >
+              历史 @待办 {{ pendingMentionTodosCount }}
+            </span>
           </div>
         </div>
 
@@ -745,6 +786,15 @@ function getMeetingElapsedDays(dateStr: string): number {
               <div class="panel-title">
                 <span>注意力雷达 · 长期事项与停滞提醒</span>
                 <span class="pill warn">{{ attentionList.length }}</span>
+                <span
+                  v-if="pendingMentionTodosCount > 0"
+                  class="pill accent"
+                  style="cursor: pointer"
+                  title="点击前往事项台账查看待处理 @待办"
+                  @click="store.navigate('items')"
+                >
+                  历史 @待办 {{ pendingMentionTodosCount }}<template v-if="myPendingMentionTodosCount > 0"> (本人 {{ myPendingMentionTodosCount }})</template>
+                </span>
               </div>
               <button type="button" class="text-btn" @click="store.navigate('items')">
                 全部台账 →
@@ -770,6 +820,17 @@ function getMeetingElapsedDays(dateStr: string): number {
                     <div class="radar-meta">
                       <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
                         {{ w.status }}
+                      </span>
+                      <span v-if="w.riskFlag" class="pill danger" style="font-size: 10px; padding: 1px 5px">
+                        风险
+                      </span>
+                      <span
+                        v-if="w.dueDate"
+                        class="pill"
+                        :class="w.dueDate.slice(0, 10) < today ? 'danger' : w.dueDate.slice(0, 10) === today ? 'warn' : 'slate'"
+                        style="font-size: 10px; padding: 1px 5px"
+                      >
+                        {{ w.dueDate.slice(0, 10) < today ? `已超期 ${w.dueDate.slice(0, 10)}` : w.dueDate.slice(0, 10) === today ? '今日截止' : `截止 ${w.dueDate.slice(0, 10)}` }}
                       </span>
                       <span>{{ store.getProject(w.projectId)?.name || '未归属项目' }}</span>
                       <span>@ {{ store.getPerson(w.ownerId).name.split(' ')[0] || '待定' }}</span>
@@ -811,7 +872,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                 <span class="pill slate">本周</span>
               </div>
               <button type="button" class="text-btn" @click="store.navigate('people')">
-                全部 {{ store.people.length }} 人 →
+                活跃内部 {{ store.internalActivePeople.length }} / 共 {{ store.people.length }} 人 →
               </button>
             </div>
             <div class="panel-body">

@@ -10,15 +10,18 @@ import {
   FolderOutput,
   FolderPlus,
   FolderSearch,
+  Link2,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   Wrench,
 } from 'lucide-vue-next';
 import { PM_ACCEPTANCE_CHECKLIST, PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { LocalFileRef } from '@/types/pmbook';
+import { V2_LIFECYCLE_FOLDERS } from '@/utils/v2Migration';
+import type { ActivityEntry, LocalFileRef, WorkItem } from '@/types/pmbook';
 
 const store = usePmBookStore();
 
@@ -27,8 +30,10 @@ const hideRightPane = ref(false);
 const selectedProjectId = ref<string>(store.scopedProject?.id ?? store.projects[0]?.id ?? '');
 const selectedFolder = ref<string>('ALL');
 const selectedFileId = ref<string>('');
+const fileFilterMode = ref<'all' | 'missing' | 'activity' | 'unlinked'>('all');
 const isDragOver = ref(false);
 const scanning = ref(false);
+const checkingMissing = ref(false);
 const diskSubfolders = ref<string[]>([]);
 const subfolderTruncationReasons = ref<string[]>([]);
 const subfolderScanError = ref<string>('');
@@ -40,15 +45,17 @@ const newSubfolderPrefix = ref('');
 
 // Inline real disk move / rename editor state
 const editingFileId = ref<string | null>(null);
-const editTargetFolder = ref<string>('06-事项资料');
+const editTargetFolder = ref<string>('04 工作记录');
 const editNewName = ref<string>('');
 const movingFile = ref(false);
+const linkingFileId = ref<string | null>(null);
 
-const folderTemplates = computed<string[]>(() =>
-  store.workspaceConfig.folderTemplates.length > 0
+const folderTemplates = computed<string[]>(() => {
+  const configured = store.workspaceConfig.folderTemplates.length > 0
     ? store.workspaceConfig.folderTemplates
-    : PM_LIFECYCLE_FOLDERS
-);
+    : PM_LIFECYCLE_FOLDERS;
+  return [...new Set([...V2_LIFECYCLE_FOLDERS, ...configured])];
+});
 
 interface FolderTreeNode {
   path: string;
@@ -151,11 +158,13 @@ watch(
 
 function matchesFolder(file: LocalFileRef, folder: string): boolean {
   const cleanTarget = normalizeDirPath(folder);
+  if (!cleanTarget) return false;
   const cleanFolder = normalizeDirPath(file.folder || '');
-  if (cleanFolder === cleanTarget) return true;
-  if (cleanTarget && cleanFolder.startsWith(`${cleanTarget}/`)) return true;
+  if (cleanFolder === cleanTarget || cleanFolder.startsWith(`${cleanTarget}/`)) return true;
   const rel = normalizeDirPath(file.relativePath || '');
-  if (rel && cleanTarget && rel.startsWith(`${cleanTarget}/`)) return true;
+  if (rel && (rel === cleanTarget || rel.startsWith(`${cleanTarget}/`))) return true;
+  const workDir = normalizeDirPath(file.workItemDir || '');
+  if (workDir && (workDir === cleanTarget || workDir.startsWith(`${cleanTarget}/`))) return true;
   return false;
 }
 
@@ -185,9 +194,20 @@ const folderTree = computed<FolderTreeNode[]>(() => {
   for (const dir of diskSubfolders.value) {
     addWithAncestors(dir);
   }
+  const projId = activeProject.value?.id;
+  if (projId) {
+    for (const w of store.workItems) {
+      if (w.projectId === projId && w.boundFolderPath) {
+        addWithAncestors(w.boundFolderPath);
+      }
+    }
+  }
   for (const file of projectFiles.value) {
     if (file.folder) {
       addWithAncestors(file.folder);
+    }
+    if (file.workItemDir) {
+      addWithAncestors(file.workItemDir);
     }
     const rel = normalizeDirPath(file.relativePath || '');
     if (rel && rel.includes('/')) {
@@ -231,9 +251,29 @@ watch(folderTree, (nodes) => {
   }
 });
 
-const visibleFiles = computed<LocalFileRef[]>(() => {
+const folderScopedFiles = computed<LocalFileRef[]>(() => {
   if (selectedFolder.value === 'ALL') return projectFiles.value;
   return projectFiles.value.filter((f) => matchesFolder(f, selectedFolder.value));
+});
+
+const missingFilesCount = computed<number>(
+  () => folderScopedFiles.value.filter((f) => f.status === 'missing').length
+);
+
+const activityFilesCount = computed<number>(
+  () => folderScopedFiles.value.filter((f) => Boolean(f.activityId)).length
+);
+
+const unlinkedFilesCount = computed<number>(
+  () => folderScopedFiles.value.filter((f) => getFileLinkedItemIds(f).length === 0).length
+);
+
+const visibleFiles = computed<LocalFileRef[]>(() => {
+  const base = folderScopedFiles.value;
+  if (fileFilterMode.value === 'missing') return base.filter((f) => f.status === 'missing');
+  if (fileFilterMode.value === 'activity') return base.filter((f) => Boolean(f.activityId));
+  if (fileFilterMode.value === 'unlinked') return base.filter((f) => getFileLinkedItemIds(f).length === 0);
+  return base;
 });
 
 const selectedFile = computed<LocalFileRef | null>(() => {
@@ -308,6 +348,99 @@ function getFileLinkedItemIds(file: LocalFileRef): string[] {
     .filter((w) => w.fileIds.includes(file.id))
     .map((w) => w.id);
   return [...new Set([...(file.linkedItems ?? []), ...fromItems])];
+}
+
+function getFileLinkedWorkItems(file: LocalFileRef): WorkItem[] {
+  const ids = getFileLinkedItemIds(file);
+  return ids
+    .map((id) => store.workItems.find((w) => w.id === id))
+    .filter((w): w is WorkItem => Boolean(w));
+}
+
+function availableItemsToLinkForFile(file: LocalFileRef): WorkItem[] {
+  const linkedSet = new Set(getFileLinkedItemIds(file));
+  return store.workItems
+    .filter((w) => !linkedSet.has(w.id))
+    .sort((a, b) => {
+      const aSame = a.projectId === file.projectId ? 2 : a.relatedProjectIds.includes(file.projectId) ? 1 : 0;
+      const bSame = b.projectId === file.projectId ? 2 : b.relatedProjectIds.includes(file.projectId) ? 1 : 0;
+      if (bSame !== aSame) return bSame - aSame;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+}
+
+function handleQuickLinkFileToItem(file: LocalFileRef, event: Event): void {
+  const targetId = (event.target as HTMLSelectElement).value;
+  if (!targetId) return;
+  store.toggleWorkItemFileLink(targetId, file.id);
+  linkingFileId.value = null;
+}
+
+function findActivityMeta(file: LocalFileRef): { item: WorkItem; act: ActivityEntry } | null {
+  if (!file.activityId) return null;
+  const linked = getFileLinkedWorkItems(file);
+  const candidates = linked.length > 0 ? linked : store.workItems.filter((w) => w.projectId === file.projectId);
+  for (const w of candidates) {
+    const hit = w.activities.find((a) => a.id === file.activityId);
+    if (hit) return { item: w, act: hit };
+  }
+  return null;
+}
+
+function isLegacyFolderName(folderPath: string): boolean {
+  const top = normalizeDirPath(folderPath).split('/')[0] || '';
+  if (!top) return false;
+  if (top === '99-未归档') return true;
+  return /^\d{2}-/.test(top) && !V2_LIFECYCLE_FOLDERS.includes(top);
+}
+
+async function handleCheckMissingFiles(): Promise<void> {
+  const proj = activeProject.value;
+  if (!proj) return;
+  if (window.desktop?.checkPathsExist) {
+    checkingMissing.value = true;
+    try {
+      const withPaths = projectFiles.value.filter((f) => Boolean(f.absolutePath));
+      if (withPaths.length === 0) {
+        store.pushToast('当前项目暂无绑定磁盘绝对路径的文件，可先执行「扫描校验磁盘」', 'info');
+        return;
+      }
+      const checks = await window.desktop.checkPathsExist(withPaths.map((f) => f.absolutePath as string));
+      let missing = 0;
+      let okCount = 0;
+      for (const f of withPaths) {
+        const exists = checks[f.absolutePath as string];
+        if (exists === false) {
+          f.status = 'missing';
+          missing += 1;
+        } else if (exists === true) {
+          f.status = 'ok';
+          okCount += 1;
+        }
+      }
+      store.pushToast(
+        missing > 0
+          ? `失联检测完成：${okCount} 份路径有效，${missing} 份文件已失联（可点击一键修复或批量重定位根目录）`
+          : `失联检测完成：全部 ${okCount} 份磁盘路径均有效`,
+        missing > 0 ? 'warn' : 'success'
+      );
+      if (missing > 0) {
+        fileFilterMode.value = 'missing';
+      }
+    } catch {
+      store.pushToast('检测本地文件路径失败，请检查磁盘权限', 'error');
+    } finally {
+      checkingMissing.value = false;
+    }
+    return;
+  }
+  const missingLocal = projectFiles.value.filter((f) => f.status === 'missing').length;
+  store.pushToast(
+    missingLocal > 0
+      ? `当前已标记 ${missingLocal} 份失联文件（真实磁盘检测需在 Electron 桌面端运行）`
+      : '浏览器预览模式未检测到已标记失联的文件',
+    missingLocal > 0 ? 'warn' : 'info'
+  );
 }
 
 async function handleBindOrRelocateDirectory(): Promise<void> {
@@ -386,9 +519,9 @@ function openMoveRenameEditor(file: LocalFileRef): void {
   const dirs = allFolderPaths.value;
   editTargetFolder.value = dirs.includes(file.folder)
     ? file.folder
-    : dirs.includes('06-事项资料')
-      ? '06-事项资料'
-      : dirs[0] ?? '06-事项资料';
+    : dirs.includes('04 工作记录')
+      ? '04 工作记录'
+      : dirs[0] ?? '04 工作记录';
   editNewName.value = file.name;
 }
 
@@ -605,7 +738,17 @@ function handleNativeDrop(event: DragEvent): void {
           @click="handleBindOrRelocateDirectory"
         >
           <FolderOpen :size="13" />
-          <span>{{ activeProject.rootPath ? '重新定位根目录' : '绑定/重新定位根目录' }}</span>
+          <span>{{ activeProject.rootPath ? '批量重定位根目录' : '绑定/重定位根目录' }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          :disabled="checkingMissing || scanning"
+          title="逐一核验已跟踪文件在磁盘上的存在性，标出失联文件"
+          @click="handleCheckMissingFiles"
+        >
+          <ShieldAlert :size="13" />
+          <span>{{ checkingMissing ? '检测中...' : '检测失联文件' }}</span>
         </button>
         <button
           type="button"
@@ -849,7 +992,7 @@ function handleNativeDrop(event: DragEvent): void {
       >
         <div style="font-size: 14px; font-weight: 650">尚未创建项目，暂无可映射的本地目录</div>
         <div style="font-size: 12px; color: var(--text-muted); max-width: 480px">
-          先新建一个项目并绑定本地硬盘文件夹，即可在此查看 13 段生命周期目录、扫描本地磁盘文件并对照 17 项软件验收清单。
+          先新建一个项目并绑定本地硬盘文件夹，即可使用 V2 六段生命周期目录（含 <code>04 工作记录/&lt;合同&gt;/&lt;模块&gt;/&lt;需求或任务&gt;</code>）、扫描本地磁盘文件并对照 17 项软件验收清单。
         </div>
         <button
           type="button"
@@ -869,7 +1012,7 @@ function handleNativeDrop(event: DragEvent): void {
           📋 软件项目 17 类标准验收材料映射矩阵（直接引用磁盘文件，无需重复复制）
         </div>
         <span style="font-size: 11.5px; color: var(--text-muted)">
-          第01-05项落[项目档案] · 第06-12项落[研发与交付] · 第13-17项落[验收与移交]
+          建议归入「04 工作记录」；按验收编号匹配，已有目录无需移动
         </span>
       </div>
       <div class="dense-table-wrap">
@@ -878,7 +1021,7 @@ function handleNativeDrop(event: DragEvent): void {
             <tr>
               <th>编号</th>
               <th>验收材料名称</th>
-              <th>规范归属目录</th>
+              <th title="仅为建议，验收材料按编号关联，旧目录仍可使用">建议目录</th>
               <th>是否必备</th>
               <th>映射本地真实文件</th>
               <th>就绪状态</th>
@@ -985,6 +1128,13 @@ function handleNativeDrop(event: DragEvent): void {
           >
             <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
               {{ node.depth > 0 ? '└ ' : '' }}📁 {{ node.name }}
+              <span
+                v-if="node.depth === 0 && isLegacyFolderName(node.path)"
+                style="font-size: 9.5px; color: var(--text-faint); margin-left: 3px"
+                title="兼容保留的历史目录映射"
+              >
+                (历史)
+              </span>
             </span>
             <span
               class="nav-badge tabular"
@@ -1001,12 +1151,51 @@ function handleNativeDrop(event: DragEvent): void {
 
       <!-- Middle Pane: File Table + Drag-Drop Zone -->
       <div class="opus-pane" style="min-width: 0">
-        <div class="opus-pane-head">
+        <div class="opus-pane-head" style="gap: 6px; flex-wrap: wrap">
           <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-            {{ selectedFolder === 'ALL' ? '全部生命周期目录' : selectedFolder }}
-            ({{ visibleFiles.length }} 个文件)
+            {{ selectedFolder === 'ALL' ? '全部目录 (V2规范 + 兼容历史目录)' : selectedFolder }}
+            ({{ visibleFiles.length }}/{{ folderScopedFiles.length }})
           </span>
-          <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0">
+          <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap">
+            <div class="seg-group">
+              <button
+                type="button"
+                class="seg-btn"
+                style="padding: 1px 6px; font-size: 10.5px"
+                :class="{ active: fileFilterMode === 'all' }"
+                @click="fileFilterMode = 'all'"
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                style="padding: 1px 6px; font-size: 10.5px"
+                :style="missingFilesCount > 0 && fileFilterMode !== 'missing' ? { color: 'var(--danger)' } : undefined"
+                :class="{ active: fileFilterMode === 'missing' }"
+                @click="fileFilterMode = 'missing'"
+              >
+                失联({{ missingFilesCount }})
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                style="padding: 1px 6px; font-size: 10.5px"
+                :class="{ active: fileFilterMode === 'activity' }"
+                @click="fileFilterMode = 'activity'"
+              >
+                推进附件({{ activityFilesCount }})
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                style="padding: 1px 6px; font-size: 10.5px"
+                :class="{ active: fileFilterMode === 'unlinked' }"
+                @click="fileFilterMode = 'unlinked'"
+              >
+                未关联({{ unlinkedFilesCount }})
+              </button>
+            </div>
             <button
               type="button"
               class="btn-primary"
@@ -1067,6 +1256,18 @@ function handleNativeDrop(event: DragEvent): void {
                     <div style="font-weight: 600; display: flex; align-items: flex-start; gap: 6px">
                       <span style="flex-shrink: 0">{{ fileIconEmoji(f.ext) }}</span>
                       <span style="word-break: break-word">{{ f.name }}</span>
+                      <span
+                        v-if="f.activityId"
+                        class="pill violet pill-square"
+                        style="font-size: 10px; flex-shrink: 0"
+                        :title="
+                          findActivityMeta(f)
+                            ? `单次推进附件 · ${findActivityMeta(f)?.act.date}：${findActivityMeta(f)?.act.text}`
+                            : `单次推进附件 (${f.activityId})`
+                        "
+                      >
+                        推进附件
+                      </span>
                     </div>
                     <div
                       v-if="f.relativePath && f.relativePath !== f.name"
@@ -1088,25 +1289,68 @@ function handleNativeDrop(event: DragEvent): void {
                       ● 99-未归档暂存文件
                     </div>
                   </td>
-                  <td style="white-space: nowrap">
-                    <div style="display: flex; gap: 4px; flex-wrap: wrap">
+                  <td class="cell-wrap-sm" @click.stop>
+                    <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center">
                       <span
-                        v-for="itemId in getFileLinkedItemIds(f)"
-                        :key="itemId"
+                        v-for="wi in getFileLinkedWorkItems(f)"
+                        :key="wi.id"
                         class="item-ref-tag"
-                        @click.stop="store.openInspector('item', itemId)"
+                        style="max-width: 210px; gap: 3px"
+                        :title="`[${wi.type}] ${wi.id} · ${wi.title}`"
+                        @click="store.openInspector('item', wi.id)"
                       >
-                        {{ itemId }}
+                        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                          {{ wi.type }}·{{ wi.id }} {{ wi.title }}
+                        </span>
+                        <button
+                          type="button"
+                          title="解除关联"
+                          aria-label="解除关联"
+                          style="border: none; background: transparent; padding: 0 1px; color: inherit; font-size: 11px; line-height: 1"
+                          @click.stop="store.toggleWorkItemFileLink(wi.id, f.id)"
+                        >
+                          ×
+                        </button>
+                      </span>
+                      <span
+                        v-for="rawId in getFileLinkedItemIds(f).filter((id) => !store.workItems.some((w) => w.id === id))"
+                        :key="rawId"
+                        class="item-ref-tag"
+                        @click="store.openInspector('item', rawId)"
+                      >
+                        {{ rawId }}
                       </span>
                       <span v-if="f.acceptanceCode" class="pill ok pill-square">
                         验收#{{ f.acceptanceCode }}
                       </span>
-                      <span
-                        v-if="getFileLinkedItemIds(f).length === 0 && !f.acceptanceCode"
-                        style="color: var(--text-faint); font-size: 11px"
+                      <button
+                        v-if="availableItemsToLinkForFile(f).length > 0 && linkingFileId !== f.id"
+                        type="button"
+                        class="btn-ghost"
+                        style="height: 20px; padding: 0 5px; font-size: 10.5px; color: var(--accent)"
+                        title="将该文件关联到需求或任务"
+                        @click="linkingFileId = f.id"
                       >
-                        暂无业务绑定
-                      </span>
+                        <Link2 :size="11" />
+                        <span>关联需求/任务</span>
+                      </button>
+                      <select
+                        v-if="linkingFileId === f.id"
+                        class="mini-select"
+                        style="height: 22px; font-size: 11px; max-width: 210px"
+                        aria-label="选择要关联的需求或任务"
+                        @change="handleQuickLinkFileToItem(f, $event)"
+                        @blur="linkingFileId = null"
+                      >
+                        <option value="">+ 选择需求/任务...</option>
+                        <option
+                          v-for="cand in availableItemsToLinkForFile(f)"
+                          :key="cand.id"
+                          :value="cand.id"
+                        >
+                          [{{ cand.type }}] {{ cand.id }} · {{ cand.title }}
+                        </option>
+                      </select>
                     </div>
                   </td>
                   <td
@@ -1141,8 +1385,8 @@ function handleNativeDrop(event: DragEvent): void {
                         type="button"
                         class="row-icon-btn"
                         style="color: var(--warn)"
-                        title="归档至 06-事项资料"
-                        @click="store.archiveUnsortedFile(f.id)"
+                        title="归档至 04 工作记录"
+                        @click="store.archiveUnsortedFile(f.id, '04 工作记录')"
                       >
                         <FolderInput :size="13" />
                       </button>
@@ -1273,14 +1517,14 @@ function handleNativeDrop(event: DragEvent): void {
             <div style="font-weight: 650; color: var(--warn); margin-bottom: 4px">
               📥 待归档本地新文件：{{ selectedFile.name }}
             </div>
-            <div style="margin-bottom: 8px">一键移入正式生命周期目录（06-事项资料）：</div>
+            <div style="margin-bottom: 8px">一键移入 V2 正式工作目录（04 工作记录）：</div>
             <button
               type="button"
               class="btn-primary"
               style="width: 100%"
-              @click="store.archiveUnsortedFile(selectedFile.id, '06-事项资料')"
+              @click="store.archiveUnsortedFile(selectedFile.id, '04 工作记录')"
             >
-              归档至 06-事项资料
+              归档至 04 工作记录
             </button>
           </div>
 
@@ -1305,7 +1549,7 @@ function handleNativeDrop(event: DragEvent): void {
                   </span>
                 </div>
                 <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
-                  {{ entry.item.folder }} · {{ entry.item.required ? '必备' : '按需' }}
+                  建议：{{ entry.item.folder }} · {{ entry.item.required ? '必备' : '按需' }}
                   <span v-if="entry.matched" class="mono" style="margin-left: 4px">
                     · {{ entry.matched.name }}
                   </span>

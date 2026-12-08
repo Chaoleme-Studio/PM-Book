@@ -10,7 +10,7 @@ const cli = path.resolve(__dirname, '..', 'scripts', 'pmbook-cli.mjs');
 test('CLI uses SQLite only and rejects JSON targets without changing them', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-sqlite-only-'));
   try {
-    const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), APPDATA: path.join(dir, 'AppData', 'Roaming'), PMBOOK_DATA: '', PMBOOK_DB: '' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), APPDATA: path.join(dir, 'AppData', 'Roaming'), PMBOOK_HOME: '', PMBOOK_DATA: '', PMBOOK_DB: '' };
     const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env });
     const profileDir = process.platform === 'darwin'
       ? path.join(dir, 'Library', 'Application Support', 'PM Book')
@@ -24,7 +24,7 @@ test('CLI uses SQLite only and rejects JSON targets without changing them', () =
 
     const target = run('db', 'path', '--json');
     assert.equal(target.status, 0, target.stderr);
-    assert.equal(JSON.parse(target.stdout).dbPath, path.join(profileDir, 'pmbook.db'));
+    assert.equal(JSON.parse(target.stdout).dbPath, path.join(dir, '.pmbook', 'pmbook.db'));
     assert.equal(fs.readFileSync(oldFile, 'utf8'), contents);
 
     for (const command of [['db', 'path'], ['projects', 'list'], ['projects', 'create', '--name', 'test']]) {

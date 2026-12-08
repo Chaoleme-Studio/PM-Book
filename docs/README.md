@@ -10,7 +10,7 @@ PM Book 是面向项目经理和管理者的本地优先工作台：以项目、
 
 | 文档 | 内容 | 适合场景 |
 | --- | --- | --- |
-| **[软件与 CLI 使用手册](./user-guide.md)** | 五步日常操作闭环、全员事项分工与待办时间筛选、快捷键、CLI 完整命令示例、备份与更新说明 | **日常使用 / 快速上手 / AI 协作调用 CLI** |
+| **[软件与 CLI 使用手册](./user-guide.md)** | 需求任务、合同模块、参与人、里程碑、统计及 CLI 常用示例 | **日常使用 / 快速上手 / AI 协作调用 CLI** |
 
 ## 二、产品与架构设计文档（规格与实现参考）
 
@@ -30,7 +30,7 @@ PM Book 是面向项目经理和管理者的本地优先工作台：以项目、
 
 - **桌面与界面**：Electron、Vue 3、TypeScript、Pinia、Reka UI、Lucide、项目内 CSS。
 - **图表**：Highcharts；[许可条款](https://www.highcharts.com/license)独立于项目自身许可。
-- **存储**：Electron 主进程使用 `node:sqlite` 读写 `pmbook.db`；示例工作区使用独立数据库。纯浏览器预览使用 `localStorage`。
+- **存储**：Electron 主进程使用 `node:sqlite` 读写 `pmbook.db`；示例工作区使用独立数据库，正式版与开发版共享 `.pmbook/electron` 会话目录。纯浏览器预览使用独立的 `localStorage`；项目附件保留在项目目录。
 - **CLI**：[`scripts/pmbook-cli.mjs`](../scripts/pmbook-cli.mjs) 直接读写同一 SQLite 数据格式。GUI 与 CLI 有各自的命令实现，不能假定所有业务规则已经抽成唯一服务。
 - **构建与校验**：pnpm、Vite、TypeScript、ESLint 和 Node 测试。具体依赖版本以 [`package.json`](../package.json) 与锁文件为准。
 

@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-vue-next';
@@ -374,6 +375,80 @@ async function handleClearWorkspace(): Promise<void> {
   await store.clearToEmptyWorkspace();
   confirmClear.value = false;
 }
+
+interface MigrationCandidateEntry {
+  path?: string;
+  filePath?: string;
+  label?: string;
+  name?: string;
+  sizeBytes?: number;
+}
+
+const storeAnyForMigration = store as unknown as {
+  importLegacyDatabase?: (
+    targetPath?: string,
+    options?: { allowRestoreMissingCustomDb?: boolean }
+  ) => Promise<unknown> | void;
+  migrationCandidates?: Array<string | MigrationCandidateEntry>;
+};
+
+const migrationCandidateList = computed(() => {
+  const raw = storeAnyForMigration.migrationCandidates;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return { path: entry, label: entry, sizeBytes: undefined };
+      }
+      const p = entry.path || entry.filePath || '';
+      return {
+        path: p,
+        label: entry.label || entry.name || p,
+        sizeBytes: entry.sizeBytes,
+      };
+    })
+    .filter((item) => Boolean(item.path));
+});
+
+function handleImportLegacyDatabase(targetPath?: string): void {
+  if (store.workspaceTransitionLabel) {
+    store.pushToast(`正在${store.workspaceTransitionLabel}，请等待完成后再操作`, 'warn');
+    return;
+  }
+  if (store.isSampleMode) {
+    store.pushToast('当前处于示例隔离工作区，为保护正式库数据请先切回正式工作区后再执行此操作', 'warn');
+    return;
+  }
+  if (typeof storeAnyForMigration.importLegacyDatabase !== 'function') {
+    store.pushToast('当前版本暂未启用旧库手动导入接口，请更新主程序后重试', 'warn');
+    return;
+  }
+  const isMissingCustomDb = store.saveError.includes('自定义数据库目录');
+  const customDbNotice = isMissingCustomDb
+    ? `当前配置的自定义数据库目录（${store.storagePath}）缺少 pmbook.db。请先确认外置磁盘或同步目录已正常挂载，确认后将向该自定义数据库目录导入并恢复 pmbook.db。\n\n`
+    : '';
+  const baseMessage = targetPath
+    ? `即将导入「${targetPath}」并替换当前工作区数据库。系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份，确认继续吗？`
+    : '选择外部或旧版 .db 文件后，将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份）。确认继续选择文件吗？';
+
+  store.openConfirmDialog({
+    title: isMissingCustomDb
+      ? '确认向自定义数据库目录导入恢复 pmbook.db？'
+      : '确认备份并替换当前工作区数据库？',
+    message: `${customDbNotice}${baseMessage}`,
+    confirmText: isMissingCustomDb ? '确认目录已挂载并导入恢复' : '备份当前库并导入替换',
+    danger: true,
+    onConfirm: () => {
+      if (isMissingCustomDb) {
+        void storeAnyForMigration.importLegacyDatabase?.(targetPath, {
+          allowRestoreMissingCustomDb: true,
+        });
+      } else {
+        void storeAnyForMigration.importLegacyDatabase?.(targetPath);
+      }
+    },
+  });
+}
 </script>
 
 <template>
@@ -579,7 +654,7 @@ async function handleClearWorkspace(): Promise<void> {
                   <span>每日标准工时换算</span>
                 </div>
                 <div class="setting-desc">
-                  用于将原始工时（小时）实时折算为项目人天与周报快照（范围 1–24 小时，默认 8 小时/人天）。
+                  用于将原始工时（小时）实时折算为项目人天与周期统计（范围 1–24 小时，默认 8 小时/人天）。
                 </div>
               </div>
               <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
@@ -628,7 +703,7 @@ async function handleClearWorkspace(): Promise<void> {
           <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
             <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px">
               <div style="min-width: 0; flex: 1">
-                <div class="setting-title">当前 SQLite 数据库路径</div>
+                <div class="setting-title">当前 SQLite 数据库路径（默认主目录 .pmbook）</div>
                 <div
                   class="mono"
                   style="
@@ -653,11 +728,48 @@ async function handleClearWorkspace(): Promise<void> {
               </button>
             </div>
 
+            <div
+              style="
+                padding: 9px 11px;
+                border-radius: var(--radius-sm);
+                background: var(--bg-surface-2);
+                border: 1px solid var(--border-hairline);
+                font-size: 11.5px;
+                color: var(--text-secondary);
+                line-height: 1.6;
+              "
+            >
+              <div>
+                <strong>统一存储位置：</strong>业务数据统一存放于当前操作系统用户主目录下的 <code>.pmbook</code> 目录
+                （macOS / Linux 为 <code>~/.pmbook</code>，Windows 为 <code>%USERPROFILE%\.pmbook</code>），内含
+                <code>pmbook.db</code>、<code>config.json</code>、<code>backups/</code>、<code>drafts/</code> 与 <code>logs/</code>。
+              </div>
+              <div style="margin-top: 4px">
+                <strong>自动迁移与目录隔离：</strong>旧版 AppData 目录中的历史数据在首次启动时会自动先写入 <code>backups/</code> 备份再无损迁移至 <code>.pmbook</code>；应用数据库与你在项目中绑定的本地业务文件夹严格分离，绝不向项目业务目录写入数据库或系统配置文件。
+              </div>
+            </div>
+
+            <div
+              v-if="store.isSampleMode"
+              role="status"
+              style="
+                padding: 8px 10px;
+                border-radius: var(--radius-sm);
+                background: var(--warn-soft, var(--bg-surface-2));
+                border: 1px solid var(--warn);
+                font-size: 11.5px;
+                color: var(--warn);
+                line-height: 1.55;
+              "
+            >
+              当前处于示例隔离工作区（pmbook-sample.db）。为防止误操作覆盖正式数据，正式库备份导出、目录迁移与外部库导入替换已锁定；请先点击上方「退出示例库（切回真实数据）」后再操作。
+            </div>
+
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
               <button
                 type="button"
                 class="btn-primary"
-                :disabled="!desktop?.exportDatabaseBackup"
+                :disabled="!desktop?.exportDatabaseBackup || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
                 @click="store.exportBackup()"
               >
                 <Download :size="13" />
@@ -666,12 +778,88 @@ async function handleClearWorkspace(): Promise<void> {
               <button
                 type="button"
                 class="btn-secondary"
-                :disabled="!desktop?.migrateDbDir"
+                :disabled="!desktop?.migrateDbDir || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
                 @click="store.migrateDatabaseDirectory()"
               >
                 <FolderInput :size="13" />
                 <span>迁移数据库存放目录</span>
               </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
+                @click="handleImportLegacyDatabase()"
+              >
+                <Upload :size="13" />
+                <span>导入并替换当前数据库 (.db)</span>
+              </button>
+            </div>
+
+            <div style="font-size: 11px; color: var(--text-muted); line-height: 1.5">
+              注：导入外部或旧版 .db 将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动备份当前库）。
+            </div>
+
+            <div
+              v-if="migrationCandidateList.length > 0"
+              style="
+                padding: 9px 11px;
+                border-radius: var(--radius-sm);
+                background: var(--bg-surface-2);
+                border: 1px solid var(--border-hairline);
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+              "
+            >
+              <div style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
+                检测到以下历史旧库候选路径（多旧库并存时可按需指定为主库导入）：
+              </div>
+              <div
+                v-for="cand in migrationCandidateList"
+                :key="cand.path"
+                style="
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  gap: 8px;
+                  padding: 6px 8px;
+                  border-radius: var(--radius-xs);
+                  background: var(--bg-surface);
+                  border: 1px solid var(--border-hairline);
+                "
+              >
+                <div style="min-width: 0; flex: 1">
+                  <div
+                    class="mono"
+                    style="
+                      font-size: 11px;
+                      color: var(--text-primary);
+                      overflow: hidden;
+                      text-overflow: ellipsis;
+                      white-space: nowrap;
+                    "
+                    :title="cand.path"
+                  >
+                    {{ cand.label }}
+                  </div>
+                  <div
+                    v-if="cand.label !== cand.path || cand.sizeBytes"
+                    class="mono tabular"
+                    style="font-size: 10.5px; color: var(--text-muted); word-break: break-all"
+                  >
+                    {{ cand.path }}{{ cand.sizeBytes ? ` · ${formatBytes(cand.sizeBytes)}` : '' }}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 24px; padding: 0 8px; font-size: 11px; flex-shrink: 0"
+                  :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
+                  @click="handleImportLegacyDatabase(cand.path)"
+                >
+                  导入此库
+                </button>
+              </div>
             </div>
           </div>
 
@@ -773,11 +961,22 @@ async function handleClearWorkspace(): Promise<void> {
             <button
               type="button"
               :class="store.isSampleMode ? 'btn-primary' : 'btn-secondary'"
+              :disabled="Boolean(store.workspaceTransitionLabel)"
               @click="handleToggleSampleWorkspace"
             >
               <ArrowLeftRight v-if="store.isSampleMode" :size="13" />
               <Sparkles v-else :size="13" />
               <span>{{ store.isSampleMode ? '切回真实生产工作区' : '进入隔离示例工作区' }}</span>
+            </button>
+          </div>
+
+          <div v-if="store.isSampleMode" class="setting-row">
+            <div>
+              <div class="setting-title">补充功能时间轴与排期示例</div>
+              <div class="setting-desc">仅向匹配的示例项目补充缺少的节点和跨天任务，不覆盖已有记录；重复操作不会重复添加。</div>
+            </div>
+            <button type="button" class="btn-secondary" :disabled="Boolean(store.workspaceTransitionLabel)" @click="store.supplementSampleTimeline()">
+              补充示例
             </button>
           </div>
 
@@ -801,6 +1000,7 @@ async function handleClearWorkspace(): Promise<void> {
               <button
                 type="button"
                 class="btn-secondary"
+                :disabled="Boolean(store.workspaceTransitionLabel)"
                 :style="
                   confirmClear
                     ? 'background: var(--danger); color: #fff; border-color: var(--danger)'

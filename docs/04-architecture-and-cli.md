@@ -53,8 +53,9 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
    - 所有 `ipcMain.handle` 均先调用 `isMainFrame(event)` 校验调用方确为当前主窗口 `mainFrame`。
    - `electron/preload.ts` 在 `if (process.isMainFrame)` 保护下才暴露 `window.desktop`。
 4. **跨平台窗口与系统设置（[`electron/settings.ts`](../electron/settings.ts)）**
-   - 设置文件以原子写（先写 `.tmp` 再 `renameSync`，文件权限 `0o600`）保存至 `app.getPath('userData')/settings.json`，并支持保存自定义数据库目录 `dbDir`。
-   - 开发模式（`PM Book Dev`）与打包版本（`PM Book`）使用独立的 `userData` 目录，设置与业务数据互不覆盖。
+   - 业务数据与配置统一保存至 `~/.pmbook`（Windows 为 `%USERPROFILE%\.pmbook`，配置写入 `~/.pmbook/config.json`，文件权限 `0o600`），并支持保存自定义数据库目录 `dbDir`。
+   - 默认库不存在时，主进程与 CLI 可检测旧数据库，迁移前备份并校验；候选歧义、目录不可用或校验失败时阻断并提示，不删除旧文件。迁移细节以 `electron/pmbookHome.ts` 为准。
+   - 开发版与正式版的 Electron `userData` / `sessionData` 和 Chromium 配置统一位于 `.pmbook/electron`。不自动迁移旧 Chromium 会话，原目录保留；仅存在旧 localStorage 的草稿不会自动显示，`.pmbook/drafts` 中的磁盘草稿保留。
    - macOS 支持 `showDock`（动态切换 `regular` / `accessory`）；Windows 支持 `showTaskbar`（`setSkipTaskbar`）；关闭窗口支持最小化至系统托盘 / macOS 菜单栏。
 
 ---
@@ -79,8 +80,8 @@ PM Book 直接采用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）** 
 
 ### 4.1 数据库配置与表结构
 - **并发与可靠性参数**：打开数据库时自动启用 `PRAGMA journal_mode = WAL;`、`PRAGMA foreign_keys = ON;` 与 `PRAGMA busy_timeout = 5000;`，提供本机多进程读取及等待写锁的基础；并发、失败与恢复仍需测试，不能保证永不锁库或永无冲突。
-- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`、`worklogs`、`report_snapshots`、`notifications`、`notes`、`milestones`、`risks`（每张表兼具关键索引列与完整 JSON `payload`，保持查询高效与模型平滑演进）。
-- **单调不复用内部 ID 序列**：所有实体前缀序列（`seq:P`、`seq:U`、`seq:WI`、`seq:MTG`、`seq:F`、`seq:CT`、`seq:SIG`、`seq:WL`）持久化存于 `meta` 表，删除或归档记录永不复用旧编号。
+- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`（含多级 `modules` 功能模块清单）、`worklogs`、`report_snapshots`、`notifications`、`notes`、`milestones`、`risks`、`mention_todos`（历史个人 `@待办` 表，每张表兼具关键索引列与完整 JSON `payload`）。
+- **单调不复用内部 ID 序列**：所有实体前缀序列（`seq:P`、`seq:U`、`seq:WI`、`seq:MTG`、`seq:F`、`seq:CT`、`seq:SIG`、`seq:WL`、`seq:MTD` 等）持久化存于 `meta` 表，删除或归档记录永不复用旧编号。
 
 ### 4.2 自动备份与存储迁移
 1. **每日自动快照备份（`runDailyBackupIfNeeded`）**：
@@ -105,7 +106,7 @@ PM Book 默认引用本地原文件，不把文件复制进数据库，也不创
      - 优先按 `relativePath` 精确自动重映射（并校验 `sha256Prefix` 防止被同名异质文件冒充）；
      - 无法精确匹配的文件按“只读内容指纹 + 文件大小”及“同名文件”给出候选列表，展示在 **「批量重定位待确认项」** 面板中由人工一键确认关联（绝不静默误判）。
 3. **子目录改名批量映射（`batchRelocateSubfolder`）**：
-   - 当项目内某个子目录改名（如 `06-事项资料/一期` → `06-事项资料/V2`），可按相对路径前缀一键批量更新全部受影响文件的映射路径并保留原有 `FileID` 与业务引用。
+   - 当项目内某个子目录改名（如 `04 工作记录/一期` → `04 工作记录/二期`），可按相对路径前缀一键批量更新全部受影响文件的映射路径并保留原有 `FileID` 与业务引用。
 4. **受控真实磁盘操作与安全分离**：
    - **移动 / 重命名（`moveOrRenameDiskFile`）**：支持在界面中直接将本地真实文件移动到其他生命周期目录或改名（跨分区自动降级复制+清理，且目标存在同名文件时拒绝静默覆盖），并同步更新 SQLite 中的路径。
    - **严格区分「移除关联」与「移至系统回收站」**：
@@ -130,10 +131,16 @@ PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/p
 | `pmbook people load [--all] [--json]` | 按 `hoursPerDay` 汇总本周（或全部历史）各成员已登记工时与折合人天 |
 | `pmbook items list [--project P-001] [--json]` | 查询事项台账（自动包含跨项目关联事项） |
 | `pmbook items stale [--days 14] [--json]` | 筛选非终态且超过指定天数未推进的活跃事项 |
+| `pmbook contracts list [--project P-001] [--json]` | 查询合同 |
+| `pmbook contracts modules --contract CT-001 [--json]` | 查询多级合同功能模块 |
+| `pmbook milestones list [--project P-001] [--json]` | 查询项目和功能模块节点 |
+| `pmbook todos list [--person U-01] [--status pending|done|all] [--json]` | 查询保留的历史个人提及待办 |
 | `pmbook meetings list [--project P-001] [--json]` | 查询会议记录及每场未关闭遗留行动项数量 |
 | `pmbook worklogs list [--from DATE] [--to DATE] [--project P-001] [--json]` | 查询指定日期区间与项目的工作记录 |
 | `pmbook resources inventory [--project P-001] [--json]` | 盘点项目本地资料总数、正常/失联数与 `99-未归档` 滞留数 |
-| `pmbook reports preview [--json]` | 严格按当前 ISO 自然周生成周报草稿（自动排除非本周历史工时） |
+| `pmbook reports list [--project P-001] [--kind daily\|weekly\|monthly\|other] [--json]` | 查询报告及当前版本 |
+| `pmbook reports get --id <报告ID> [--json]` | 读取报告正文、版本及保留的原始来源 |
+| `pmbook reports preview [--json]` | 查看当前自然周统计预览，实际工时与计划/预填分开计算 |
 
 ### 6.2 已实现写入命令（Write）
 
@@ -141,12 +148,25 @@ PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/p
 | :--- | :--- |
 | `pmbook projects create --name <名称> [--client <甲方>] [--root <目录>]` | 创建新项目（自动分配单调 `P-xxx` 编号） |
 | `pmbook people create --name <姓名> [--dept <部门>]` | 向共享人员池新增成员（自动分配 `U-xx` 编号） |
-| `pmbook items create --title <标题> [--project P-001] [--type 专项] [--owner U-ME]` | 新建滚动事项并记录 CLI 来源 |
+| `pmbook items create --title <标题> [--project P-001] [--type 需求|任务] [--owner U-ME]` | 新建需求或任务并记录 CLI 来源；兼容历史类型输入 |
+| `pmbook items update --id WI-001 [--summary <描述>] [--due YYYY-MM-DD]` | 更新事项，支持上级、合同模块、起止日期等字段 |
+| `pmbook items convert --id WI-001 --to 需求|任务` | 转换类型；需求有下级时不能转为任务 |
 | `pmbook items progress --id <WI-001> --text <进展说明>` | 向指定事项追加推进记录并刷新 `lastMovedAt` |
 | `pmbook items status --id <WI-001> --status <状态> [--reason <终止原因>]` | 变更事项状态；转为 `已终止` 时强制要求 `--reason` |
-| `pmbook worklogs add --note <内容> [--project P-001] [--item WI-001] [--date YYYY-MM-DD] [--hours 2] [--person U-ME]` | 登记任意日期/人员的工作记录（`--hours` 可空）并同步刷新项目消耗人天 |
-| `pmbook worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>]` | 事后补填或修订工作记录 |
-| `pmbook meetings create --title <标题> [--project P-001] [--note <纪要>]` | 创建会议纪要记录 |
+| `pmbook milestones create --project P-001 --title <标题> [--contract CT-001] [--module MOD-001]` | 新建整体或模块节点 |
+| `pmbook todos done --id MTD-001` | 完成一条历史个人提及待办 |
+| `pmbook reports create --title <标题> [--kind daily\|weekly\|monthly\|other] [--project P-001] [--content <文本>\|--content-file <路径>]` | 创建可继续编辑的报告 |
+| `pmbook reports update --id <报告ID> --if-version <版本> [--title <标题>] [--kind daily\|weekly\|monthly\|other] [--project P-001\|none] [--content <文本>\|--content-file <路径>] [--tags <标签>]` | 按版本修改报告，`--project none` 清除项目归属 |
+| `pmbook worklogs add --note <内容> --item WI-001 [--date YYYY-MM-DD] [--hours 2]` | 关联已有需求或任务登记；可改用 `--meeting MTG-001`，周期系列须加 `--occurrence YYYY-MM-DD` |
+| `pmbook worklogs update --id <WL-001> [--item WI-001] [--meeting MTG-001] [--occurrence YYYY-MM-DD] [--hours 3] [--date YYYY-MM-DD] [--note <内容>]` | 修订或更换关联对象；历史未关联记录可继续编辑 |
+| `pmbook meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily\|weekly\|monthly] [--until YYYY-MM-DD] [--note <纪要>]` | 创建单次或周期会议，纪要和时间可留空；不指定时间时只保存日期 |
+| `pmbook meetings update --id MTG-001 [--occurrence YYYY-MM-DD] [--date YYYY-MM-DD] [--time HH:mm\|none] [--frequency daily\|weekly\|monthly\|none]` | 修改系列或指定场次；场次日期使用原始日期，`--time none` 清除时间 |
+
+任务标题、描述、推进和关联工作记录中的 `@人员` 将人员加入同一任务，不创建个人待办。CLI 对未知的完整 `@姓名` 在保存业务记录时创建临时人员；同名歧义须使用 `@姓名(U-ID)` 明确身份。会议纪要或笔记正文未转为事项前保留提及，未明确项目的会议可保持无项目。完整参数以 `pmbook help` 为准。
+
+报告正文保存在 `report_snapshots` 的独立可编辑字段中，旧快照的原文、明细和引用继续保留；从周期统计创建的报告同样保存当时的来源。`reports get --json` 返回 `version`；`reports update` 持有 SQLite 写锁时校验该版本，不匹配则拒绝写入。正文参数按纯文本整体替换，不传正文时保留现有富文本。桌面端与 CLI 并发修改同一字段时，保留冲突副本并提示用户核对。
+
+旧快照没有显式 `reportProjectId` 时，只有结构化项目引用与各条工作明细一致且指向唯一项目，才将其作为 `sourceProjectId` 参与项目筛选；不写回原记录。明确设置的 `reportProjectId`（包括清空）始终优先，CLI 通过 `projectAssignment` 区分显式归属、来源推断与未指定。
 
 ---
 
@@ -159,7 +179,7 @@ PM Book 对 AI 能力确立了明确的数据安全与权限红线：
 2. **强制溯源引用（Mandatory Citations）**：
    - AI 回答中的核心结论挂载可点击 `AiCitation`（`{ type: 'item' | 'file', id, label }`），支持一键打开右侧检查器原文核验。
 3. **只建议、不越权（Suggest-Only Guardrail）**：
-   - AI **没有写权限**：不能直接修改 `WorkItem.status`、不能执行 `confirmTerminateWorkItem`、不能写入 `Worklog`、不能移动或删除磁盘文件；一切写操作必须由项目经理本人触发确认。
+   - **内置 AI 抽屉没有写权限**：不能直接修改 `WorkItem.status`、不能执行 `confirmTerminateWorkItem`、不能写入 `Worklog`、不能移动或删除磁盘文件。外部 Agent 可按用户授权使用本地 CLI 读写工作库及报告，并遵守报告版本校验。
 
 ## 8. 更新检查
 

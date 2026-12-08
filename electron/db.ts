@@ -5,6 +5,20 @@ import { DatabaseSync } from 'node:sqlite';
 
 export const DB_FILENAME = 'pmbook.db';
 export const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
+export const DIR_MIGRATION_JOURNAL_FILENAME = 'dir-migration-journal.json';
+
+export interface DirMigrationJournal {
+  phase: 'prepared';
+  homeDir: string;
+  oldDir: string;
+  newDir: string;
+  oldProdDbPath: string;
+  newProdDbPath: string;
+  oldSampleDbPath: string;
+  newSampleDbPath: string;
+  hasSample: boolean;
+  startedAt: string;
+}
 
 export interface BackupInfo {
   name: string;
@@ -17,6 +31,10 @@ export function getDbPath(dataDir: string, sampleMode = false): string {
   return path.join(dataDir, sampleMode ? SAMPLE_DB_FILENAME : DB_FILENAME);
 }
 
+export function generateWorkspaceUid(): string {
+  return `ws_${crypto.randomUUID()}`;
+}
+
 export function openDatabase(dbPath: string): DatabaseSync {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
@@ -24,6 +42,13 @@ export function openDatabase(dbPath: string): DatabaseSync {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   initSchema(db);
+  try {
+    if (getMeta(db, 'initialized') === '1' && !(getMeta(db, 'workspace_uid') || '').trim()) {
+      setMeta(db, 'workspace_uid', generateWorkspaceUid());
+    }
+  } catch {
+    // Best-effort backfill of workspace_uid on legacy initialized databases
+  }
   return db;
 }
 
@@ -144,6 +169,15 @@ export function initSchema(db: DatabaseSync): void {
       sort_order INTEGER NOT NULL DEFAULT 0,
       payload TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS mention_todos (
+      id TEXT PRIMARY KEY,
+      person_id TEXT NOT NULL DEFAULT '',
+      project_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      payload TEXT NOT NULL
+    );
   `);
 }
 
@@ -189,6 +223,7 @@ function syncSequencesFromData(db: DatabaseSync, data: Record<string, unknown>):
     ['NOTE', data.notes, 3],
     ['MS', data.milestones, 3],
     ['RSK', data.risks, 3],
+    ['MTD', data.mentionTodos, 3],
   ];
   for (const [prefix, list] of pairs) {
     if (!Array.isArray(list)) continue;
@@ -207,10 +242,38 @@ function syncSequencesFromData(db: DatabaseSync, data: Record<string, unknown>):
     }
     setMeta(db, metaKey, String(maxNum));
   }
+
+  const modMetaKey = 'seq:MOD';
+  let maxModNum = Number(getMeta(db, modMetaKey) || '0');
+  const modRe = /^MOD-(\d+)$/;
+  if (Array.isArray(data.contracts)) {
+    for (const ct of data.contracts) {
+      const mods = (ct as { modules?: unknown })?.modules;
+      if (!Array.isArray(mods)) continue;
+      for (const mod of mods) {
+        const id = (mod as { id?: unknown })?.id;
+        if (typeof id === 'string') {
+          const m = modRe.exec(id);
+          if (m) {
+            const n = Number(m[1]);
+            if (n > maxModNum) maxModNum = n;
+          }
+        }
+      }
+    }
+  }
+  setMeta(db, modMetaKey, String(maxModNum));
 }
 
 export function getDbRevision(db: DatabaseSync): number {
   return Number(getMeta(db, 'revision') || '0') || 0;
+}
+
+/** Read identity and revision from the same SQLite snapshot. */
+export function getWorkspaceVersion(db: DatabaseSync): { revision: number; workspaceUid: string } {
+  const rows = db.prepare("SELECT key, value FROM meta WHERE key IN ('revision', 'workspace_uid')").all() as Array<{ key: string; value: string }>;
+  const values = new Map(rows.map((row) => [row.key, row.value]));
+  return { revision: Number(values.get('revision') || '0') || 0, workspaceUid: values.get('workspace_uid') || '' };
 }
 
 function stableJson(val: unknown): string {
@@ -225,10 +288,12 @@ const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }
   meetings: { prefix: 'MTG', padWidth: 3 },
   files: { prefix: 'F', padWidth: 3 },
   contracts: { prefix: 'CT', padWidth: 3 },
+  contractModules: { prefix: 'MOD', padWidth: 3 },
   worklogs: { prefix: 'WL', padWidth: 3 },
   notes: { prefix: 'NOTE', padWidth: 3 },
   milestones: { prefix: 'MS', padWidth: 3 },
   risks: { prefix: 'RSK', padWidth: 3 },
+  mentionTodos: { prefix: 'MTD', padWidth: 3 },
 };
 
 const APPENDABLE_SUBARRAY_KEYS = new Set([
@@ -238,6 +303,7 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'assignments',
   'candidates',
   'members',
+  'modules',
   'clauses',
   'installments',
   'payments',
@@ -246,6 +312,7 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'notesHtml',
   'fileIds',
   'linkedItemIds',
+  'participantIds',
 ]);
 
 export interface MergeConflict {
@@ -396,7 +463,21 @@ function mergeRecordFields(
   for (const k of keys) {
     const desktopChanged = stableJson(nextObj[k]) !== stableJson(baseObj[k]);
     const cliChanged = stableJson(currObj[k]) !== stableJson(baseObj[k]);
-    if (APPENDABLE_SUBARRAY_KEYS.has(k) && desktopChanged && cliChanged) {
+    if (collectionKey === 'meetings' && k === 'recurrence' && desktopChanged && cliChanged &&
+        baseObj[k] && nextObj[k] && currObj[k] &&
+        typeof baseObj[k] === 'object' && typeof nextObj[k] === 'object' && typeof currObj[k] === 'object') {
+      const baseRule = baseObj[k] as Record<string, unknown>;
+      const nextRule = nextObj[k] as Record<string, unknown>;
+      const currRule = currObj[k] as Record<string, unknown>;
+      const withoutExceptions = (rule: Record<string, unknown>) => Object.fromEntries(Object.entries(rule).filter(([field]) => field !== 'exceptions'));
+      const mergedRule = mergeRecordFields(collectionKey, recordId, withoutExceptions(baseRule), withoutExceptions(nextRule), withoutExceptions(currRule), conflicts);
+      if (baseRule.exceptions || nextRule.exceptions || currRule.exceptions) {
+        mergedRule.exceptions = mergeRecordFields(collectionKey, `${recordId}.exceptions`,
+          (baseRule.exceptions ?? {}) as Record<string, unknown>, (nextRule.exceptions ?? {}) as Record<string, unknown>,
+          (currRule.exceptions ?? {}) as Record<string, unknown>, conflicts);
+      }
+      merged[k] = mergedRule;
+    } else if (APPENDABLE_SUBARRAY_KEYS.has(k) && desktopChanged && cliChanged) {
       merged[k] = mergeSubArray(collectionKey, recordId, k, baseObj[k], nextObj[k], currObj[k], conflicts);
     } else if (desktopChanged) {
       if (cliChanged && !derivedSet?.has(k) && stableJson(nextObj[k]) !== stableJson(currObj[k])) {
@@ -424,6 +505,21 @@ function remapIdArray(arr: unknown, map: Map<string, string>): unknown {
   return arr.map((v) => remapIdValue(v, map));
 }
 
+function remapMentionMarkup(value: unknown, people: Map<string, string>): unknown {
+  if (typeof value === 'string') {
+    return value
+      .replace(/(@[^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)\(([^()\s]+)\)/g,
+        (full, name: string, id: string) => people.has(id) ? `${name}(${people.get(id)})` : full)
+      .replace(/(data-person-id=["'])([^"']+)(["'])/g,
+        (full, prefix: string, id: string, suffix: string) => people.has(id) ? `${prefix}${people.get(id)}${suffix}` : full);
+  }
+  if (Array.isArray(value)) return value.map((entry) => remapMentionMarkup(entry, people));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, remapMentionMarkup(entry, people)]));
+  }
+  return value;
+}
+
 /**
  * Rewrites foreign-key references ONLY inside Desktop's cloned `nextData`
  * (never touching any CLI record from `currData`!) after Desktop's colliding
@@ -440,11 +536,13 @@ function remapDesktopCloneReferences(
   const meetingMap = remappedByCollection.get('meetings') ?? new Map<string, string>();
   const fileMap = remappedByCollection.get('files') ?? new Map<string, string>();
   const contractMap = remappedByCollection.get('contracts') ?? new Map<string, string>();
+  const moduleMap = remappedByCollection.get('contractModules') ?? new Map<string, string>();
   const signalMap = remappedByCollection.get('signals') ?? new Map<string, string>();
   const noteMap = remappedByCollection.get('notes') ?? new Map<string, string>();
   const worklogMap = remappedByCollection.get('worklogs') ?? new Map<string, string>();
   const milestoneMap = remappedByCollection.get('milestones') ?? new Map<string, string>();
   const riskMap = remappedByCollection.get('risks') ?? new Map<string, string>();
+  const mentionTodoMap = remappedByCollection.get('mentionTodos') ?? new Map<string, string>();
   const allIdMap = new Map<string, string>([
     ...projMap,
     ...personMap,
@@ -452,11 +550,13 @@ function remapDesktopCloneReferences(
     ...meetingMap,
     ...fileMap,
     ...contractMap,
+    ...moduleMap,
     ...signalMap,
     ...noteMap,
     ...worklogMap,
     ...milestoneMap,
     ...riskMap,
+    ...mentionTodoMap,
   ]);
   if (allIdMap.size === 0) {
     return;
@@ -478,6 +578,21 @@ function remapDesktopCloneReferences(
     ) as Record<string, unknown> | undefined;
     return !baseRec || stableJson(rec[field]) !== stableJson(baseRec[field]);
   };
+
+  if (personMap.size > 0) {
+    const fields: Record<string, string[]> = {
+      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'notesHtml', 'transcriptSnippet', 'candidates'],
+      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
+    };
+    for (const [collection, names] of Object.entries(fields)) {
+      if (!Array.isArray(nextClone[collection])) continue;
+      for (const record of nextClone[collection] as Array<Record<string, unknown>>) {
+        for (const name of names) {
+          if (isNewOrFieldChanged(collection, record, name)) record[name] = remapMentionMarkup(record[name], personMap);
+        }
+      }
+    }
+  }
 
   if (Array.isArray(nextClone.projects)) {
     for (const p of nextClone.projects as Array<Record<string, unknown>>) {
@@ -522,14 +637,31 @@ function remapDesktopCloneReferences(
       if (itemMap.size > 0 && isNewOrFieldChanged('workItems', w, 'linkedItemIds')) {
         w.linkedItemIds = remapIdArray(w.linkedItemIds, itemMap);
       }
+      if (itemMap.size > 0 && typeof w.parentId === 'string' && isNewOrFieldChanged('workItems', w, 'parentId')) {
+        w.parentId = remapIdValue(w.parentId, itemMap);
+      }
+      if (contractMap.size > 0 && typeof w.contractId === 'string' && isNewOrFieldChanged('workItems', w, 'contractId')) {
+        w.contractId = remapIdValue(w.contractId, contractMap);
+      }
+      if (moduleMap.size > 0 && typeof w.contractModuleId === 'string' && isNewOrFieldChanged('workItems', w, 'contractModuleId')) {
+        w.contractModuleId = remapIdValue(w.contractModuleId, moduleMap);
+      }
       if (contractMap.size > 0 && w.contractRef && typeof w.contractRef === 'object' && isNewOrFieldChanged('workItems', w, 'contractRef')) {
         const ref = w.contractRef as Record<string, unknown>;
         w.contractRef = { ...ref, contractId: remapIdValue(ref.contractId, contractMap) };
       }
-      if (worklogMap.size > 0 && Array.isArray(w.activities) && isNewOrFieldChanged('workItems', w, 'activities')) {
+      if (
+        (worklogMap.size > 0 || fileMap.size > 0 || personMap.size > 0) &&
+        Array.isArray(w.activities) &&
+        isNewOrFieldChanged('workItems', w, 'activities')
+      ) {
         w.activities = (w.activities as Array<Record<string, unknown>>).map((a) => ({
           ...a,
           worklogId: remapIdValue(a.worklogId, worklogMap),
+          ...(Array.isArray(a.attachmentFileIds)
+            ? { attachmentFileIds: remapIdArray(a.attachmentFileIds, fileMap) }
+            : {}),
+          ...(Array.isArray(a.mentions) ? { mentions: remapIdArray(a.mentions, personMap) } : {}),
         }));
       }
       if (Array.isArray(w.sources) && isNewOrFieldChanged('workItems', w, 'sources')) {
@@ -556,11 +688,20 @@ function remapDesktopCloneReferences(
       if (itemMap.size > 0 && isNewOrFieldChanged('worklogs', wl, 'itemId')) {
         wl.itemId = remapIdValue(wl.itemId, itemMap);
       }
+      if (meetingMap.size > 0 && isNewOrFieldChanged('worklogs', wl, 'meetingId')) {
+        wl.meetingId = remapIdValue(wl.meetingId, meetingMap);
+      }
       if (personMap.size > 0 && isNewOrFieldChanged('worklogs', wl, 'personId')) {
         wl.personId = remapIdValue(wl.personId, personMap);
       }
       if (personMap.size > 0 && typeof wl.recorderId === 'string' && isNewOrFieldChanged('worklogs', wl, 'recorderId')) {
         wl.recorderId = remapIdValue(wl.recorderId, personMap);
+      }
+      if (contractMap.size > 0 && typeof wl.contractId === 'string' && isNewOrFieldChanged('worklogs', wl, 'contractId')) {
+        wl.contractId = remapIdValue(wl.contractId, contractMap);
+      }
+      if (moduleMap.size > 0 && typeof wl.contractModuleId === 'string' && isNewOrFieldChanged('worklogs', wl, 'contractModuleId')) {
+        wl.contractModuleId = remapIdValue(wl.contractModuleId, moduleMap);
       }
     }
   }
@@ -578,6 +719,9 @@ function remapDesktopCloneReferences(
 
   if (Array.isArray(nextClone.meetings)) {
     for (const m of nextClone.meetings as Array<Record<string, unknown>>) {
+      if (meetingMap.size > 0 && isNewOrFieldChanged('meetings', m, 'seriesId')) {
+        m.seriesId = remapIdValue(m.seriesId, meetingMap);
+      }
       if (projMap.size > 0 && isNewOrFieldChanged('meetings', m, 'projectId')) {
         m.projectId = remapIdValue(m.projectId, projMap);
       }
@@ -587,9 +731,17 @@ function remapDesktopCloneReferences(
       if (personMap.size > 0 && isNewOrFieldChanged('meetings', m, 'attendees')) {
         m.attendees = remapIdArray(m.attendees, personMap);
       }
-      if ((itemMap.size > 0 || personMap.size > 0) && Array.isArray(m.candidates) && isNewOrFieldChanged('meetings', m, 'candidates')) {
+      if (
+        (itemMap.size > 0 || personMap.size > 0 || projMap.size > 0 || moduleMap.size > 0) &&
+        Array.isArray(m.candidates) &&
+        isNewOrFieldChanged('meetings', m, 'candidates')
+      ) {
         m.candidates = (m.candidates as Array<Record<string, unknown>>).map((c) => ({
           ...c,
+          ...(typeof c.projectId === 'string' ? { projectId: remapIdValue(c.projectId, projMap) } : {}),
+          ...(typeof c.contractModuleId === 'string'
+            ? { contractModuleId: remapIdValue(c.contractModuleId, moduleMap) }
+            : {}),
           ownerId: remapIdValue(c.ownerId, personMap),
           targetItemId: remapIdValue(c.targetItemId, itemMap),
         }));
@@ -615,6 +767,33 @@ function remapDesktopCloneReferences(
           memberIds: remapIdArray(t.memberIds, personMap),
         }));
       }
+      if (
+        (contractMap.size > 0 || moduleMap.size > 0) &&
+        Array.isArray(c.modules) &&
+        isNewOrFieldChanged('contracts', c, 'modules')
+      ) {
+        const baseContract = (Array.isArray(baseData.contracts) ? baseData.contracts : []).find(
+          (bc) => (bc as { id?: unknown })?.id === c.id
+        ) as Record<string, unknown> | undefined;
+        const baseContractMods = Array.isArray(baseContract?.modules)
+          ? (baseContract.modules as Array<Record<string, unknown>>)
+          : [];
+        const baseModById = new Map<string, Record<string, unknown>>();
+        for (const bm of baseContractMods) {
+          if (typeof bm?.id === 'string') baseModById.set(bm.id, bm);
+        }
+        c.modules = (c.modules as Array<Record<string, unknown>>).map((mod) => {
+          const modId = typeof mod?.id === 'string' ? mod.id : '';
+          const baseMod = modId ? baseModById.get(modId) : undefined;
+          const shouldRemapParent =
+            typeof mod.parentId === 'string' && (!baseMod || baseMod.parentId !== mod.parentId);
+          return {
+            ...mod,
+            ...(typeof mod.contractId === 'string' ? { contractId: remapIdValue(mod.contractId, contractMap) } : {}),
+            ...(shouldRemapParent ? { parentId: remapIdValue(mod.parentId, moduleMap) } : {}),
+          };
+        });
+      }
     }
   }
 
@@ -625,6 +804,12 @@ function remapDesktopCloneReferences(
       }
       if (personMap.size > 0 && isNewOrFieldChanged('milestones', ms, 'ownerId')) {
         ms.ownerId = remapIdValue(ms.ownerId, personMap);
+      }
+      if (contractMap.size > 0 && isNewOrFieldChanged('milestones', ms, 'contractId')) {
+        ms.contractId = remapIdValue(ms.contractId, contractMap);
+      }
+      if (moduleMap.size > 0 && isNewOrFieldChanged('milestones', ms, 'contractModuleId')) {
+        ms.contractModuleId = remapIdValue(ms.contractModuleId, moduleMap);
       }
       if (fileMap.size > 0 && isNewOrFieldChanged('milestones', ms, 'fileIds')) {
         ms.fileIds = remapIdArray(ms.fileIds, fileMap);
@@ -642,6 +827,36 @@ function remapDesktopCloneReferences(
       }
       if (personMap.size > 0 && isNewOrFieldChanged('risks', r, 'ownerId')) {
         r.ownerId = remapIdValue(r.ownerId, personMap);
+      }
+    }
+  }
+
+  if (Array.isArray(nextClone.mentionTodos)) {
+    for (const mt of nextClone.mentionTodos as Array<Record<string, unknown>>) {
+      if (personMap.size > 0 && isNewOrFieldChanged('mentionTodos', mt, 'personId')) {
+        mt.personId = remapIdValue(mt.personId, personMap);
+      }
+      if (projMap.size > 0 && isNewOrFieldChanged('mentionTodos', mt, 'projectId')) {
+        mt.projectId = remapIdValue(mt.projectId, projMap);
+      }
+      if (itemMap.size > 0 && typeof mt.targetItemId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'targetItemId')) {
+        mt.targetItemId = remapIdValue(mt.targetItemId, itemMap);
+      }
+      if (meetingMap.size > 0 && typeof mt.meetingId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'meetingId')) {
+        mt.meetingId = remapIdValue(mt.meetingId, meetingMap);
+      }
+      if (typeof mt.sourceRefId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'sourceRefId')) {
+        if (mt.sourceKind === 'item_body' && itemMap.size > 0) {
+          mt.sourceRefId = remapIdValue(mt.sourceRefId, itemMap);
+        } else if (mt.sourceKind === 'meeting' && meetingMap.size > 0) {
+          mt.sourceRefId = remapIdValue(mt.sourceRefId, meetingMap);
+        } else if (mt.sourceKind === 'note' && noteMap.size > 0) {
+          mt.sourceRefId = remapIdValue(mt.sourceRefId, noteMap);
+        } else if (mt.sourceKind === 'risk' && riskMap.size > 0) {
+          mt.sourceRefId = remapIdValue(mt.sourceRefId, riskMap);
+        } else if (mt.sourceKind === 'signal' && signalMap.size > 0) {
+          mt.sourceRefId = remapIdValue(mt.sourceRefId, signalMap);
+        }
       }
     }
   }
@@ -678,6 +893,9 @@ function remapDesktopCloneReferences(
       return false;
     };
     for (const snap of nextClone.reportSnapshots as Array<Record<string, unknown>>) {
+      if (projMap.size > 0 && isNewOrFieldChanged('reportSnapshots', snap, 'reportProjectId')) {
+        snap.reportProjectId = remapIdValue(snap.reportProjectId, projMap);
+      }
       const snapId = typeof snap.id === 'string' ? snap.id : '';
       if (snapId && baseSnapIds.has(snapId)) continue;
       if (Array.isArray(snap.entries)) {
@@ -686,6 +904,8 @@ function remapDesktopCloneReferences(
           projectId: remapIdValue(e.projectId, projMap),
           itemId: remapIdValue(e.itemId, itemMap),
           personId: remapIdValue(e.personId, personMap),
+          ...(typeof e.worklogId === 'string' ? { worklogId: remapIdValue(e.worklogId, worklogMap) } : {}),
+          ...(typeof e.meetingId === 'string' ? { meetingId: remapIdValue(e.meetingId, meetingMap) } : {}),
         }));
       }
       if (snap.referenceIds && typeof snap.referenceIds === 'object') {
@@ -727,11 +947,34 @@ function mergeEntityArray(
   const seen = new Set<string>();
 
   // 1. Preserve CLI-added records (present in current DB, absent in base) — untouched!
+  const nextById = new Map(nextList.filter((r) => typeof r?.id === 'string').map((r) => [r.id as string, r]));
   for (const curr of currList) {
     const id = typeof curr?.id === 'string' ? curr.id : '';
     if (!id || seen.has(id)) continue;
     if (!baseById.has(id)) {
-      result.push(curr);
+      const next = nextById.get(id);
+      if (collectionKey === 'meetings' && next && curr.seriesId && curr.seriesId === next.seriesId &&
+          curr.occurrenceDate && curr.occurrenceDate === next.occurrenceDate) {
+        // Two windows opened the same occurrence before either saved. Keep a single
+        // identity for worklog links and preserve independently written content.
+        const combined: Record<string, unknown> = { ...curr, ...next };
+        for (const field of ['notesHtml', 'mediaFiles', 'candidates']) {
+          const values = [...(Array.isArray(curr[field]) ? curr[field] : []), ...(Array.isArray(next[field]) ? next[field] : [])];
+          const seenValues = new Set<string>();
+          combined[field] = values.filter((value) => {
+            const key = stableJson(value);
+            if (seenValues.has(key)) return false;
+            seenValues.add(key);
+            return true;
+          });
+        }
+        if (curr.transcriptSnippet && next.transcriptSnippet && curr.transcriptSnippet !== next.transcriptSnippet) {
+          combined.transcriptSnippet = `${curr.transcriptSnippet}\n\n${next.transcriptSnippet}`;
+        }
+        result.push(combined);
+      } else {
+        result.push(curr);
+      }
       seen.add(id);
     }
   }
@@ -806,6 +1049,7 @@ export function mergeWorkspacesThreeWay(
     'notes',
     'milestones',
     'risks',
+    'mentionTodos',
   ];
 
   const conflicts: MergeConflict[] = outConflicts ?? [];
@@ -833,7 +1077,13 @@ export function mergeWorkspacesThreeWay(
       const id = typeof next?.id === 'string' ? next.id : '';
       if (!id || baseIds.has(id)) continue;
       const curr = currById.get(id);
-      if (curr && stableJson(next) !== stableJson(curr)) {
+      const seriesId = key === 'meetings' && typeof next.seriesId === 'string' ? next.seriesId : '';
+      const baseSeriesExists = seriesId && baseIds.has(seriesId);
+      const currSeries = seriesId ? currById.get(seriesId) : undefined;
+      const nextSeries = seriesId ? nextList.find((row) => row.id === seriesId) : undefined;
+      const sameOccurrence = Boolean(seriesId && curr && curr.seriesId === seriesId && next.occurrenceDate &&
+        curr.occurrenceDate === next.occurrenceDate && (baseSeriesExists || (currSeries && nextSeries && stableJson(currSeries) === stableJson(nextSeries))));
+      if (curr && stableJson(next) !== stableJson(curr) && !sameOccurrence) {
         const meta = COLLECTION_PREFIX_MAP[key];
         const freshId =
           meta && allocateFreshId
@@ -844,6 +1094,20 @@ export function mergeWorkspacesThreeWay(
         next.id = freshId;
       }
     }
+    if (key === 'meetings') {
+      // A derived occurrence must follow its series even when its own ID did
+      // not collide; otherwise another series can later claim the old ID.
+      for (const occurrence of nextList) {
+        if (typeof occurrence.seriesId !== 'string' || typeof occurrence.occurrenceDate !== 'string') continue;
+        const newSeriesId = colRemap.get(occurrence.seriesId);
+        if (!newSeriesId) continue;
+        const oldId = `${occurrence.seriesId}@${occurrence.occurrenceDate}`;
+        if (occurrence.id !== oldId && occurrence.id !== colRemap.get(oldId)) continue;
+        const newId = `${newSeriesId}@${occurrence.occurrenceDate}`;
+        occurrence.id = newId;
+        colRemap.set(oldId, newId);
+      }
+    }
     if (colRemap.size > 0) {
       remappedByCollection.set(key, colRemap);
       if (outIdRemaps) {
@@ -852,13 +1116,132 @@ export function mergeWorkspacesThreeWay(
     }
   }
 
+  // Global MOD-* ID collision detection & remapping across all contracts' nested modules
+  const collectNestedModuleIds = (src: Record<string, unknown>): Set<string> => {
+    const ids = new Set<string>();
+    const contracts = Array.isArray(src.contracts) ? (src.contracts as Array<Record<string, unknown>>) : [];
+    for (const ct of contracts) {
+      const mods = Array.isArray(ct?.modules) ? (ct.modules as Array<Record<string, unknown>>) : [];
+      for (const mod of mods) {
+        if (typeof mod?.id === 'string' && mod.id) ids.add(mod.id);
+      }
+    }
+    return ids;
+  };
+  const baseModIds = collectNestedModuleIds(baseData);
+  const currModById = new Map<string, { contractId: string; mod: Record<string, unknown> }>();
+  for (const ct of (Array.isArray(currData.contracts) ? currData.contracts : []) as Array<Record<string, unknown>>) {
+    const ctId = typeof ct?.id === 'string' ? ct.id : '';
+    const mods = Array.isArray(ct?.modules) ? (ct.modules as Array<Record<string, unknown>>) : [];
+    for (const mod of mods) {
+      if (typeof mod?.id === 'string' && mod.id) {
+        currModById.set(mod.id, { contractId: ctId, mod });
+      }
+    }
+  }
+  const allUsedModIds = new Set<string>([...baseModIds, ...currModById.keys(), ...collectNestedModuleIds(nextClone)]);
+  const modRemap = new Map<string, string>();
+  const seenNextModIds = new Set<string>();
+  for (const ct of (Array.isArray(nextClone.contracts) ? nextClone.contracts : []) as Array<Record<string, unknown>>) {
+    const ctId = typeof ct?.id === 'string' ? ct.id : '';
+    const mods = Array.isArray(ct?.modules) ? (ct.modules as Array<Record<string, unknown>>) : [];
+    for (const mod of mods) {
+      const modId = typeof mod?.id === 'string' ? mod.id : '';
+      if (!modId) continue;
+      if (!baseModIds.has(modId)) {
+        const currEntry = currModById.get(modId);
+        const needsRemap =
+          (currEntry && (currEntry.contractId !== ctId || stableJson(mod) !== stableJson(currEntry.mod))) ||
+          seenNextModIds.has(modId);
+        if (needsRemap) {
+          const freshModId = allocateFreshId
+            ? allocateFreshId('MOD', [...allUsedModIds], 3)
+            : `${modId}-D${Date.now().toString(36).slice(-3)}`;
+          allUsedModIds.add(freshModId);
+          seenNextModIds.add(freshModId);
+          modRemap.set(modId, freshModId);
+          mod.id = freshModId;
+        } else {
+          seenNextModIds.add(modId);
+        }
+      } else {
+        seenNextModIds.add(modId);
+      }
+    }
+  }
+  if (modRemap.size > 0) {
+    remappedByCollection.set('contractModules', modRemap);
+    if (outIdRemaps) {
+      outIdRemaps.contractModules = Object.fromEntries(modRemap.entries());
+    }
+  }
+
   // Pass 2: Rewrite foreign keys strictly inside Desktop's `nextClone` (CLI's `currData` is 100% untouched!)
   remapDesktopCloneReferences(nextClone, baseData, remappedByCollection);
+
+  // A meeting occurrence can be materialized independently by two clients. Its
+  // candidate/media IDs are scoped to that meeting, so remap concurrent new
+  // collisions before combining the arrays and preserve their references.
+  const currentMeetings = new Map(((Array.isArray(currData.meetings) ? currData.meetings : []) as Array<Record<string, unknown>>).map((meeting) => [meeting.id, meeting]));
+  const baseMeetings = new Map(((Array.isArray(baseData.meetings) ? baseData.meetings : []) as Array<Record<string, unknown>>).map((meeting) => [meeting.id, meeting]));
+  const baseTodos = new Map(((Array.isArray(baseData.mentionTodos) ? baseData.mentionTodos : []) as Array<Record<string, unknown>>).map((todo) => [todo.id, todo]));
+  for (const meeting of (Array.isArray(nextClone.meetings) ? nextClone.meetings : []) as Array<Record<string, unknown>>) {
+    if (typeof meeting.id !== 'string') continue;
+    const current = currentMeetings.get(meeting.id);
+    if (!current) continue;
+    const base = baseMeetings.get(meeting.id);
+    for (const [field, remapCollection] of [['candidates', 'meetingCandidates'], ['mediaFiles', 'meetingMedia']] as const) {
+      const nextChildren = (Array.isArray(meeting[field]) ? meeting[field] : []) as Array<Record<string, unknown>>;
+      const currentChildren = (Array.isArray(current[field]) ? current[field] : []) as Array<Record<string, unknown>>;
+      const baseChildren = (Array.isArray(base?.[field]) ? base[field] : []) as Array<Record<string, unknown>>;
+      const baseIds = new Set(baseChildren.map((child) => child.id));
+      const currentById = new Map(currentChildren.map((child) => [child.id, child]));
+      const used = new Set([...nextChildren, ...currentChildren].map((child) => child.id));
+      for (const child of nextChildren) {
+        const oldId = child.id;
+        if (typeof oldId !== 'string' || baseIds.has(oldId)) continue;
+        const existing = currentById.get(oldId);
+        if (!existing || stableJson(existing) === stableJson(child)) continue;
+        let suffix = 1;
+        while (used.has(`${oldId}-D${suffix}`)) suffix += 1;
+        const newId = `${oldId}-D${suffix}`;
+        used.add(newId);
+        child.id = newId;
+        if (outIdRemaps) (outIdRemaps[remapCollection] ??= {})[`${meeting.id}|${oldId}`] = newId;
+        if (field === 'candidates') {
+          for (const todo of (Array.isArray(nextClone.mentionTodos) ? nextClone.mentionTodos : []) as Array<Record<string, unknown>>) {
+            if (todo.meetingId !== meeting.id || todo.sourceKind !== 'meeting' || stableJson(todo) === stableJson(baseTodos.get(todo.id))) continue;
+            if (todo.sourceRefId === oldId) todo.sourceRefId = newId;
+            else if (todo.sourceRefId === `cand:${oldId}`) todo.sourceRefId = `cand:${newId}`;
+          }
+        }
+      }
+    }
+  }
 
   // Pass 3: Merge all collections cleanly
   const merged: Record<string, unknown> = { ...currData };
   for (const key of arrayKeys) {
     merged[key] = mergeEntityArray(key, baseData[key], nextClone[key], currData[key], conflicts);
+  }
+
+  // Preserve the complete external version of a concurrently edited report as a
+  // visible conflict copy. Notifications alone are not a usable rich-text backup.
+  const reportConflictIds = new Set(conflicts
+    .filter((entry) => entry.collection === 'reportSnapshots' && entry.field.startsWith('report'))
+    .map((entry) => entry.id));
+  if (reportConflictIds.size && Array.isArray(currData.reportSnapshots) && Array.isArray(merged.reportSnapshots)) {
+    const reports = merged.reportSnapshots as Array<Record<string, unknown>>;
+    for (const original of currData.reportSnapshots as Array<Record<string, unknown>>) {
+      if (typeof original.id !== 'string' || !reportConflictIds.has(original.id)) continue;
+      reports.unshift({
+        ...original,
+        id: `REPORT-CONFLICT-${crypto.randomUUID()}`,
+        reportTitle: `${String(original.reportTitle ?? original.period ?? '报告')}（外部修改冲突副本）`,
+        reportUpdatedAt: new Date().toISOString(),
+        isFreeReport: true,
+      });
+    }
   }
 
   for (const scalarKey of ['theme', 'tabs', 'activeTabId', 'hoursPerDay', 'workspaceConfig']) {
@@ -881,6 +1264,7 @@ export function mergeWorkspacesThreeWay(
   const wlById = new Map<string, Record<string, unknown>>();
   for (const wl of mergedWorklogs) {
     if (typeof wl.id === 'string') wlById.set(wl.id, wl);
+    if (wl.entryType === 'planned' || wl.entryType === 'prefill') continue;
     const pid = typeof wl.projectId === 'string' ? wl.projectId : '';
     const h = typeof wl.hours === 'number' && Number.isFinite(wl.hours) ? wl.hours : 0;
     if (pid && h > 0) hoursByProj.set(pid, (hoursByProj.get(pid) ?? 0) + h);
@@ -1004,6 +1388,27 @@ export function mergeWorkspacesThreeWay(
       }
     }
   }
+  let maxMergedModNum = seqMerged.MOD ?? 0;
+  const mergedModRe = /^MOD-(\d+)$/;
+  if (Array.isArray(merged.contracts)) {
+    for (const ct of merged.contracts) {
+      const mods = (ct as { modules?: unknown })?.modules;
+      if (!Array.isArray(mods)) continue;
+      for (const mod of mods) {
+        const id = (mod as { id?: unknown })?.id;
+        if (typeof id === 'string') {
+          const m = mergedModRe.exec(id);
+          if (m) {
+            const n = Number(m[1]);
+            if (n > maxMergedModNum) maxMergedModNum = n;
+          }
+        }
+      }
+    }
+  }
+  if (maxMergedModNum > 0) {
+    seqMerged.MOD = Math.max(seqMerged.MOD ?? 0, maxMergedModNum);
+  }
   merged.idSequences = seqMerged;
   return merged;
 }
@@ -1011,9 +1416,10 @@ export function mergeWorkspacesThreeWay(
 export function saveWorkspaceSafe(
   db: DatabaseSync,
   rawData: unknown,
-  options?: { baseRevision?: number; baseSnapshot?: unknown }
+  options?: { baseRevision?: number; baseSnapshot?: unknown; expectedWorkspaceUid?: string }
 ): {
   revision: number;
+  workspaceUid: string;
   merged: boolean;
   conflicts: MergeConflict[];
   idRemaps?: Record<string, Record<string, string>>;
@@ -1026,8 +1432,28 @@ export function saveWorkspaceSafe(
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertDatabaseNotRetired(db);
     const currentRev = getDbRevision(db);
     const initialized = getMeta(db, 'initialized') === '1';
+    const currentDbUid = (getMeta(db, 'workspace_uid') || '').trim();
+    const optExpectedUid =
+      typeof options?.expectedWorkspaceUid === 'string' ? options.expectedWorkspaceUid.trim() : '';
+    const snapExpectedUid =
+      options?.baseSnapshot &&
+      typeof options.baseSnapshot === 'object' &&
+      typeof (options.baseSnapshot as Record<string, unknown>).workspaceUid === 'string'
+        ? String((options.baseSnapshot as Record<string, unknown>).workspaceUid).trim()
+        : '';
+    const payloadExpectedUid = typeof nextData.workspaceUid === 'string' ? nextData.workspaceUid.trim() : '';
+    const expectedUid = optExpectedUid || snapExpectedUid || payloadExpectedUid;
+    if (initialized && currentDbUid && !expectedUid) {
+      throw new Error('保存请求缺少工作区实例身份，已拒绝写入；请重新读取工作区后重试。');
+    }
+    if (initialized && currentDbUid && expectedUid && expectedUid !== currentDbUid) {
+      throw new Error(
+        `工作区实例身份已变更（当前数据库 ${currentDbUid} 与待写入快照 ${expectedUid} 不属于同一工作区，可能刚完成导入替换或清空重置），已拒绝跨工作区写入或合并。`
+      );
+    }
     const hasConflict =
       initialized &&
       typeof options?.baseRevision === 'number' &&
@@ -1082,19 +1508,21 @@ export function saveWorkspaceSafe(
     writeWorkspaceTablesInTx(db, finalData);
     const nextRev = currentRev + 1;
     setMeta(db, 'revision', String(nextRev));
+    const authoritativeUid = (getMeta(db, 'workspace_uid') || '').trim();
     db.exec('COMMIT');
 
     if (merged) {
       const fresh = readWorkspaceFromDb(db);
       return {
         revision: nextRev,
+        workspaceUid: authoritativeUid,
         merged: true,
         conflicts,
         ...(Object.keys(idRemaps).length > 0 ? { idRemaps } : {}),
-        data: fresh ?? { ...finalData, revision: nextRev },
+        data: fresh ?? { ...finalData, workspaceUid: authoritativeUid, revision: nextRev },
       };
     }
-    return { revision: nextRev, merged: false, conflicts: [] };
+    return { revision: nextRev, workspaceUid: authoritativeUid, merged: false, conflicts: [] };
   } catch (error) {
     try {
       db.exec('ROLLBACK');
@@ -1113,6 +1541,7 @@ export function writeWorkspaceToDb(db: DatabaseSync, rawData: unknown): number {
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertDatabaseNotRetired(db);
     writeWorkspaceTablesInTx(db, data);
     const nextRev = getDbRevision(db) + 1;
     setMeta(db, 'revision', String(nextRev));
@@ -1143,6 +1572,7 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
       'notes',
       'milestones',
       'risks',
+      'mention_todos',
     ];
     for (const t of tables) {
       db.exec(`DELETE FROM ${t}`);
@@ -1338,6 +1768,23 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
       });
     }
 
+    const insertMentionTodo = db.prepare(
+      'INSERT INTO mention_todos(id, person_id, project_id, status, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
+    );
+    if (Array.isArray(data.mentionTodos)) {
+      data.mentionTodos.forEach((mt, idx) => {
+        const obj = mt as Record<string, unknown>;
+        insertMentionTodo.run(
+          String(obj.id || `MTD-${idx + 1}`),
+          String(obj.personId || ''),
+          String(obj.projectId || ''),
+          String(obj.status || 'pending'),
+          idx,
+          JSON.stringify(obj)
+        );
+      });
+    }
+
     if (data.workspaceConfig && typeof data.workspaceConfig === 'object') {
       setMeta(db, 'workspace_config', JSON.stringify(data.workspaceConfig));
     }
@@ -1352,6 +1799,14 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
         hoursPerDay: typeof data.hoursPerDay === 'number' && data.hoursPerDay > 0 ? data.hoursPerDay : 8,
       })
     );
+    const existingWorkspaceUid = getMeta(db, 'workspace_uid');
+    if (!existingWorkspaceUid || !existingWorkspaceUid.trim()) {
+      const uid =
+        typeof data.workspaceUid === 'string' && data.workspaceUid.trim()
+          ? data.workspaceUid.trim()
+          : generateWorkspaceUid();
+      setMeta(db, 'workspace_uid', uid);
+    }
     setMeta(db, 'initialized', '1');
     setMeta(db, 'updated_at', new Date().toISOString());
     syncSequencesFromData(db, data);
@@ -1361,10 +1816,18 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
   if (getMeta(db, 'initialized') !== '1') {
     return null;
   }
+  const tableExists = (table: string): boolean => {
+    const row = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table) as { name?: string } | undefined;
+    return row?.name === table;
+  };
   const readRows = (table: string): unknown[] =>
-    (db.prepare(`SELECT payload FROM ${table} ORDER BY sort_order ASC`).all() as Array<{ payload: string }>).map((r) =>
-      JSON.parse(r.payload)
-    );
+    tableExists(table)
+      ? (db.prepare(`SELECT payload FROM ${table} ORDER BY sort_order ASC`).all() as Array<{ payload: string }>).map((r) =>
+          JSON.parse(r.payload)
+        )
+      : [];
 
   let uiState: Record<string, unknown> = {};
   try {
@@ -1391,11 +1854,73 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
     seqMap[row.key.slice(4)] = Number(row.value) || 0;
   }
 
+  const isStrictYmd = (val: unknown): val is string =>
+    typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim().slice(0, 10));
+
   const workItems = readRows('work_items').map((row) => {
     if (!row || typeof row !== 'object') return row;
     const item = row as Record<string, unknown>;
+    const rawType = typeof item.type === 'string' ? item.type : '';
+    let canonicalType: '需求' | '任务' = rawType === '需求' ? '需求' : '任务';
+    let legacyType = typeof item.legacyType === 'string' && item.legacyType ? item.legacyType : undefined;
+    let riskFlag = item.riskFlag;
+
+    if (rawType === '专项') {
+      canonicalType = '需求';
+      legacyType = legacyType || '专项';
+    } else if (rawType === '问题' || rawType === '风险') {
+      canonicalType = '任务';
+      legacyType = legacyType || rawType;
+      if (riskFlag === undefined) riskFlag = true;
+    } else if (rawType === '行动项') {
+      canonicalType = '任务';
+      legacyType = legacyType || '行动项';
+    } else if (rawType && rawType !== '需求' && rawType !== '任务') {
+      canonicalType = '任务';
+      legacyType = legacyType || rawType;
+    }
+
+    const dueDate =
+      item.dueDate !== undefined
+        ? item.dueDate
+        : isStrictYmd(item.endDate)
+          ? item.endDate.slice(0, 10)
+          : isStrictYmd(item.plannedAt)
+            ? item.plannedAt.slice(0, 10)
+            : '';
+
+    const contractRefObj =
+      item.contractRef && typeof item.contractRef === 'object'
+        ? (item.contractRef as Record<string, unknown>)
+        : null;
+    const contractId =
+      typeof item.contractId === 'string'
+        ? item.contractId
+        : typeof contractRefObj?.contractId === 'string'
+          ? contractRefObj.contractId
+          : '';
+    const contractModuleId = typeof item.contractModuleId === 'string' ? item.contractModuleId : '';
+    const attributionMode =
+      item.attributionMode === 'inherit' || item.attributionMode === 'unassigned' || item.attributionMode === 'custom'
+        ? item.attributionMode
+        : undefined;
+    const contractScope =
+      item.contractScope === 'in' || item.contractScope === 'out' ? item.contractScope : undefined;
+    const itemBase = { ...item };
+    delete itemBase.contractScope;
+    delete itemBase.attributionMode;
+
     return {
-      ...item,
+      ...itemBase,
+      type: canonicalType,
+      ...(legacyType ? { legacyType } : {}),
+      parentId: item.parentId ?? null,
+      dueDate,
+      ...(attributionMode ? { attributionMode } : {}),
+      contractId,
+      contractModuleId,
+      ...(contractScope ? { contractScope } : {}),
+      ...(riskFlag !== undefined ? { riskFlag: Boolean(riskFlag) } : {}),
       relatedProjectIds: Array.isArray(item.relatedProjectIds) ? item.relatedProjectIds : [],
       sources: Array.isArray(item.sources) ? item.sources : [],
       actions: Array.isArray(item.actions) ? item.actions : [],
@@ -1404,20 +1929,48 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
     };
   });
 
+  const contracts = readRows('contracts').map((row) => {
+    if (!row || typeof row !== 'object') return row;
+    const contract = row as Record<string, unknown>;
+    const modules = Array.isArray(contract.modules)
+      ? contract.modules.map((mod) => {
+          if (!mod || typeof mod !== 'object') return mod;
+          const m = mod as Record<string, unknown>;
+          const codeSource = m.codeSource === 'explicit' || m.codeSource === 'auto' ? m.codeSource : undefined;
+          const modBase = { ...m };
+          delete modBase.codeSource;
+          return {
+            ...modBase,
+            ...(codeSource ? { codeSource } : {}),
+          };
+        })
+      : [];
+    return {
+      ...contract,
+      modules,
+    };
+  });
+
+  const wsUid = getMeta(db, 'workspace_uid') || '';
+  const wsUidRotated = getMeta(db, 'workspace_uid_rotated') === '1';
+
   return {
+    workspaceUid: wsUid,
+    workspaceUidRotated: wsUidRotated,
     projects: readRows('projects'),
     people: readRows('people'),
     workItems,
     signals: readRows('signals'),
     meetings: readRows('meetings'),
     files: readRows('files'),
-    contracts: readRows('contracts'),
+    contracts,
     worklogs: readRows('worklogs'),
     reportSnapshots: readRows('report_snapshots'),
     notifications: readRows('notifications'),
     notes: readRows('notes'),
     milestones: readRows('milestones'),
     risks: readRows('risks'),
+    mentionTodos: readRows('mention_todos'),
     workspaceConfig,
     theme: uiState.theme === 'dark' ? 'dark' : 'light',
     tabs: Array.isArray(uiState.tabs) ? uiState.tabs : undefined,
@@ -1462,13 +2015,22 @@ export function runDailyBackupIfNeeded(dataDir: string, db: DatabaseSync, keepCo
 
 function normalizeComparePath(p: string): string {
   const resolved = path.resolve(p);
-  let real = resolved;
+  let cursor = resolved;
+  const trailing: string[] = [];
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    trailing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let baseReal = cursor;
   try {
-    if (fs.existsSync(resolved)) real = fs.realpathSync(resolved);
+    if (fs.existsSync(cursor)) baseReal = fs.realpathSync(cursor);
   } catch {
     // Fall back to lexical resolved path when realpath cannot be read
   }
-  return process.platform === 'darwin' || process.platform === 'win32' ? real.toLowerCase() : real;
+  const combined = trailing.length > 0 ? path.join(baseReal, ...trailing) : baseReal;
+  return process.platform === 'darwin' || process.platform === 'win32' ? combined.toLowerCase() : combined;
 }
 
 function getActiveMainDbPath(db: DatabaseSync): string {
@@ -1481,7 +2043,62 @@ function getActiveMainDbPath(db: DatabaseSync): string {
   }
 }
 
-export function exportDatabaseBackup(db: DatabaseSync, targetFilePath: string): void {
+export function assertDatabaseNotRetired(db: DatabaseSync, explicitDbPath?: string): void {
+  const pendingMigration = getMeta(db, 'migration_pending');
+  if (pendingMigration) {
+    throw new Error(`数据库目录迁移尚未完成（${pendingMigration}），已阻止对目标库写入，请先恢复迁移。`);
+  }
+  const migratedTo = getMeta(db, 'migrated_to_db_path');
+  const trimmedTarget = typeof migratedTo === 'string' ? migratedTo.trim() : '';
+  if (!trimmedTarget) return;
+  const curPath =
+    (typeof explicitDbPath === 'string' && explicitDbPath.trim() ? explicitDbPath.trim() : '') ||
+    getActiveMainDbPath(db);
+  if (!curPath || normalizeComparePath(trimmedTarget) !== normalizeComparePath(curPath)) {
+    throw new Error(
+      `当前数据库已迁移至新目录（${trimmedTarget}）并退役，为防止数据分叉已拒绝在旧副本上执行写入、重置或再次迁移。`
+    );
+  }
+}
+
+function markMigrationTargetPending(dbPath: string, journalPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE');
+    setMeta(db, 'migration_pending', path.resolve(journalPath));
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
+
+export function activateMigrationTarget(dbPath: string, journalPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  let inTx = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    inTx = true;
+    const pending = getMeta(db, 'migration_pending');
+    if (pending && normalizeComparePath(pending) !== normalizeComparePath(journalPath)) {
+      throw new Error('目标数据库属于另一项未完成的迁移，已阻止切换。');
+    }
+    if (pending) db.prepare("DELETE FROM meta WHERE key = 'migration_pending' AND value = ?").run(pending);
+    db.exec('COMMIT');
+    inTx = false;
+  } finally {
+    if (inTx) {
+      try { db.exec('ROLLBACK'); } catch { /* retain recovery journal */ }
+    }
+    db.close();
+  }
+}
+
+export function exportDatabaseBackup(
+  db: DatabaseSync,
+  targetFilePath: string,
+  options?: { overwrite?: boolean }
+): void {
+  const allowOverwrite = options?.overwrite !== false;
   const resolvedTarget = path.resolve(targetFilePath);
   const activePath = getActiveMainDbPath(db);
   if (activePath) {
@@ -1494,18 +2111,623 @@ export function exportDatabaseBackup(db: DatabaseSync, targetFilePath: string): 
 
   const targetDir = path.dirname(resolvedTarget);
   fs.mkdirSync(targetDir, { recursive: true });
-  const tempTarget = path.join(targetDir, `.pmbook-backup-tmp-${process.pid}-${Date.now()}.db`);
+  const tempTarget = path.join(
+    targetDir,
+    `.pmbook-backup-tmp-${process.pid}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.db`
+  );
   const escaped = tempTarget.replace(/'/g, "''");
+  let targetCommitted = false;
   try {
     db.exec(`VACUUM INTO '${escaped}'`);
-    fs.renameSync(tempTarget, resolvedTarget);
+    if (allowOverwrite) {
+      fs.renameSync(tempTarget, resolvedTarget);
+      targetCommitted = true;
+    } else {
+      try {
+        fs.copyFileSync(tempTarget, resolvedTarget, fs.constants.COPYFILE_EXCL);
+        targetCommitted = true;
+      } catch (copyErr) {
+        if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error(`目标路径已存在数据库文件，为防止覆盖已有数据已中止操作：${resolvedTarget}`, {
+            cause: copyErr,
+          });
+        }
+        throw copyErr;
+      }
+    }
+    if (targetCommitted && !allowOverwrite) {
+      try {
+        fs.unlinkSync(tempTarget);
+      } catch (cleanupErr) {
+        console.warn('清理临时备份文件失败（目标数据库备份已完成落盘）:', cleanupErr);
+      }
+    }
   } catch (err) {
+    if (targetCommitted) {
+      return;
+    }
     try {
       if (fs.existsSync(tempTarget)) fs.unlinkSync(tempTarget);
     } catch {
       // Best-effort temp backup file cleanup
     }
     throw err;
+  }
+}
+
+export function migrateActiveDatabaseToDirectory(params: {
+  activeProdDb: DatabaseSync;
+  oldDir: string;
+  newDir: string;
+  homeDir?: string;
+  commitSettingsSwitch: () => void;
+}): { newDbPath: string; migratedSample: boolean } {
+  const { activeProdDb, oldDir, newDir, homeDir, commitSettingsSwitch } = params;
+  const resolvedOldDir = path.resolve(oldDir);
+  const resolvedNewDir = path.resolve(newDir);
+  const journalDir =
+    typeof homeDir === 'string' && homeDir.trim() ? path.resolve(homeDir.trim()) : resolvedOldDir;
+  const journalPath = path.join(journalDir, DIR_MIGRATION_JOURNAL_FILENAME);
+  const oldProdDbPath = getDbPath(resolvedOldDir, false);
+  const newDbPath = getDbPath(resolvedNewDir, false);
+  const oldSamplePath = getDbPath(resolvedOldDir, true);
+  const newSamplePath = getDbPath(resolvedNewDir, true);
+  const prodCurrentPath = getActiveMainDbPath(activeProdDb) || oldProdDbPath;
+
+  assertDatabaseNotRetired(activeProdDb, prodCurrentPath);
+
+  if (fs.existsSync(newDbPath)) {
+    throw new Error(
+      '目标目录已存在 pmbook.db 数据库文件。为防止覆盖已有数据，已取消迁移；请选择空目录或先移走目标目录中的旧库。'
+    );
+  }
+  if (fs.existsSync(oldSamplePath) && fs.existsSync(newSamplePath)) {
+    throw new Error('目标目录已存在 pmbook-sample.db 文件，为防止覆盖已取消迁移。');
+  }
+
+  const readDataVersion = (dbConn: DatabaseSync): number => {
+    const row = dbConn.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined;
+    return typeof row?.data_version === 'number' ? row.data_version : Number(row?.data_version ?? 0) || 0;
+  };
+
+  const cleanupExportedDb = (dbFilePath: string): void => {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const candidate = `${dbFilePath}${suffix}`;
+      try {
+        if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+      } catch {
+        // Best-effort rollback cleanup of uncommitted migrated database file
+      }
+    }
+  };
+
+  fs.mkdirSync(resolvedNewDir, { recursive: true });
+  const stagingToken = `${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  const stagingProdPath = path.join(resolvedNewDir, `.pmbook-dirmig-prod-${stagingToken}.db`);
+  const stagingSamplePath = path.join(resolvedNewDir, `.pmbook-dirmig-sample-${stagingToken}.db`);
+
+  let createdStagingProd = false;
+  let createdStagingSample = false;
+  let createdNewDbFile = false;
+  let createdNewSampleFile = false;
+  let journalWritten = false;
+  let inProdTx = false;
+  let inSampleTx = false;
+  let oldSampleDb: DatabaseSync | null = null;
+  let prodTombstoneCommitted = false;
+  let sampleTombstoneCommitted = false;
+  let settingsCommitted = false;
+  let migratedSample = false;
+
+  try {
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      assertDatabaseNotRetired(activeProdDb, prodCurrentPath);
+      const revBefore = getDbRevision(activeProdDb);
+      const dvBefore = readDataVersion(activeProdDb);
+      exportDatabaseBackup(activeProdDb, stagingProdPath, { overwrite: attempt > 1 });
+      createdStagingProd = true;
+      activeProdDb.exec('BEGIN IMMEDIATE');
+      inProdTx = true;
+      assertDatabaseNotRetired(activeProdDb, prodCurrentPath);
+      const revLocked = getDbRevision(activeProdDb);
+      const dvLocked = readDataVersion(activeProdDb);
+      if (revLocked === revBefore && dvLocked === dvBefore) {
+        break;
+      }
+      activeProdDb.exec('ROLLBACK');
+      inProdTx = false;
+    }
+
+    if (!inProdTx) {
+      throw new Error('当前数据库正有其他进程持续并发写入，为防止遗漏最新数据已中止目录迁移，请稍后重试。');
+    }
+
+    if (fs.existsSync(oldSamplePath)) {
+      if (fs.existsSync(newSamplePath)) {
+        throw new Error('目标目录已存在 pmbook-sample.db 文件，为防止覆盖已取消迁移。');
+      }
+      oldSampleDb = openDatabase(oldSamplePath);
+      assertDatabaseNotRetired(oldSampleDb, oldSamplePath);
+      for (let sampleAttempt = 1; sampleAttempt <= maxAttempts; sampleAttempt += 1) {
+        const sRevBefore = getDbRevision(oldSampleDb);
+        const sDvBefore = readDataVersion(oldSampleDb);
+        exportDatabaseBackup(oldSampleDb, stagingSamplePath, { overwrite: sampleAttempt > 1 });
+        createdStagingSample = true;
+        oldSampleDb.exec('BEGIN IMMEDIATE');
+        inSampleTx = true;
+        assertDatabaseNotRetired(oldSampleDb, oldSamplePath);
+        const sRevLocked = getDbRevision(oldSampleDb);
+        const sDvLocked = readDataVersion(oldSampleDb);
+        if (sRevLocked === sRevBefore && sDvLocked === sDvBefore) {
+          break;
+        }
+        oldSampleDb.exec('ROLLBACK');
+        inSampleTx = false;
+      }
+      if (!inSampleTx) {
+        throw new Error('示例数据库正有其他进程持续并发写入，为防止遗漏最新数据已中止目录迁移，请稍后重试。');
+      }
+    }
+
+    // Published targets remain fenced until their configuration switch commits.
+    markMigrationTargetPending(stagingProdPath, journalPath);
+    if (oldSampleDb && inSampleTx) markMigrationTargetPending(stagingSamplePath, journalPath);
+
+    // Materialize final target database files via single-shot kernel-exclusive COPYFILE_EXCL
+    try {
+      fs.copyFileSync(stagingProdPath, newDbPath, fs.constants.COPYFILE_EXCL);
+      createdNewDbFile = true;
+    } catch (copyErr) {
+      if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        throw new Error('目标目录已存在 pmbook.db（或并发创建了同名库），为防止覆盖已取消迁移', {
+          cause: copyErr,
+        });
+      }
+      throw copyErr;
+    }
+    cleanupExportedDb(stagingProdPath);
+    createdStagingProd = false;
+
+    if (oldSampleDb && inSampleTx) {
+      try {
+        fs.copyFileSync(stagingSamplePath, newSamplePath, fs.constants.COPYFILE_EXCL);
+        createdNewSampleFile = true;
+      } catch (copyErr) {
+        if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error('目标目录已存在 pmbook-sample.db（或并发创建了同名库），为防止覆盖已取消迁移', {
+            cause: copyErr,
+          });
+        }
+        throw copyErr;
+      }
+      cleanupExportedDb(stagingSamplePath);
+      createdStagingSample = false;
+    }
+
+    // Phase A: Write crash-recovery migration intent journal atomically before committing oldDb tombstones
+    fs.mkdirSync(journalDir, { recursive: true });
+    const journalPayload: DirMigrationJournal = {
+      phase: 'prepared',
+      homeDir: journalDir,
+      oldDir: resolvedOldDir,
+      newDir: resolvedNewDir,
+      oldProdDbPath,
+      newProdDbPath: newDbPath,
+      oldSampleDbPath: oldSamplePath,
+      newSampleDbPath: newSamplePath,
+      hasSample: Boolean(oldSampleDb),
+      startedAt: new Date().toISOString(),
+    };
+    const journalTmpPath = `${journalPath}.tmp-${stagingToken}`;
+    try {
+      fs.writeFileSync(journalTmpPath, JSON.stringify(journalPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
+      try {
+        if (process.platform !== 'win32') fs.chmodSync(journalTmpPath, 0o600);
+      } catch {
+        // Best-effort permission lock
+      }
+      fs.renameSync(journalTmpPath, journalPath);
+      journalWritten = true;
+    } finally {
+      try {
+        if (fs.existsSync(journalTmpPath)) fs.unlinkSync(journalTmpPath);
+      } catch {
+        // Ignore temp journal cleanup error
+      }
+    }
+
+    // Phase B: Commit migrated_to_db_path tombstone on activeProdDb (and oldSampleDb) FIRST
+    setMeta(activeProdDb, 'migrated_to_db_path', path.resolve(newDbPath));
+    if (oldSampleDb && inSampleTx) {
+      setMeta(oldSampleDb, 'migrated_to_db_path', path.resolve(newSamplePath));
+    }
+
+    // Retire the sample first. If the process crashes between commits, production
+    // is still authoritative and recovery can safely undo the sample tombstone.
+    // Committing production first would let an old sample connection write into
+    // an unfenced database after the crash, losing that write on roll-forward.
+    if (oldSampleDb && inSampleTx) {
+      oldSampleDb.exec('COMMIT');
+      inSampleTx = false;
+      sampleTombstoneCommitted = true;
+      migratedSample = true;
+    }
+
+    activeProdDb.exec('COMMIT');
+    inProdTx = false;
+    prodTombstoneCommitted = true;
+
+    // Phase C: Switch settings to newDir and remove completed intent journal
+    commitSettingsSwitch();
+    settingsCommitted = true;
+
+    activateMigrationTarget(newDbPath, journalPath);
+    if (migratedSample) activateMigrationTarget(newSamplePath, journalPath);
+
+    if (journalWritten) {
+      try {
+        if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+      } catch (cleanupJournalErr) {
+        console.warn('清理目录迁移意向日志失败（目录迁移已完成）:', cleanupJournalErr);
+      }
+    }
+
+    return { newDbPath, migratedSample };
+  } catch (err) {
+    if (oldSampleDb && inSampleTx) {
+      try {
+        oldSampleDb.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+      inSampleTx = false;
+    }
+    if (inProdTx) {
+      try {
+        activeProdDb.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+      inProdTx = false;
+    }
+    if (!prodTombstoneCommitted && !settingsCommitted) {
+      let sampleRestored = !sampleTombstoneCommitted;
+      if (sampleTombstoneCommitted && oldSampleDb) {
+        try {
+          oldSampleDb.exec('BEGIN IMMEDIATE');
+          oldSampleDb.prepare("DELETE FROM meta WHERE key = 'migrated_to_db_path' AND value = ?")
+            .run(path.resolve(newSamplePath));
+          oldSampleDb.exec('COMMIT');
+          sampleRestored = true;
+        } catch {
+          try { oldSampleDb.exec('ROLLBACK'); } catch { /* recovery retains the journal */ }
+        }
+      }
+      if (sampleRestored) {
+        if (createdNewSampleFile) {
+          cleanupExportedDb(newSamplePath);
+        }
+        if (createdNewDbFile) {
+          cleanupExportedDb(newDbPath);
+        }
+        if (journalWritten) {
+          try {
+            if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+          } catch {
+            // Ignore journal cleanup error
+          }
+        }
+      }
+    }
+    // Once production is retired, never undo its marker or delete its destination:
+    // the settings callback may have committed before throwing. The durable
+    // journal lets the next operation finish the switch safely.
+    throw err;
+  } finally {
+    if (createdStagingSample) {
+      cleanupExportedDb(stagingSamplePath);
+    }
+    if (createdStagingProd) {
+      cleanupExportedDb(stagingProdPath);
+    }
+    if (oldSampleDb) {
+      if (inSampleTx) {
+        try {
+          oldSampleDb.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+      }
+      try {
+        oldSampleDb.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+    if (inProdTx) {
+      try {
+        activeProdDb.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+    }
+  }
+}
+
+/**
+ * Replaces the workspace contents of an existing target SQLite database in place
+ * (preserving its exact file inode and WAL/SHM coordination for any open connections).
+ */
+export function replaceDatabaseContentsInPlace(params: {
+  targetDbPath: string;
+  validatedSourceDbPath: string;
+  currentBackupPath: string;
+}): { previousRevision: number; newRevision: number; workspaceUid: string } {
+  const { targetDbPath, validatedSourceDbPath, currentBackupPath } = params;
+  let importedData: Record<string, unknown> | null;
+  let importedRev: number;
+
+  let sourceDb: DatabaseSync | null = null;
+  try {
+    sourceDb = new DatabaseSync(validatedSourceDbPath, { readOnly: true });
+    importedData = readWorkspaceFromDb(sourceDb);
+    importedRev = getDbRevision(sourceDb);
+  } finally {
+    if (sourceDb) {
+      try {
+        sourceDb.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+
+  if (!importedData || typeof importedData !== 'object') {
+    throw new Error('导入源数据库工作区数据无效或尚未初始化。');
+  }
+
+  const backupExistedBefore = fs.existsSync(currentBackupPath);
+  let createdBackup = false;
+  let targetDb: DatabaseSync | null = null;
+  let inTx = false;
+  try {
+    targetDb = openDatabase(targetDbPath);
+    targetDb.exec('PRAGMA busy_timeout = 5000;');
+    assertDatabaseNotRetired(targetDb, targetDbPath);
+
+    let revLocked = 0;
+    let lockConsistentWithBackup = false;
+    const readDataVersion = (dbConn: DatabaseSync): number => {
+      const row = dbConn.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined;
+      return typeof row?.data_version === 'number' ? row.data_version : Number(row?.data_version ?? 0) || 0;
+    };
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      assertDatabaseNotRetired(targetDb, targetDbPath);
+      const revBefore = getDbRevision(targetDb);
+      const dvBefore = readDataVersion(targetDb);
+      if (fs.existsSync(currentBackupPath)) fs.unlinkSync(currentBackupPath);
+      exportDatabaseBackup(targetDb, currentBackupPath);
+      createdBackup = true;
+      targetDb.exec('BEGIN IMMEDIATE');
+      inTx = true;
+      assertDatabaseNotRetired(targetDb, targetDbPath);
+      revLocked = getDbRevision(targetDb);
+      const dvLocked = readDataVersion(targetDb);
+      if (revLocked === revBefore && dvLocked === dvBefore) {
+        lockConsistentWithBackup = true;
+        break;
+      }
+      targetDb.exec('ROLLBACK');
+      inTx = false;
+    }
+
+    if (!lockConsistentWithBackup) {
+      throw new Error('当前数据库正有其他进程持续并发写入，为确保导入前备份完整无损，已中止本次替换，请稍后重试。');
+    }
+
+    if (!importedData.workspaceConfig) {
+      targetDb.exec("DELETE FROM meta WHERE key = 'workspace_config'");
+    }
+    writeWorkspaceTablesInTx(targetDb, importedData);
+    const nextWorkspaceUid = generateWorkspaceUid();
+    setMeta(targetDb, 'workspace_uid', nextWorkspaceUid);
+    setMeta(targetDb, 'workspace_uid_rotated', '1');
+    const nextRev = Math.max(revLocked, importedRev) + 1;
+    setMeta(targetDb, 'revision', String(nextRev));
+    setMeta(targetDb, 'initialized', '1');
+    targetDb.exec('COMMIT');
+    inTx = false;
+
+    return { previousRevision: revLocked, newRevision: nextRev, workspaceUid: nextWorkspaceUid };
+  } catch (err) {
+    if (createdBackup && !backupExistedBefore) {
+      try {
+        if (fs.existsSync(currentBackupPath)) fs.unlinkSync(currentBackupPath);
+      } catch {
+        // Best-effort cleanup of backup created for an aborted replacement
+      }
+    }
+    throw err;
+  } finally {
+    if (targetDb) {
+      if (inTx) {
+        try {
+          targetDb.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+      }
+      try {
+        targetDb.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+/**
+ * Resets workspace tables in place within a single transaction (preserving the exact file inode
+ * and WAL/SHM coordination for any open connections). When a backup path is requested for an
+ * initialized database, aborts immediately without modifying the database if backup fails.
+ */
+export function resetDatabaseContentsInPlace(params: {
+  targetDbPath: string;
+  currentBackupPath?: string;
+  emptyWorkspace?: Record<string, unknown>;
+}): { previousRevision: number; newRevision: number; workspaceUid: string; backupPath?: string } {
+  const { targetDbPath, currentBackupPath, emptyWorkspace } = params;
+  const emptyData: Record<string, unknown> =
+    emptyWorkspace && typeof emptyWorkspace === 'object'
+      ? emptyWorkspace
+      : {
+          projects: [],
+          people: [
+            {
+              id: 'U-ME',
+              name: '我',
+              short: '我',
+              title: '项目经理',
+              dept: '项目组',
+              capacityHours: 40,
+              tags: [],
+            },
+          ],
+          workItems: [],
+          signals: [],
+          meetings: [],
+          files: [],
+          contracts: [],
+          worklogs: [],
+          reportSnapshots: [],
+          notifications: [],
+          notes: [],
+          milestones: [],
+          risks: [],
+          mentionTodos: [],
+          theme: 'light',
+          tabs: [{ id: 'T-1', title: '全局驾驶舱', route: 'cockpit', projectId: null, closable: false }],
+          activeTabId: 'T-1',
+          hoursPerDay: 8,
+        };
+
+  let targetDb: DatabaseSync | null = null;
+  let inTx = false;
+  let finalBackupPath: string | undefined;
+
+  try {
+    targetDb = openDatabase(targetDbPath);
+    targetDb.exec('PRAGMA busy_timeout = 5000;');
+    assertDatabaseNotRetired(targetDb, targetDbPath);
+    const wasInitialized = getMeta(targetDb, 'initialized') === '1';
+
+    let revLocked = 0;
+    if (currentBackupPath && wasInitialized) {
+      let lockConsistentWithBackup = false;
+      const parsedBackup = path.parse(currentBackupPath);
+      const makeCandidatePath = (idx: number): string =>
+        idx === 0
+          ? currentBackupPath
+          : path.join(parsedBackup.dir, `${parsedBackup.name}-${idx}${parsedBackup.ext || '.db'}`);
+      const readDataVersion = (dbConn: DatabaseSync): number => {
+        const row = dbConn.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined;
+        return typeof row?.data_version === 'number' ? row.data_version : Number(row?.data_version ?? 0) || 0;
+      };
+
+      const maxAttempts = 5;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        assertDatabaseNotRetired(targetDb, targetDbPath);
+        const revBefore = getDbRevision(targetDb);
+        const dvBefore = readDataVersion(targetDb);
+
+        if (!finalBackupPath) {
+          for (let idx = 0; idx < 1000; idx += 1) {
+            const candidate = makeCandidatePath(idx);
+            if (fs.existsSync(candidate)) continue;
+            try {
+              exportDatabaseBackup(targetDb, candidate, { overwrite: false });
+              finalBackupPath = candidate;
+              break;
+            } catch (backupErr) {
+              if ((backupErr as { cause?: { code?: string } })?.cause?.code === 'EEXIST') {
+                continue;
+              }
+              throw backupErr;
+            }
+          }
+          if (!finalBackupPath) {
+            throw new Error(`无法为清空前备份分配唯一文件路径：${currentBackupPath}`);
+          }
+        } else {
+          exportDatabaseBackup(targetDb, finalBackupPath, { overwrite: true });
+        }
+
+        targetDb.exec('BEGIN IMMEDIATE');
+        inTx = true;
+        assertDatabaseNotRetired(targetDb, targetDbPath);
+        revLocked = getDbRevision(targetDb);
+        const dvLocked = readDataVersion(targetDb);
+        if (revLocked === revBefore && dvLocked === dvBefore) {
+          lockConsistentWithBackup = true;
+          break;
+        }
+        targetDb.exec('ROLLBACK');
+        inTx = false;
+      }
+
+      if (!lockConsistentWithBackup) {
+        throw new Error('当前数据库正有其他进程持续并发写入，为确保清空前备份完整无损，已中止清空操作，请稍后重试。');
+      }
+    } else {
+      targetDb.exec('BEGIN IMMEDIATE');
+      inTx = true;
+      assertDatabaseNotRetired(targetDb, targetDbPath);
+      revLocked = getDbRevision(targetDb);
+    }
+
+    targetDb.exec("DELETE FROM meta WHERE key = 'workspace_config' OR key LIKE 'seq:%'");
+    writeWorkspaceTablesInTx(targetDb, emptyData);
+    const nextWorkspaceUid = generateWorkspaceUid();
+    setMeta(targetDb, 'workspace_uid', nextWorkspaceUid);
+    setMeta(targetDb, 'workspace_uid_rotated', '1');
+    const nextRev = revLocked + 1;
+    setMeta(targetDb, 'revision', String(nextRev));
+    setMeta(targetDb, 'initialized', '1');
+    targetDb.exec('COMMIT');
+    inTx = false;
+
+    return {
+      previousRevision: revLocked,
+      newRevision: nextRev,
+      workspaceUid: nextWorkspaceUid,
+      ...(finalBackupPath ? { backupPath: finalBackupPath } : {}),
+    };
+  } catch (err) {
+    if (finalBackupPath) {
+      try {
+        if (fs.existsSync(finalBackupPath)) fs.unlinkSync(finalBackupPath);
+      } catch {
+        // Best-effort cleanup of backup created for an aborted reset
+      }
+    }
+    throw err;
+  } finally {
+    if (targetDb) {
+      if (inTx) {
+        try {
+          targetDb.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback error
+        }
+      }
+      try {
+        targetDb.close();
+      } catch {
+        // Ignore close error
+      }
+    }
   }
 }
 

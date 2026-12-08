@@ -2,6 +2,7 @@ import type { BackupInfo } from '../electron/db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
+  RelocateWorkDirResult,
   ScanDirectoryResult,
   ScannedDiskFile,
   TrackedFileInput,
@@ -19,28 +20,45 @@ declare global {
       platform: NodeJS.Platform;
       getSettings(): Promise<Settings>;
       setSetting(key: SettingKey, value: boolean): Promise<Settings>;
-      loadWorkspace(options?: { sampleMode?: boolean }): Promise<{
+      loadWorkspace(options?: { sampleMode?: boolean; background?: boolean }): Promise<{
         data: unknown | null;
         storagePath: string;
         sampleMode: boolean;
         backups: BackupInfo[];
+        migrationError?: string;
+        migrationCandidates?: string[];
       }>;
       saveWorkspace(
         data: unknown,
-        options?: { sampleMode?: boolean; baseRevision?: number; baseSnapshot?: unknown }
+        options?: {
+          sampleMode?: boolean;
+          background?: boolean;
+          baseRevision?: number;
+          baseSnapshot?: unknown;
+          expectedWorkspaceUid?: string;
+        }
       ): Promise<{
         ok: boolean;
         savedAt: string;
         revision?: number;
+        workspaceUid?: string;
         merged?: boolean;
         conflicts?: Array<{ collection: string; id: string; field: string; cliValue?: unknown; desktopValue?: unknown }>;
         idRemaps?: Record<string, Record<string, string>>;
         data?: unknown;
       }>;
-      resetWorkspace(options?: { sampleMode?: boolean }): Promise<{ ok: boolean }>;
+      resetWorkspace(options?: {
+        sampleMode?: boolean;
+        emptyWorkspace?: unknown;
+      }): Promise<{ ok: boolean; revision?: number; workspaceUid?: string }>;
       exportDatabaseBackup(): Promise<{ filePath: string; backups: BackupInfo[] } | null>;
       listBackups(): Promise<BackupInfo[]>;
       migrateDbDir(): Promise<{ dbPath: string; migrated: boolean } | null>;
+      importLegacyDatabase(
+        explicitPath?: string,
+        options?: { allowRestoreMissingCustomDb?: boolean }
+      ): Promise<{ ok: boolean; dbPath: string } | null>;
+      getPathForFile(file: File): string;
       selectDirectory(): Promise<string | null>;
       selectFiles(): Promise<SelectedDiskFile[]>;
       scanDirectory(rootPath: string): Promise<ScannedDiskFile[]>;
@@ -59,10 +77,40 @@ declare global {
       checkPathsExist(paths: string[]): Promise<Record<string, boolean>>;
       openLocalPath(targetPath: string): Promise<string>;
       revealLocalPath(targetPath: string): Promise<void>;
+      savePastedImage(
+        projectRootPath: string,
+        targetDirPath: string,
+        dataUrl: string,
+        suggestedName?: string
+      ): Promise<ScannedDiskFile>;
+      saveDroppedFileBuffer(
+        projectRootPath: string,
+        targetDirPath: string,
+        fileName: string,
+        bytes: Uint8Array
+      ): Promise<ScannedDiskFile>;
+      importFileToWorkDir(
+        projectRootPath: string,
+        targetDirPath: string,
+        sourceAbsPath: string,
+        mode: 'copy' | 'reference'
+      ): Promise<ScannedDiskFile>;
+      relocateWorkSubdirectory(
+        projectRootPath: string,
+        oldDir: string,
+        newRelDir: string
+      ): Promise<RelocateWorkDirResult>;
+      loadAllDraftFiles(): Promise<Record<string, unknown>>;
+      saveDraftFile(
+        draftKey: string,
+        payload: unknown,
+        updatedAtMs?: number
+      ): Promise<{ ok: boolean; filePath: string; skippedStale?: boolean }>;
+      clearDraftFile(draftKey: string, updatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }>;
       getAppVersion(): Promise<string>;
       checkForUpdates(options?: { includePrerelease?: boolean; token?: string }): Promise<UpdateCheckResult>;
       openExternalUrl(url: string): Promise<void>;
-      onExternalWorkspaceChange(callback: (info: { dbPath: string; sampleMode: boolean }) => void): () => void;
+      onExternalWorkspaceChange(callback: (info: { dbPath: string; sampleMode: boolean; revision?: number; workspaceUid?: string }) => void): () => void;
       onProjectDirChanged(callback: (info: { projectId: string; rootPath: string }) => void): () => void;
     };
   }

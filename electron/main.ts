@@ -7,25 +7,47 @@ import {
   computeFileQuickHash,
   exportDatabaseBackup,
   getDbPath,
+  getWorkspaceVersion,
   listBackups,
+  migrateActiveDatabaseToDirectory,
   openDatabase,
   readWorkspaceFromDb,
+  resetDatabaseContentsInPlace,
   runDailyBackupIfNeeded,
   saveWorkspaceSafe,
 } from './db';
 import {
   batchRelocateProjectFiles,
   checkPathsExist,
+  importFileToWorkDir,
   initProjectFolders,
   listProjectSubfolders,
   listProjectSubfoldersWithStats,
   moveOrRenameDiskFile,
+  relocateWorkSubdirectory,
+  saveDroppedFileBufferToWorkDir,
+  savePastedImageToWorkDir,
   scanProjectDirectory,
   scanProjectDirectoryWithStats,
   type TrackedFileInput,
 } from './filesystem';
+import {
+  clearDraftFile,
+  ensurePmbookHomeLayout,
+  getPmbookHomeDir,
+  importSpecificDatabaseToHome,
+  loadAllDraftFilesWithMeta,
+  migrateLegacyAppDataIfNeeded,
+  reconcilePendingDirMigration,
+  saveDraftFile,
+  validateConfiguredCustomDbDir,
+  withMigrationLock,
+  type LegacyMigrationResult,
+} from './pmbookHome';
 import { defaultSettings, isSettingForPlatform, readSettings, writeSettings, type SettingKey, type Settings } from './settings';
 import { checkForUpdates, DEFAULT_UPDATE_REPO, isAllowedReleaseUrl } from './updater';
+import { watchWorkspaceVersion } from './workspaceWatcher';
+import { configureAppProfile } from './appProfile';
 
 const appName = 'PM Book';
 const rendererDirectory = path.join(__dirname, '..', 'dist');
@@ -51,10 +73,17 @@ let quitting = false;
 let activeDb: DatabaseSync | null = null;
 let activeSampleMode = false;
 let activeDbPath = '';
-let lastOwnWriteMs = 0;
-let dbWatcher: fs.FSWatcher | null = null;
+let dbWatcher: { close: () => void } | null = null;
+let migrationBlockState: LegacyMigrationResult | null = null;
 
 app.setName(isDevelopment ? `${appName} Dev` : appName);
+try {
+  configureAppProfile(app, ensurePmbookHomeLayout(getPmbookHomeDir()));
+} catch (error) {
+  console.error('统一应用数据目录初始化失败，应用未启动：', error);
+  app.exit(1);
+  throw error;
+}
 if (typeof app.setAboutPanelOptions === 'function') {
   app.setAboutPanelOptions({ applicationName: appName, applicationVersion: app.getVersion() });
 }
@@ -76,7 +105,19 @@ function getEffectiveDataDir(): string {
   if (settings.dbDir && settings.dbDir.trim()) {
     return path.resolve(settings.dbDir.trim());
   }
-  return app.getPath('userData');
+  return getPmbookHomeDir();
+}
+
+function syncPendingDirMigration(homeDir = getPmbookHomeDir()): void {
+  try {
+    if (reconcilePendingDirMigration(homeDir)) {
+      settings = readSettings(homeDir);
+      migrationBlockState = null;
+    }
+  } catch (err) {
+    console.error('协调未完成的目录迁移日志失败:', err);
+    throw new Error('数据库迁移恢复尚未完成，已阻止访问以保护数据。', { cause: err });
+  }
 }
 
 function closeActiveDb(): void {
@@ -122,16 +163,11 @@ function ensureActiveDb(sampleMode: boolean): { db: DatabaseSync; dbPath: string
 
   // Watch database file for external CLI writes so the desktop UI refreshes live
   try {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    dbWatcher = fs.watch(path.dirname(targetPath), (_eventType, filename) => {
-      if (!filename || !filename.startsWith(path.basename(targetPath))) return;
-      if (Date.now() - lastOwnWriteMs < 800) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('workspace:external-change', { dbPath: targetPath, sampleMode });
-        }
-      }, 350);
+    dbWatcher = watchWorkspaceVersion(targetPath, () => getWorkspaceVersion(db), (version) => {
+      if (activeDb !== db || activeDbPath !== targetPath || activeSampleMode !== sampleMode) return;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('workspace:external-change', { dbPath: targetPath, sampleMode, ...version });
+      }
     });
   } catch {
     /* directory watch is best-effort */
@@ -345,6 +381,7 @@ function registerIpc(): void {
   // Platform & System Integration Settings
   ipcMain.handle('settings:get', (event) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
     return settings;
   });
 
@@ -358,7 +395,7 @@ function registerIpc(): void {
     }
     try {
       applySetting(key, value as boolean);
-      writeSettings(app.getPath('userData'), next);
+      writeSettings(getPmbookHomeDir(), next);
       settings = next;
       return settings;
     } catch (error) {
@@ -375,31 +412,129 @@ function registerIpc(): void {
   // SQLite Workspace Persistence & Isolated Sample Workspace
   ipcMain.handle('workspace:load', (event, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
-    const sampleMode = Boolean((options as { sampleMode?: boolean } | undefined)?.sampleMode);
+    syncPendingDirMigration();
+    const opts = (options as { sampleMode?: boolean; background?: boolean } | undefined) ?? {};
+    const sampleMode = Boolean(opts.sampleMode);
+    const isBackground = Boolean(opts.background);
+    const dataDir = getEffectiveDataDir();
+    const mainDbPath = getDbPath(dataDir, false);
+    if (!sampleMode) {
+      const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+      if (!customCheck.ok) {
+        if (!isBackground) closeActiveDb();
+        return {
+          data: null,
+          storagePath: customCheck.customDbPath ?? mainDbPath,
+          sampleMode: false,
+          backups: [],
+          migrationError: customCheck.error,
+          migrationCandidates: [],
+        };
+      }
+      if (migrationBlockState?.blocked && !fs.existsSync(mainDbPath)) {
+        return {
+          data: null,
+          storagePath: mainDbPath,
+          sampleMode: false,
+          backups: listBackups(dataDir),
+          migrationError: migrationBlockState.error,
+          migrationCandidates: migrationBlockState.candidates ?? [],
+        };
+      }
+    }
+    if (isBackground && !(activeDb && activeSampleMode === sampleMode)) {
+      const bgPath = getDbPath(dataDir, sampleMode);
+      const tempDb = openDatabase(bgPath);
+      try {
+        const data = readWorkspaceFromDb(tempDb);
+        return {
+          data,
+          storagePath: bgPath,
+          sampleMode,
+          backups: listBackups(dataDir),
+        };
+      } finally {
+        try {
+          tempDb.close();
+        } catch {
+          // Ignore close error on background read handle
+        }
+      }
+    }
     const { db, dbPath } = ensureActiveDb(sampleMode);
     const data = readWorkspaceFromDb(db);
     return {
       data,
       storagePath: dbPath,
       sampleMode,
-      backups: listBackups(getEffectiveDataDir()),
+      backups: listBackups(dataDir),
     };
   });
 
   ipcMain.handle('workspace:save', (event, data: unknown, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
-    const opts = (options as { sampleMode?: boolean; baseRevision?: number; baseSnapshot?: unknown } | undefined) ?? {};
+    syncPendingDirMigration();
+    const opts =
+      (options as
+        | {
+            sampleMode?: boolean;
+            background?: boolean;
+            baseRevision?: number;
+            baseSnapshot?: unknown;
+            expectedWorkspaceUid?: string;
+          }
+        | undefined) ?? {};
     const sampleMode = Boolean(opts.sampleMode);
+    const isBackground = Boolean(opts.background) || (activeDb !== null && sampleMode !== activeSampleMode);
+    if (!sampleMode) {
+      const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+      if (!customCheck.ok) {
+        throw new Error(customCheck.error || '自定义数据库目录不可用，已阻止写入空库');
+      }
+      if (migrationBlockState?.blocked) {
+        throw new Error(migrationBlockState.error || '旧版数据库迁移待确认，已阻止覆盖写入');
+      }
+    }
+    if (isBackground && !(activeDb && activeSampleMode === sampleMode)) {
+      const bgPath = getDbPath(getEffectiveDataDir(), sampleMode);
+      const tempDb = openDatabase(bgPath);
+      try {
+        const res = saveWorkspaceSafe(tempDb, data, {
+          baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
+          baseSnapshot: opts.baseSnapshot,
+          expectedWorkspaceUid:
+            typeof opts.expectedWorkspaceUid === 'string' ? opts.expectedWorkspaceUid : undefined,
+        });
+        return {
+          ok: true,
+          savedAt: new Date().toISOString(),
+          revision: res.revision,
+          workspaceUid: res.workspaceUid,
+          merged: res.merged,
+          conflicts: res.conflicts,
+          ...(res.idRemaps ? { idRemaps: res.idRemaps } : {}),
+          data: res.data,
+        };
+      } finally {
+        try {
+          tempDb.close();
+        } catch {
+          // Ignore close error on background save handle
+        }
+      }
+    }
     const { db } = ensureActiveDb(sampleMode);
-    lastOwnWriteMs = Date.now();
     const res = saveWorkspaceSafe(db, data, {
       baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
       baseSnapshot: opts.baseSnapshot,
+      expectedWorkspaceUid:
+        typeof opts.expectedWorkspaceUid === 'string' ? opts.expectedWorkspaceUid : undefined,
     });
     return {
       ok: true,
       savedAt: new Date().toISOString(),
       revision: res.revision,
+      workspaceUid: res.workspaceUid,
       merged: res.merged,
       conflicts: res.conflicts,
       ...(res.idRemaps ? { idRemaps: res.idRemaps } : {}),
@@ -409,32 +544,55 @@ function registerIpc(): void {
 
   ipcMain.handle('workspace:reset', (event, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
-    const sampleMode = Boolean((options as { sampleMode?: boolean } | undefined)?.sampleMode);
+    syncPendingDirMigration();
+    const opts = (options as { sampleMode?: boolean; emptyWorkspace?: Record<string, unknown> } | undefined) ?? {};
+    const sampleMode = Boolean(opts.sampleMode);
     const dataDir = getEffectiveDataDir();
-    const targetPath = getDbPath(dataDir, sampleMode);
-    if (!sampleMode && activeDb) {
-      // Safety backup before resetting real workspace
-      try {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        exportDatabaseBackup(activeDb, path.join(dataDir, 'backups', `pmbook-before-reset-${stamp}.db`));
-      } catch (backupErr) {
-        console.warn('重置工作区前的安全备份失败:', backupErr);
+    if (!sampleMode) {
+      const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+      if (!customCheck.ok) {
+        throw new Error(customCheck.error || '自定义数据库目录不可用，已阻止重置操作');
       }
     }
-    closeActiveDb();
-    for (const suffix of ['', '-wal', '-shm']) {
+    const targetPath = getDbPath(dataDir, sampleMode);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const currentBackupPath =
+      !sampleMode && fs.existsSync(targetPath)
+        ? path.join(dataDir, 'backups', `pmbook-before-reset-${stamp}.db`)
+        : undefined;
+    const resetRes = resetDatabaseContentsInPlace({
+      targetDbPath: targetPath,
+      currentBackupPath,
+      emptyWorkspace: opts.emptyWorkspace,
+    });
+    if (!sampleMode && resetRes.backupPath && path.resolve(dataDir) !== path.resolve(getPmbookHomeDir())) {
       try {
-        if (fs.existsSync(targetPath + suffix)) fs.unlinkSync(targetPath + suffix);
-      } catch {
-        // Ignore missing or already-removed WAL/SHM sidecar files
+        const homeBackupDir = path.join(getPmbookHomeDir(), 'backups');
+        fs.mkdirSync(homeBackupDir, { recursive: true });
+        fs.copyFileSync(resetRes.backupPath, path.join(homeBackupDir, path.basename(resetRes.backupPath)));
+      } catch (copyErr) {
+        console.warn('同步复制重置前备份到主目录失败（主备份已完整保留）:', copyErr);
       }
     }
     ensureActiveDb(sampleMode);
-    return { ok: true };
+    return {
+      ok: true,
+      revision: resetRes.newRevision,
+      workspaceUid: resetRes.workspaceUid,
+      ...(resetRes.backupPath ? { backupPath: resetRes.backupPath } : {}),
+    };
   });
 
   ipcMain.handle('workspace:export-backup', async (event) => {
     if (!isMainFrame(event) || !mainWindow) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    if (activeSampleMode === true) {
+      throw new Error('当前处于示例隔离工作区，为保护正式数据请先切回正式工作区后再执行此操作。');
+    }
+    const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+    if (!customCheck.ok) {
+      throw new Error(customCheck.error || '自定义数据库目录不可用，已阻止导出空库');
+    }
     const { db } = ensureActiveDb(false);
     const dateStr = new Date().toISOString().slice(0, 10);
     const result = await dialog.showSaveDialog(mainWindow, {
@@ -449,32 +607,94 @@ function registerIpc(): void {
 
   ipcMain.handle('workspace:list-backups', (event) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
     return listBackups(getEffectiveDataDir());
   });
 
   ipcMain.handle('workspace:migrate-db-dir', async (event) => {
     if (!isMainFrame(event) || !mainWindow) throw new Error('未授权调用。');
+    if (activeSampleMode === true) {
+      throw new Error('当前处于示例隔离工作区，为保护正式数据请先切回正式工作区后再执行此操作。');
+    }
+    const homeDir = getPmbookHomeDir();
+    syncPendingDirMigration(homeDir);
+    const customCheck = validateConfiguredCustomDbDir(settings, homeDir);
+    if (!customCheck.ok) {
+      throw new Error(customCheck.error || '当前自定义数据库目录不可用，请先恢复原目录后再迁移');
+    }
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择新的 SQLite 数据库存放目录',
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     const newDir = path.resolve(result.filePaths[0]);
-    const oldDir = getEffectiveDataDir();
-    if (newDir === oldDir) return { dbPath: getDbPath(newDir, false), migrated: false };
-
-    const { db } = ensureActiveDb(false);
-    const newDbPath = getDbPath(newDir, false);
-    if (fs.existsSync(newDbPath)) {
-      throw new Error('目标目录已存在 pmbook.db 数据库文件。为防止覆盖已有数据，已取消迁移；请选择空目录或先移走目标目录中的旧库。');
+    if (newDir === getEffectiveDataDir()) {
+      return { dbPath: getDbPath(newDir, false), migrated: false };
     }
-    exportDatabaseBackup(db, newDbPath);
+
+    return withMigrationLock(homeDir, () => {
+      syncPendingDirMigration(homeDir);
+      if (activeSampleMode === true) {
+        throw new Error('当前处于示例隔离工作区，为保护正式数据请先切回正式工作区后再执行此操作。');
+      }
+      const latestCheck = validateConfiguredCustomDbDir(settings, homeDir);
+      if (!latestCheck.ok) {
+        throw new Error(latestCheck.error || '当前自定义数据库目录不可用，请先恢复原目录后再迁移');
+      }
+      const oldDir = getEffectiveDataDir();
+      if (newDir === oldDir) {
+        return { dbPath: getDbPath(newDir, false), migrated: false };
+      }
+      const { db } = ensureActiveDb(false);
+      const { newDbPath } = migrateActiveDatabaseToDirectory({
+        activeProdDb: db,
+        oldDir,
+        newDir,
+        homeDir,
+        commitSettingsSwitch: () => {
+          const nextSettings: Settings = { ...settings, dbDir: newDir };
+          writeSettings(homeDir, nextSettings);
+          settings = nextSettings;
+          migrationBlockState = null;
+        },
+      });
+      closeActiveDb();
+      ensureActiveDb(false);
+      return { dbPath: newDbPath, migrated: true };
+    });
+  });
+
+  ipcMain.handle('workspace:import-legacy-db', async (event, explicitPath?: unknown, options?: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    if (activeSampleMode === true) {
+      throw new Error('当前处于示例隔离工作区，为保护正式数据请先切回正式工作区后再执行此操作。');
+    }
+    syncPendingDirMigration();
+    const allowRestoreMissingCustomDb = Boolean(
+      (options as { allowRestoreMissingCustomDb?: boolean } | undefined)?.allowRestoreMissingCustomDb
+    );
+    let chosenPath = typeof explicitPath === 'string' && explicitPath.trim() ? explicitPath.trim() : '';
+    if (!chosenPath) {
+      if (!mainWindow) throw new Error('未授权调用。');
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择要导入的旧版 PM Book 数据库文件',
+        properties: ['openFile'],
+        filters: [{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+      chosenPath = result.filePaths[0];
+    }
+
+    const homeDir = getPmbookHomeDir();
     closeActiveDb();
-    const nextSettings: Settings = { ...settings, dbDir: newDir };
-    writeSettings(app.getPath('userData'), nextSettings);
-    settings = nextSettings;
-    ensureActiveDb(false);
-    return { dbPath: newDbPath, migrated: true };
+    const imported = importSpecificDatabaseToHome(chosenPath, {
+      homeDir,
+      allowRestoreMissingCustomDb,
+    });
+    migrationBlockState = null;
+    settings = readSettings(homeDir);
+    const { dbPath } = ensureActiveDb(false);
+    return { ok: true, dbPath: imported.targetDbPath ?? dbPath };
   });
 
   // Real Local Filesystem Mapping & Relocation
@@ -597,6 +817,112 @@ function registerIpc(): void {
     shell.showItemInFolder(targetPath);
   });
 
+  ipcMain.handle(
+    'fs:save-pasted-image',
+    (event, projectRootPath: unknown, targetDirPath: unknown, dataUrl: unknown, suggestedName?: unknown) => {
+      if (
+        !isMainFrame(event) ||
+        typeof projectRootPath !== 'string' ||
+        typeof targetDirPath !== 'string' ||
+        typeof dataUrl !== 'string'
+      ) {
+        throw new Error('非法截图保存参数。');
+      }
+      return savePastedImageToWorkDir(
+        projectRootPath,
+        targetDirPath,
+        dataUrl,
+        typeof suggestedName === 'string' ? suggestedName : undefined
+      );
+    }
+  );
+
+  ipcMain.handle(
+    'fs:save-file-buffer',
+    (event, projectRootPath: unknown, targetDirPath: unknown, fileName: unknown, bytes: unknown) => {
+      const normalizedBytes =
+        bytes instanceof Uint8Array
+          ? bytes
+          : bytes instanceof ArrayBuffer
+            ? new Uint8Array(bytes)
+            : null;
+      if (
+        !isMainFrame(event) ||
+        typeof projectRootPath !== 'string' ||
+        typeof targetDirPath !== 'string' ||
+        typeof fileName !== 'string' ||
+        !normalizedBytes
+      ) {
+        throw new Error('非法文件落盘参数。');
+      }
+      return saveDroppedFileBufferToWorkDir(projectRootPath, targetDirPath, fileName, normalizedBytes);
+    }
+  );
+
+  ipcMain.handle(
+    'fs:import-work-file',
+    (event, projectRootPath: unknown, targetDirPath: unknown, sourceAbsPath: unknown, mode: unknown) => {
+      if (
+        !isMainFrame(event) ||
+        typeof projectRootPath !== 'string' ||
+        typeof targetDirPath !== 'string' ||
+        typeof sourceAbsPath !== 'string' ||
+        (mode !== 'copy' && mode !== 'reference')
+      ) {
+        throw new Error('非法工作文件导入参数。');
+      }
+      return importFileToWorkDir(projectRootPath, targetDirPath, sourceAbsPath, mode);
+    }
+  );
+
+  ipcMain.handle(
+    'fs:relocate-work-dir',
+    (event, projectRootPath: unknown, oldDir: unknown, newRelDir: unknown, allowedOldRootPath?: unknown) => {
+      if (
+        !isMainFrame(event) ||
+        typeof projectRootPath !== 'string' ||
+        typeof oldDir !== 'string' ||
+        typeof newRelDir !== 'string'
+      ) {
+        throw new Error('非法工作目录迁移参数。');
+      }
+      return relocateWorkSubdirectory(
+        projectRootPath,
+        oldDir,
+        newRelDir,
+        typeof allowedOldRootPath === 'string' ? allowedOldRootPath : undefined
+      );
+    }
+  );
+
+  ipcMain.handle('draft:load-all', (event) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    return loadAllDraftFilesWithMeta();
+  });
+
+  ipcMain.handle('draft:save', (event, draftKey: unknown, payload: unknown, updatedAtMs?: unknown) => {
+    if (!isMainFrame(event) || typeof draftKey !== 'string' || !draftKey.trim()) {
+      throw new Error('非法草稿保存参数。');
+    }
+    return saveDraftFile(
+      draftKey,
+      payload,
+      getPmbookHomeDir(),
+      typeof updatedAtMs === 'number' ? updatedAtMs : undefined
+    );
+  });
+
+  ipcMain.handle('draft:clear', (event, draftKey: unknown, updatedAtMs?: unknown) => {
+    if (!isMainFrame(event) || typeof draftKey !== 'string' || !draftKey.trim()) {
+      throw new Error('非法草稿清理参数。');
+    }
+    return clearDraftFile(
+      draftKey,
+      getPmbookHomeDir(),
+      typeof updatedAtMs === 'number' ? updatedAtMs : undefined
+    );
+  });
+
   // App Version & GitHub Releases Update Check
   ipcMain.handle('app:get-version', (event) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
@@ -632,6 +958,7 @@ function registerIpc(): void {
 
 const hasLock = app.requestSingleInstanceLock();
 if (!hasLock) {
+  console.error('未取得统一应用目录的单实例锁；PM Book 的开发版或正式版可能已在运行。');
   app.quit();
 } else {
   if (devServerUrl && typeof process.send === 'function') {
@@ -693,7 +1020,29 @@ if (!hasLock) {
   void app
     .whenReady()
     .then(() => {
-      settings = readSettings(app.getPath('userData'));
+      const homeDir = getPmbookHomeDir();
+      ensurePmbookHomeLayout(homeDir);
+      try {
+        reconcilePendingDirMigration(homeDir);
+      } catch (reconcileErr) {
+        console.error('恢复未完成的目录迁移失败:', reconcileErr);
+      }
+      try {
+        const mig = migrateLegacyAppDataIfNeeded({ homeDir });
+        if (mig.blocked) {
+          migrationBlockState = mig;
+        }
+      } catch (err) {
+        console.error('旧版应用数据迁移失败，已保留原数据目录:', err);
+        migrationBlockState = {
+          migrated: false,
+          blocked: true,
+          targetDbPath: getDbPath(homeDir, false),
+          reason: 'migration-exception',
+          error: err instanceof Error ? err.message : '旧版数据库迁移异常，已阻止自动初始化空库',
+        };
+      }
+      settings = readSettings(homeDir);
       if (process.platform === 'darwin') {
         Menu.setApplicationMenu(
           Menu.buildFromTemplate([

@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, type Component } from 'vue';
 import { AlertTriangle, RotateCw } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { guardDirtyFormClose, loadFormDraft } from '@/utils/drafts';
 import type { RouteKey } from '@/types/pmbook';
 
 import TitleBar from '@/components/TitleBar.vue';
@@ -60,6 +61,7 @@ const viewMap: Record<RouteKey, Component> = {
 const activeView = computed(() => viewMap[store.activeTab.route] ?? CockpitView);
 
 function handleKeydown(e: KeyboardEvent): void {
+  if (store.workspaceTransitionLabel) return;
   const target = e.target as HTMLElement | null;
   const isTyping =
     target !== null &&
@@ -98,9 +100,26 @@ function handleKeydown(e: KeyboardEvent): void {
 
   if (e.key === 'Escape') {
     if (store.confirmDialog) store.closeConfirmDialog();
-    else if (store.quickCaptureOpen) store.quickCaptureOpen = false;
-    else if (store.cmdPaletteOpen) store.cmdPaletteOpen = false;
-    else if (store.newProjectModalOpen) store.newProjectModalOpen = false;
+    else if (store.quickCaptureOpen) {
+      const hasDraft = Boolean(loadFormDraft<{ rawText?: string }>('quick-capture')?.rawText?.trim());
+      guardDirtyFormClose({
+        isDirty: hasDraft,
+        openConfirmDialog: store.openConfirmDialog,
+        onDiscardAndClose: () => {
+          store.quickCaptureOpen = false;
+        },
+      });
+    } else if (store.cmdPaletteOpen) store.cmdPaletteOpen = false;
+    else if (store.newProjectModalOpen) {
+      const hasDraft = Boolean(loadFormDraft<Record<string, unknown>>('new-project'));
+      guardDirtyFormClose({
+        isDirty: hasDraft,
+        openConfirmDialog: store.openConfirmDialog,
+        onDiscardAndClose: () => {
+          store.newProjectModalOpen = false;
+        },
+      });
+    }
     else if (store.terminatingItemId) store.terminatingItemId = null;
     else if (store.notifOpen) store.notifOpen = false;
     else if (store.inspector) store.closeInspector();
@@ -118,9 +137,32 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :inert="Boolean(store.workspaceTransitionLabel)">
     <!-- Top Desktop Titlebar + Multi-Tab Workspace Strip -->
     <TitleBar />
+
+    <!-- Atomic Workspace Transition Lock Banner -->
+    <div
+      v-if="store.workspaceTransitionLabel"
+      role="status"
+      aria-live="polite"
+      style="
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 7px 14px;
+        background: var(--accent-soft, var(--bg-surface-2));
+        border-bottom: 1px solid var(--accent);
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 600;
+        flex-shrink: 0;
+      "
+    >
+      <RotateCw :size="13" style="flex-shrink: 0" />
+      <span>正在{{ store.workspaceTransitionLabel }}，请稍候…</span>
+    </div>
 
     <!-- Main Workbench Body -->
     <div class="workbench-body">
@@ -156,7 +198,7 @@ onUnmounted(() => {
               type="button"
               class="btn-secondary"
               style="border-color: var(--danger); color: var(--danger); height: 26px; font-size: 11.5px"
-              @click="store.hydrate(store.isSampleMode)"
+              @click="store.retrySyncOrHydrate()"
             >
               <RotateCw :size="12" />
               <span>重试读取</span>

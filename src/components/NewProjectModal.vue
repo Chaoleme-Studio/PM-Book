@@ -3,7 +3,21 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { FolderOpen } from 'lucide-vue-next';
 import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
+import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Project, ProjectRole } from '@/types/pmbook';
+
+interface NewProjectDraft {
+  name: string;
+  code: string;
+  client: string;
+  myRole: ProjectRole;
+  phase: string;
+  budgetDaysInput: string;
+  rootPath: string;
+  initFolders: boolean;
+}
+
+const NEW_PROJECT_DRAFT_KEY = 'new-project';
 
 const store = usePmBookStore();
 
@@ -40,18 +54,47 @@ const folderTemplatePreview = computed(() => {
   return `${list[0]} ~ ${list[list.length - 1]}`;
 });
 
+const isDirty = computed<boolean>(() => {
+  if (createdProject.value) return false;
+  return Boolean(
+    name.value.trim() ||
+      code.value.trim() ||
+      client.value.trim() ||
+      String(budgetDaysInput.value ?? '').trim() ||
+      rootPath.value.trim() ||
+      myRole.value.trim() !== '项目经理' ||
+      phase.value.trim() !== '启动筹备' ||
+      initFolders.value !== store.workspaceConfig.defaultAutoInitFolders
+  );
+});
+
 watch(
   () => store.newProjectModalOpen,
   async (open) => {
     if (open) {
-      name.value = '';
-      code.value = '';
-      client.value = '';
-      myRole.value = '项目经理';
-      phase.value = '启动筹备';
-      budgetDaysInput.value = '';
-      rootPath.value = '';
-      initFolders.value = store.workspaceConfig.defaultAutoInitFolders;
+      const draft = loadFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY);
+      if (draft) {
+        name.value = draft.name ?? '';
+        code.value = draft.code ?? '';
+        client.value = draft.client ?? '';
+        myRole.value = draft.myRole || '项目经理';
+        phase.value = draft.phase || '启动筹备';
+        budgetDaysInput.value = String(draft.budgetDaysInput ?? '');
+        rootPath.value = draft.rootPath ?? '';
+        initFolders.value =
+          typeof draft.initFolders === 'boolean'
+            ? draft.initFolders
+            : store.workspaceConfig.defaultAutoInitFolders;
+      } else {
+        name.value = '';
+        code.value = '';
+        client.value = '';
+        myRole.value = '项目经理';
+        phase.value = '启动筹备';
+        budgetDaysInput.value = '';
+        rootPath.value = '';
+        initFolders.value = store.workspaceConfig.defaultAutoInitFolders;
+      }
       formError.value = '';
       createdProject.value = null;
       initFolderError.value = '';
@@ -63,9 +106,43 @@ watch(
   }
 );
 
+watch([name, code, client, myRole, phase, budgetDaysInput, rootPath, initFolders], () => {
+  if (!store.newProjectModalOpen || createdProject.value) return;
+  if (isDirty.value) {
+    saveFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY, {
+      name: name.value,
+      code: code.value,
+      client: client.value,
+      myRole: myRole.value,
+      phase: phase.value,
+      budgetDaysInput: String(budgetDaysInput.value ?? ''),
+      rootPath: rootPath.value,
+      initFolders: initFolders.value,
+    });
+  } else {
+    clearFormDraft(NEW_PROJECT_DRAFT_KEY);
+  }
+});
+
+function handleBackdropClick(): void {
+  if (createdProject.value) {
+    close();
+  }
+}
+
 function close(): void {
   if (submitting.value || retryingInit.value) return;
-  store.newProjectModalOpen = false;
+  if (createdProject.value) {
+    store.newProjectModalOpen = false;
+    return;
+  }
+  guardDirtyFormClose({
+    isDirty: isDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: () => {
+      store.newProjectModalOpen = false;
+    },
+  });
 }
 
 async function handleSelectDirectory(): Promise<void> {
@@ -168,6 +245,7 @@ async function handleSubmit(): Promise<void> {
       skipInitialScan: willInitFolders,
     });
     createdProject.value = proj;
+    clearFormDraft(NEW_PROJECT_DRAFT_KEY);
 
     // Step 2: Optionally initialize local folders — if this fails, keep project created and offer retry
     if (willInitFolders) {
@@ -192,8 +270,8 @@ async function handleSubmit(): Promise<void> {
     role="dialog"
     aria-modal="true"
     aria-labelledby="new-project-modal-title"
-    @click.self="close"
-    @keydown.esc.prevent="close"
+    @click.self="handleBackdropClick"
+    @keydown.esc.prevent.stop="close"
   >
     <form
       class="action-modal-card"

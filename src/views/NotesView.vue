@@ -25,27 +25,138 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { FreeNote } from '@/types/pmbook';
+import { createTemporaryMentionPerson } from '@/utils/mentions';
+import type { FreeNote, Person, ReportSnapshotEntry } from '@/types/pmbook';
+import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@/utils/reports';
+import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
+
+const props = withDefaults(defineProps<{ reports?: boolean; selectedReportId?: string }>(), { reports: false, selectedReportId: '' });
 
 const store = usePmBookStore();
 
 const searchQuery = ref('');
 const projectFilter = ref<string>(store.activeTab.projectId ?? '');
-const activeNoteId = ref<string>('');
+const activeNoteId = ref<string>(props.reports ? props.selectedReportId : store.selectedNoteId);
+watch(() => store.selectedNoteId, (noteId) => {
+  if (!props.reports && noteId && store.notes.some((note) => note.id === noteId)) activeNoteId.value = noteId;
+});
+watch(() => props.selectedReportId, (id) => {
+  if (props.reports && id && store.reportSnapshots.some((report) => report.id === id)) activeNoteId.value = id;
+});
 
 const titleDraft = ref('');
 const tagsDraft = ref('');
 const selectedExcerpt = ref('');
+const selectedExcerptWithIds = ref('');
 const plainTextLength = ref(0);
 const lastSavedLabel = ref('已自动保存');
 
 const titleInputRef = ref<HTMLInputElement | null>(null);
+const tagsInputRef = ref<HTMLInputElement | null>(null);
 const canvasRef = ref<HTMLDivElement | null>(null);
 const linkInputRef = ref<HTMLInputElement | null>(null);
 
 const linkPopoverOpen = ref(false);
+const externalConflict = ref(false);
 const linkUrlDraft = ref('');
 let savedSelectionRange: Range | null = null;
+const richMention = ref<{ node: Text; start: number; end: number; query: string; left: number; top: number } | null>(null);
+let dismissedRichMention: { node: Text; start: number; end: number; query: string } | null = null;
+const richMentionIndex = ref(0);
+const richMentionNavigated = ref(false);
+const richMentionComposing = ref(false);
+const richMentionOptions = computed(() => {
+  if (!richMention.value) return [];
+  const query = richMention.value.query.toLocaleLowerCase();
+  return [...store.activePeople].filter((person) => !person.temporary)
+    .filter((person) => `${person.name} ${person.short} ${person.dept} ${person.id}`.toLocaleLowerCase().includes(query))
+    .sort((a, b) => Number(Boolean(a.external)) - Number(Boolean(b.external)) || a.name.localeCompare(b.name, 'zh-CN'))
+    .slice(0, 10);
+});
+const richExactMatches = computed(() => {
+  const name = richMention.value?.query.trim().toLocaleLowerCase() ?? '';
+  return name ? store.activePeople.filter((person) => person.name.trim().toLocaleLowerCase() === name) : [];
+});
+
+function updateRichMention(): void {
+  if (richMentionComposing.value || !canvasRef.value) return;
+  const selection = window.getSelection();
+  if (!selection || !selection.isCollapsed || !selection.anchorNode || selection.anchorNode.nodeType !== Node.TEXT_NODE || !canvasRef.value.contains(selection.anchorNode)) {
+    richMention.value = null;
+    return;
+  }
+  const node = selection.anchorNode as Text;
+  const end = selection.anchorOffset;
+  const before = node.data.slice(0, end);
+  const found = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]*)$/.exec(before);
+  if (!found || (found.index > 0 && /[a-zA-Z0-9._%+-]/.test(before[found.index - 1]))) {
+    richMention.value = null;
+    dismissedRichMention = null;
+    return;
+  }
+  if (dismissedRichMention && dismissedRichMention.node === node && dismissedRichMention.start === found.index && dismissedRichMention.end === end && dismissedRichMention.query === found[1]) return;
+  dismissedRichMention = null;
+  const rect = selection.getRangeAt(0).getBoundingClientRect();
+  const previous = richMention.value;
+  if (!previous || previous.node !== node || previous.start !== found.index || previous.end !== end || previous.query !== found[1]) {
+    richMentionIndex.value = 0;
+    richMentionNavigated.value = false;
+  }
+  richMention.value = { node, start: found.index, end, query: found[1], left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)), top: Math.min(rect.bottom + 5, window.innerHeight - 210) };
+}
+
+function insertRichMention(person: Person, separator = ' '): void {
+  const current = richMention.value;
+  const selection = window.getSelection();
+  if (!current || !selection || !canvasRef.value?.contains(current.node)) return;
+  const range = document.createRange();
+  range.setStart(current.node, current.start);
+  range.setEnd(current.node, current.end);
+  range.deleteContents();
+  const tag = document.createElement('span');
+  tag.className = 'pm-mention';
+  tag.dataset.personId = person.id;
+  tag.contentEditable = 'false';
+  tag.textContent = `@${person.name.trim()}`;
+  const space = document.createTextNode(separator);
+  range.insertNode(space);
+  range.insertNode(tag);
+  range.setStartAfter(space);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  richMention.value = null;
+  canvasRef.value.focus();
+  saveCanvasContent();
+}
+
+function handleRichMentionKeydown(event: KeyboardEvent): void {
+  if (!richMention.value || richMentionComposing.value || event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    dismissedRichMention = richMention.value;
+    richMention.value = null;
+  } else if (richMentionOptions.value.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    richMentionIndex.value = (richMentionIndex.value + step + richMentionOptions.value.length) % richMentionOptions.value.length;
+    richMentionNavigated.value = true;
+  } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.metaKey && !event.ctrlKey && (richMentionOptions.value.length || richMention.value.query.trim())) {
+    event.preventDefault();
+    if (richMentionNavigated.value || (!richMention.value.query.trim() && richMentionOptions.value.length)) {
+      insertRichMention(richMentionOptions.value[richMentionIndex.value]);
+    } else if (richExactMatches.value.length === 1) {
+      insertRichMention(richExactMatches.value[0]);
+    } else if (richExactMatches.value.length === 0 && richMention.value.query.length <= 80) {
+      insertRichMention(createTemporaryMentionPerson(richMention.value.query.trim()));
+    }
+  } else if (richMention.value.query.trim() && richMention.value.query.length <= 80 && /^[\s，。；、,.;:：!！?？]$/.test(event.key)) {
+    event.preventDefault();
+    const name = richMention.value.query.trim();
+    insertRichMention(createTemporaryMentionPerson(name), event.key);
+  }
+}
 
 // --------------------------------------------------------------------------
 // Rich HTML Sanitizer (Preserves Feishu / Word / Notion / Web Formatting)
@@ -175,7 +286,14 @@ function sanitizeNode(node: Node, doc: Document): Node | null {
 
   const cleanEl = doc.createElement(tag);
 
-  if (tag === 'a') {
+  if (tag === 'span' && el.classList.contains('pm-mention')) {
+    const personId = el.getAttribute('data-person-id') ?? '';
+    if (/^[\w.-]{1,80}$/.test(personId)) {
+      cleanEl.className = 'pm-mention';
+      cleanEl.setAttribute('data-person-id', personId);
+      cleanEl.setAttribute('contenteditable', 'false');
+    }
+  } else if (tag === 'a') {
     const href = el.getAttribute('href') ?? '';
     if (isSafeHref(href)) {
       cleanEl.setAttribute('href', href.trim());
@@ -233,7 +351,7 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function htmlToPlainText(html: string): string {
+function htmlToPlainText(html: string, preserveMentions = false): string {
   if (!html) return '';
   const parser = new DOMParser();
   const parsed = parser.parseFromString(html, 'text/html');
@@ -246,7 +364,13 @@ function htmlToPlainText(html: string): string {
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
-    const tag = (node as HTMLElement).tagName.toLowerCase();
+    const element = node as HTMLElement;
+    const tag = element.tagName.toLowerCase();
+    const personId = element.dataset.personId;
+    if (preserveMentions && tag === 'span' && element.classList.contains('pm-mention') && personId && (element.textContent ?? '').startsWith('@')) {
+      parts.push(`${element.textContent}(${personId})`);
+      return;
+    }
     if (tag === 'br') {
       parts.push('\n');
       return;
@@ -273,13 +397,23 @@ function htmlToPlainText(html: string): string {
 // --------------------------------------------------------------------------
 // Filtered & Sorted Notes List (Pinned-First)
 // --------------------------------------------------------------------------
+const visibleNotes = computed<FreeNote[]>(() => props.reports ? store.reportSnapshots.map(reportAsNote) : store.notes);
+const activeReport = computed(() => props.reports ? store.reportSnapshots.find((report) => report.id === activeNoteId.value) : undefined);
+const sourceProjects = computed(() => new Map(store.reportSnapshots.map((report) => [report.id, reportProjectAssignment(report).sourceProjectId])));
+const activeSourceProject = computed(() => activeReport.value ? reportProjectAssignment(activeReport.value).sourceProjectId : '');
+const reportKindFilter = ref<ReportKind | ''>('');
 const filteredNotes = computed<FreeNote[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const pf = projectFilter.value;
 
-  const list = store.notes.filter((note) => {
+  const list = visibleNotes.value.filter((note) => {
+    if (props.reports && reportKindFilter.value) {
+      const report = store.reportSnapshots.find((entry) => entry.id === note.id);
+      if (!report || reportKind(report) !== reportKindFilter.value) return false;
+    }
     if (pf === '__NONE__') {
-      if (note.projectId) return false;
+      // A historical source project helps discovery, but is not an explicit assignment.
+      if (note.projectId && (!props.reports || !sourceProjects.value.get(note.id))) return false;
     } else if (pf) {
       if (note.projectId !== pf) return false;
     }
@@ -300,7 +434,7 @@ const filteredNotes = computed<FreeNote[]>(() => {
 });
 
 const activeNote = computed<FreeNote | null>(
-  () => store.notes.find((n) => n.id === activeNoteId.value) ?? null
+  () => visibleNotes.value.find((n) => n.id === activeNoteId.value) ?? null
 );
 
 function getNotePreview(note: FreeNote): string {
@@ -309,11 +443,31 @@ function getNotePreview(note: FreeNote): string {
   return text.length > 64 ? `${text.slice(0, 64)}…` : text;
 }
 
+function displayNoteTime(value: string): string {
+  if (!props.reports || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return value;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+// The source is a snapshot: never re-resolve its date from later meeting edits.
+function snapshotMeetingText(entry: ReportSnapshotEntry): string {
+  const info = resolveMeetingWorklog(entry, []);
+  const id = entry.meetingTitle && entry.meetingId ? `（${entry.meetingId}）` : '';
+  const date = info.date ? `${info.dateLabel} ${info.date}` : info.dateLabel;
+  const original = info.dateLabel === '场次' && entry.meetingOccurrenceDate && entry.meetingOccurrenceDate !== info.date
+    ? `（原场次 ${entry.meetingOccurrenceDate}）` : '';
+  return `${info.title}${id} · ${date}${original}`;
+}
+
 // --------------------------------------------------------------------------
 // Editor Synchronization
 // --------------------------------------------------------------------------
 async function loadActiveNoteIntoEditor(note: FreeNote | null): Promise<void> {
+  externalConflict.value = false;
   selectedExcerpt.value = '';
+  selectedExcerptWithIds.value = '';
   linkPopoverOpen.value = false;
   linkUrlDraft.value = '';
   savedSelectionRange = null;
@@ -331,7 +485,7 @@ async function loadActiveNoteIntoEditor(note: FreeNote | null): Promise<void> {
   tagsDraft.value = note.tags.join(', ');
   const safeHtml = sanitizeRichHtml(note.contentHtml);
   plainTextLength.value = htmlToPlainText(safeHtml).length;
-  lastSavedLabel.value = `更新于 ${note.updatedAt}`;
+  lastSavedLabel.value = `更新于 ${displayNoteTime(note.updatedAt)}`;
 
   await nextTick();
   if (canvasRef.value) {
@@ -362,26 +516,30 @@ watch(
     if (!next || !prev || next[0] !== prev[0]) return;
     const note = activeNote.value;
     if (!note) return;
-    if (document.activeElement !== canvasRef.value) {
-      if (document.activeElement !== titleInputRef.value && titleDraft.value !== note.title) {
-        titleDraft.value = note.title;
-      }
-      const joinedTags = note.tags.join(', ');
-      if (tagsDraft.value !== joinedTags) {
-        tagsDraft.value = joinedTags;
-      }
-      const safeHtml = sanitizeRichHtml(note.contentHtml);
-      plainTextLength.value = htmlToPlainText(safeHtml).length;
-      lastSavedLabel.value = `更新于 ${note.updatedAt}`;
-      if (canvasRef.value && canvasRef.value.innerHTML !== safeHtml) {
-        canvasRef.value.innerHTML = safeHtml;
-      }
+    const safeHtml = sanitizeRichHtml(note.contentHtml);
+    const joinedTags = note.tags.join(', ');
+    const focusedConflict = props.reports && (
+      (document.activeElement === canvasRef.value && canvasRef.value && sanitizeRichHtml(canvasRef.value.innerHTML) !== safeHtml) ||
+      (document.activeElement === titleInputRef.value && titleDraft.value !== note.title) ||
+      (document.activeElement === tagsInputRef.value && tagsDraft.value !== joinedTags && next[3] !== prev[3])
+    );
+    if (focusedConflict || externalConflict.value) {
+      externalConflict.value = true;
+      lastSavedLabel.value = '检测到外部修改';
+      return;
+    }
+    if (document.activeElement !== titleInputRef.value) titleDraft.value = note.title;
+    if (document.activeElement !== tagsInputRef.value) tagsDraft.value = joinedTags;
+    plainTextLength.value = htmlToPlainText(safeHtml).length;
+    lastSavedLabel.value = `更新于 ${displayNoteTime(note.updatedAt)}`;
+    if (canvasRef.value && document.activeElement !== canvasRef.value && canvasRef.value.innerHTML !== safeHtml) {
+      canvasRef.value.innerHTML = safeHtml;
     }
   },
   { flush: 'post' }
 );
 
-watch([projectFilter, searchQuery], () => {
+watch([projectFilter, searchQuery, reportKindFilter], () => {
   if (activeNoteId.value && !filteredNotes.value.some((n) => n.id === activeNoteId.value)) {
     activeNoteId.value = filteredNotes.value[0]?.id ?? '';
   }
@@ -396,7 +554,7 @@ watch(
     if (
       activeNoteId.value &&
       (list.some((n) => n.id === activeNoteId.value) ||
-        (isEditingActive && store.notes.some((n) => n.id === activeNoteId.value)))
+        (isEditingActive && visibleNotes.value.some((n) => n.id === activeNoteId.value)))
     ) {
       return;
     }
@@ -428,7 +586,10 @@ async function handleCreateNote(): Promise<void> {
     projectFilter.value && projectFilter.value !== '__NONE__'
       ? projectFilter.value
       : (store.activeTab.projectId ?? '');
-  const created = store.createNote({ projectId: targetProjectId });
+  const created = props.reports
+    ? store.createReport({ projectId: targetProjectId, kind: reportKindFilter.value || 'weekly' })
+    : store.createNote({ projectId: targetProjectId });
+  if (!created) return;
   activeNoteId.value = created.id;
   await nextTick();
   titleInputRef.value?.focus();
@@ -438,9 +599,25 @@ async function handleCreateNote(): Promise<void> {
 function handleSelectNote(noteId: string): void {
   if (activeNoteId.value === noteId) return;
   activeNoteId.value = noteId;
+  if (!props.reports) store.selectedNoteId = noteId;
 }
 
 function handleDeleteNote(noteId: string): void {
+  if (props.reports) {
+    const report = store.reportSnapshots.find((entry) => entry.id === noteId);
+    if (!report?.isFreeReport) return;
+    store.openConfirmDialog({
+      title: '删除报告',
+      message: `确定删除「${report.reportTitle || report.period}」吗？`,
+      confirmText: '删除报告',
+      danger: true,
+      onConfirm: () => {
+        store.deleteReport(noteId);
+        if (activeNoteId.value === noteId) activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+      },
+    });
+    return;
+  }
   const wasActive = activeNoteId.value === noteId;
   store.deleteNote(noteId);
   if (wasActive) {
@@ -449,24 +626,60 @@ function handleDeleteNote(noteId: string): void {
 }
 
 function handleTogglePin(noteId: string): void {
-  store.togglePinNote(noteId);
+  if (props.reports) {
+    const report = store.reportSnapshots.find((entry) => entry.id === noteId);
+    if (report) store.updateReport(noteId, { pinned: !reportAsNote(report).pinned });
+  } else store.togglePinNote(noteId);
+}
+
+// When an external refresh reaches an actively edited field, the next edit is
+// saved as a separate report, retaining both the external and local versions.
+function forkConflictingReport(): boolean {
+  if (!props.reports || !externalConflict.value || !activeReport.value) return false;
+  const original = activeReport.value;
+  const created = store.createReport({
+    kind: reportKind(original),
+    title: `${titleDraft.value || original.period}（本地编辑冲突副本）`,
+    projectId: original.reportProjectId ?? '',
+    preserveSourceProject: !Object.prototype.hasOwnProperty.call(original, 'reportProjectId'),
+    contentHtml: sanitizeRichHtml(canvasRef.value?.innerHTML ?? ''),
+    source: original,
+  });
+  if (!created) return true;
+  const tags = [...new Set(tagsDraft.value.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))];
+  if (tags.length) store.updateReport(created.id, { tags });
+  externalConflict.value = false;
+  activeNoteId.value = created.id;
+  store.pushToast('外部修改已保留，当前编辑已保存为冲突副本', 'warn');
+  return true;
 }
 
 function handleTitleInput(): void {
   if (!activeNote.value) return;
-  store.updateNote(activeNote.value.id, { title: titleDraft.value });
+  if (forkConflictingReport()) return;
+  if (props.reports) store.updateReport(activeNote.value.id, { title: titleDraft.value });
+  else store.updateNote(activeNote.value.id, { title: titleDraft.value });
   lastSavedLabel.value = '已自动保存';
 }
 
 function handleProjectChange(e: Event): void {
   if (!activeNote.value) return;
   const val = (e.target as HTMLSelectElement).value;
-  store.updateNote(activeNote.value.id, { projectId: val });
+  if (val === '__REPORT_SOURCE__') return;
+  if (props.reports) store.updateReport(activeNote.value.id, { projectId: val });
+  else store.updateNote(activeNote.value.id, { projectId: val });
   lastSavedLabel.value = '已自动保存';
+}
+
+function handleReportKindChange(e: Event): void {
+  if (!activeReport.value) return;
+  const kind = (e.target as HTMLSelectElement).value as ReportKind;
+  store.updateReport(activeReport.value.id, { kind });
 }
 
 function handleTagsCommit(): void {
   if (!activeNote.value) return;
+  if (forkConflictingReport()) return;
   const tags = Array.from(
     new Set(
       tagsDraft.value
@@ -475,22 +688,26 @@ function handleTagsCommit(): void {
         .filter(Boolean)
     )
   );
-  store.updateNote(activeNote.value.id, { tags });
+  if (props.reports) store.updateReport(activeNote.value.id, { tags });
+  else store.updateNote(activeNote.value.id, { tags });
   tagsDraft.value = tags.join(', ');
   lastSavedLabel.value = '已自动保存';
 }
 
 function saveCanvasContent(): void {
   if (!activeNote.value || !canvasRef.value) return;
+  if (forkConflictingReport()) return;
   const cleanHtml = sanitizeRichHtml(canvasRef.value.innerHTML);
   plainTextLength.value = htmlToPlainText(cleanHtml).length;
-  store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
-  lastSavedLabel.value = `已保存 · ${activeNote.value.updatedAt}`;
+  if (props.reports) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
+  else store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
+  lastSavedLabel.value = `已保存 · ${displayNoteTime(activeNote.value.updatedAt)}`;
 }
 
 function handleCanvasInput(): void {
   saveCanvasContent();
   updateSelectionExcerpt();
+  updateRichMention();
 }
 
 function handlePaste(e: ClipboardEvent): void {
@@ -663,14 +880,25 @@ function readCanvasSelectionText(): string {
   return sel.toString().trim();
 }
 
+function readCanvasSelectionWithIds(): string {
+  const sel = window.getSelection();
+  if (!canvasRef.value || !sel || !sel.rangeCount || sel.isCollapsed) return '';
+  const range = sel.getRangeAt(0);
+  if (!canvasRef.value.contains(range.commonAncestorContainer)) return '';
+  const holder = document.createElement('div');
+  holder.appendChild(range.cloneContents());
+  return htmlToPlainText(holder.innerHTML, true);
+}
+
 function updateSelectionExcerpt(): void {
   selectedExcerpt.value = readCanvasSelectionText();
+  selectedExcerptWithIds.value = readCanvasSelectionWithIds();
 }
 
 function handleConvertToWorkItem(): void {
   if (!activeNote.value) return;
-  const liveSel = readCanvasSelectionText() || selectedExcerpt.value;
-  const fullPlain = htmlToPlainText(canvasRef.value?.innerHTML ?? activeNote.value.contentHtml);
+  const liveSel = readCanvasSelectionWithIds() || selectedExcerptWithIds.value;
+  const fullPlain = htmlToPlainText(canvasRef.value?.innerHTML ?? activeNote.value.contentHtml, true);
   const targetText = liveSel || fullPlain || titleDraft.value.trim();
 
   if (!targetText) {
@@ -699,8 +927,8 @@ function handleSendToAi(): void {
 
   const excerpt = rawBody.length > 600 ? `${rawBody.slice(0, 600)}…` : rawBody;
   const prompt = excerpt
-    ? `请结合本地项目台账，提炼自由笔记「${noteTitle}」中的核心事项、待跟进动作与风险点：\n\n${excerpt}`
-    : `请结合本地项目台账，帮我梳理与自由笔记「${noteTitle}」相关的活跃事项与风险。`;
+    ? `请结合本地项目台账，提炼自由笔记「${noteTitle}」中的核心需求与任务、待跟进动作与风险点：\n\n${excerpt}`
+    : `请结合本地项目台账，帮我梳理与自由笔记「${noteTitle}」相关的活跃需求、任务与风险。`;
 
   store.aiOpen = true;
   store.askAi(prompt);
@@ -713,9 +941,9 @@ function handleSendToAi(): void {
     <div class="view-header">
       <div>
         <div class="view-title-row">
-          <h1 class="view-title">自由笔记</h1>
-          <span class="pill accent tabular">{{ store.notes.length }} 篇</span>
-          <span v-if="store.scopedProject" class="pill slate">
+          <h1 class="view-title">{{ props.reports ? '工作报告' : '自由笔记' }}</h1>
+          <span class="pill accent tabular">{{ props.reports ? filteredNotes.length : visibleNotes.length }} 篇</span>
+          <span v-if="store.scopedProject && (!props.reports || projectFilter === store.scopedProject.id)" class="pill slate">
             <span
               class="tab-proj-dot"
               :style="{ background: store.scopedProject.color }"
@@ -724,13 +952,13 @@ function handleSendToAi(): void {
           </span>
         </div>
         <p class="view-subtitle">
-          Obsidian 式富文本长记事本 · 原样保留网页 / 飞书 / Word / Notion 排版，随时划选转为事项或发给 AI 提炼
+          {{ props.reports ? '日报、周报、月报与其他报告均可自由书写和持续修改；历史快照的原文与来源会保留。' : 'Obsidian 式富文本长记事本 · 原样保留网页 / 飞书 / Word / Notion 排版，随时划选转入需求与任务或发给 AI 提炼' }}
         </p>
       </div>
       <div class="view-toolbar">
         <button type="button" class="btn-primary" @click="handleCreateNote">
           <Plus :size="14" />
-          <span>新建笔记</span>
+          <span>{{ props.reports ? '新建报告' : '新建笔记' }}</span>
         </button>
       </div>
     </div>
@@ -738,7 +966,7 @@ function handleSendToAi(): void {
     <!-- Split Obsidian-Style Notes Workbench -->
     <div class="notes-layout">
       <!-- Left Sidebar: Search + Project Filter + Pinned-First List -->
-      <aside class="notes-sidebar" aria-label="笔记列表">
+      <aside class="notes-sidebar" :aria-label="props.reports ? '报告列表' : '笔记列表'">
         <div
           style="
             padding: 10px;
@@ -772,9 +1000,9 @@ function handleSendToAi(): void {
               v-model="projectFilter"
               class="mini-select"
               style="flex: 1; min-width: 0"
-              aria-label="按项目筛选笔记"
+              :aria-label="props.reports ? '按项目筛选报告' : '按项目筛选笔记'"
             >
-              <option value="">全部笔记 ({{ store.notes.length }})</option>
+              <option value="">全部{{ props.reports ? '报告' : '笔记' }} ({{ visibleNotes.length }})</option>
               <option value="__NONE__">未归属项目</option>
               <option v-for="proj in store.projects" :key="proj.id" :value="proj.id">
                 {{ proj.name }}
@@ -784,13 +1012,17 @@ function handleSendToAi(): void {
               type="button"
               class="btn-primary"
               style="height: 28px; padding: 0 9px"
-              title="新建自由笔记"
+              :title="props.reports ? '新建报告' : '新建自由笔记'"
               @click="handleCreateNote"
             >
               <Plus :size="13" />
               <span>新建</span>
             </button>
           </div>
+          <select v-if="props.reports" v-model="reportKindFilter" class="mini-select" aria-label="按类型筛选报告">
+            <option value="">全部类型</option>
+            <option v-for="(label, kind) in reportKindLabels" :key="kind" :value="kind">{{ label }}</option>
+          </select>
         </div>
 
         <div class="notes-list">
@@ -838,7 +1070,7 @@ function handleSendToAi(): void {
                       white-space: nowrap;
                     "
                   >
-                    {{ note.title || '未命名笔记' }}
+                    {{ note.title || (props.reports ? '未命名报告' : '未命名笔记') }}
                   </span>
                 </div>
 
@@ -847,17 +1079,18 @@ function handleSendToAi(): void {
                     type="button"
                     class="row-icon-btn"
                     :class="{ active: note.pinned }"
-                    :title="note.pinned ? '取消置顶' : '置顶笔记'"
-                    :aria-label="note.pinned ? '取消置顶' : '置顶笔记'"
+                    :title="note.pinned ? '取消置顶' : (props.reports ? '置顶报告' : '置顶笔记')"
+                    :aria-label="note.pinned ? '取消置顶' : (props.reports ? '置顶报告' : '置顶笔记')"
                     @click="handleTogglePin(note.id)"
                   >
                     <Pin :size="12" />
                   </button>
                   <button
+                    v-if="!props.reports || store.reportSnapshots.find((report) => report.id === note.id)?.isFreeReport"
                     type="button"
                     class="row-icon-btn danger"
-                    title="删除笔记"
-                    aria-label="删除笔记"
+                    :title="props.reports ? '删除报告' : '删除笔记'"
+                    :aria-label="props.reports ? '删除报告' : '删除笔记'"
                     @click="handleDeleteNote(note.id)"
                   >
                     <Trash2 :size="12" />
@@ -887,25 +1120,26 @@ function handleSendToAi(): void {
                 "
               >
                 <span
-                  v-if="store.getProject(note.projectId)"
+                  v-if="store.getProject(note.projectId) || (props.reports && note.projectId)"
                   class="pill slate"
                   style="max-width: 125px; overflow: hidden; text-overflow: ellipsis"
+                  :title="props.reports && sourceProjects.get(note.id) ? `来源项目：${store.getProject(note.projectId)?.name || note.projectId}（非显式归属）` : (store.getProject(note.projectId)?.name || note.projectId)"
                 >
                   <span
                     class="tab-proj-dot"
                     :style="{ background: store.getProject(note.projectId)?.color }"
                   />
                   <span style="overflow: hidden; text-overflow: ellipsis">
-                    {{ store.getProject(note.projectId)?.name }}
+                    {{ props.reports && sourceProjects.get(note.id) ? '来源项目 · ' : '' }}{{ store.getProject(note.projectId)?.name || note.projectId }}
                   </span>
                 </span>
-                <span v-else class="pill slate" style="opacity: 0.72">通用草稿</span>
+                <span v-else class="pill slate" style="opacity: 0.72">{{ props.reports ? '未关联项目' : '通用草稿' }}</span>
 
                 <span
                   class="tabular"
                   style="font-size: 10.5px; color: var(--text-faint); flex-shrink: 0"
                 >
-                  {{ note.updatedAt }}
+                  {{ displayNoteTime(note.updatedAt) }}
                 </span>
               </div>
             </div>
@@ -925,7 +1159,7 @@ function handleSendToAi(): void {
           >
             <NotebookPen :size="24" style="opacity: 0.5" />
             <div style="font-size: 12px">
-              {{ searchQuery || projectFilter ? '没有匹配的笔记' : '还没有自由笔记' }}
+              {{ searchQuery || projectFilter || reportKindFilter ? `没有匹配的${props.reports ? '报告' : '笔记'}` : (props.reports ? '还没有报告' : '还没有自由笔记') }}
             </div>
             <button
               type="button"
@@ -934,14 +1168,14 @@ function handleSendToAi(): void {
               @click="handleCreateNote"
             >
               <Plus :size="12" />
-              <span>新建笔记</span>
+              <span>{{ props.reports ? '新建报告' : '新建笔记' }}</span>
             </button>
           </div>
         </div>
       </aside>
 
       <!-- Right Editor Pane -->
-      <section class="notes-editor-pane" aria-label="笔记编辑器">
+      <section class="notes-editor-pane" :aria-label="props.reports ? '报告编辑器' : '笔记编辑器'">
         <template v-if="activeNote">
           <!-- Title & Action Header -->
           <div
@@ -978,7 +1212,7 @@ function handleSendToAi(): void {
                   outline: none;
                   letter-spacing: -0.015em;
                 "
-                placeholder="输入笔记标题…"
+                :placeholder="props.reports ? '输入报告标题…' : '输入笔记标题…'"
                 @input="handleTitleInput"
               />
 
@@ -987,7 +1221,7 @@ function handleSendToAi(): void {
                   type="button"
                   class="row-icon-btn"
                   :class="{ active: activeNote.pinned }"
-                  :title="activeNote.pinned ? '取消置顶' : '置顶此笔记'"
+                  :title="activeNote.pinned ? '取消置顶' : (props.reports ? '置顶此报告' : '置顶此笔记')"
                   aria-label="切换置顶状态"
                   @click="handleTogglePin(activeNote.id)"
                 >
@@ -995,20 +1229,22 @@ function handleSendToAi(): void {
                 </button>
 
                 <button
+                  v-if="!props.reports"
                   type="button"
                   class="btn-secondary"
                   style="height: 28px; font-size: 11.5px"
-                  title="将当前选中文本（未选中则取全文）转化为正式事项台账"
+                  title="将当前选中文本（未选中则取全文）转入需求与任务"
                   @mousedown.prevent
                   @click="handleConvertToWorkItem"
                 >
                   <CheckSquare :size="13" style="color: var(--ok)" />
                   <span>
-                    {{ selectedExcerpt ? `转为事项 (${selectedExcerpt.length}字)` : '转为事项' }}
+                    {{ selectedExcerpt ? `转为需求 (${selectedExcerpt.length}字)` : '转为需求' }}
                   </span>
                 </button>
 
                 <button
+                  v-if="!props.reports"
                   type="button"
                   class="btn-primary"
                   style="height: 28px; font-size: 11.5px"
@@ -1021,10 +1257,11 @@ function handleSendToAi(): void {
                 </button>
 
                 <button
+                  v-if="!props.reports || activeReport?.isFreeReport"
                   type="button"
                   class="row-icon-btn danger"
-                  title="删除当前笔记"
-                  aria-label="删除当前笔记"
+                  :title="props.reports ? '删除当前报告' : '删除当前笔记'"
+                  :aria-label="props.reports ? '删除当前报告' : '删除当前笔记'"
                   @click="handleDeleteNote(activeNote.id)"
                 >
                   <Trash2 :size="14" />
@@ -1042,16 +1279,21 @@ function handleSendToAi(): void {
                 font-size: 11.5px;
               "
             >
+              <select v-if="activeReport" :value="reportKind(activeReport)" class="mini-select" aria-label="报告类型" @change="handleReportKindChange">
+                <option v-for="(label, kind) in reportKindLabels" :key="kind" :value="kind">{{ label }}</option>
+              </select>
               <div style="display: inline-flex; align-items: center; gap: 5px">
                 <Folder :size="12" style="color: var(--text-muted); flex-shrink: 0" />
                 <select
-                  :value="activeNote.projectId"
+                  :value="activeSourceProject ? '__REPORT_SOURCE__' : activeNote.projectId"
                   class="mini-select"
                   style="height: 25px; font-size: 11.5px"
-                  aria-label="笔记归属项目"
+                  :aria-label="props.reports ? '报告归属项目' : '笔记归属项目'"
                   @change="handleProjectChange"
                 >
-                  <option value="">通用草稿（不归属项目）</option>
+                  <option v-if="activeSourceProject" value="__REPORT_SOURCE__" disabled>来源项目：{{ store.getProject(activeSourceProject)?.name || activeSourceProject }}（非显式归属）</option>
+                  <option value="">{{ props.reports ? '不归属项目' : '通用草稿（不归属项目）' }}</option>
+                  <option v-if="activeNote.projectId && !activeSourceProject && !store.getProject(activeNote.projectId)" :value="activeNote.projectId" disabled>{{ activeNote.projectId }}（项目不存在）</option>
                   <option v-for="proj in store.projects" :key="proj.id" :value="proj.id">
                     {{ proj.name }}
                   </option>
@@ -1069,6 +1311,7 @@ function handleSendToAi(): void {
               >
                 <Tag :size="12" style="color: var(--text-muted); flex-shrink: 0" />
                 <input
+                  ref="tagsInputRef"
                   v-model="tagsDraft"
                   type="text"
                   class="mini-input"
@@ -1097,6 +1340,26 @@ function handleSendToAi(): void {
               </div>
             </div>
           </div>
+
+          <div v-if="externalConflict" role="alert" style="padding: 8px 16px; color: var(--warn)">
+            此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。
+            <button type="button" class="btn-secondary" @click="loadActiveNoteIntoEditor(activeNote)">加载外部版本</button>
+          </div>
+          <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" style="padding: 6px 16px; font-size: 12px">
+            <summary>查看原始快照与来源（不会随正文编辑改变）</summary>
+            <div v-if="activeReport.referenceRemapWarning" role="alert">来源编号曾被重分配，原文中的旧编号请核对。</div>
+            <pre class="report-paper">{{ activeReport.markdown || activeReport.summary }}</pre>
+            <div v-if="activeReport.referenceIds">项目：{{ activeReport.referenceIds.projectIds.join('、') || '无' }}；人员：{{ activeReport.referenceIds.personIds.join('、') || '无' }}；事项：{{ activeReport.referenceIds.itemIds.join('、') || '无' }}；里程碑：{{ activeReport.referenceIds.milestoneIds?.join('、') || '无' }}；风险：{{ activeReport.referenceIds.riskIds?.join('、') || '无' }}</div>
+            <div v-for="(entry, index) in activeReport.entries ?? []" :key="index" style="padding-top: 5px; overflow-wrap: anywhere">
+              {{ entry.date }} · {{ entry.personName || entry.personId }} · {{ entry.projectName || entry.projectId || '跨项目' }}
+              · {{ entry.entryType === 'planned' || entry.entryType === 'prefill' ? '计划/预填' : '实际' }}
+              · {{ entry.hours === null ? '待补工时' : `${entry.hours}h` }} · {{ entry.note }}
+              <span v-if="entry.worklogId"> · 工作记录 {{ entry.worklogId }}</span>
+              <span v-if="entry.meetingId || entry.meetingTitle || entry.meetingOccurrenceDate || entry.meetingActualDate"> · 会议 {{ snapshotMeetingText(entry) }}</span>
+              <span v-if="entry.itemId"> · 事项 {{ entry.itemId }}</span>
+              <span v-if="entry.workCategory"> · 类别 {{ entry.workCategory }}</span>
+            </div>
+          </details>
 
           <!-- Rich Formatting Toolbar -->
           <div class="note-toolbar" role="toolbar" aria-label="富文本格式工具栏">
@@ -1290,12 +1553,28 @@ function handleSendToAi(): void {
             ref="canvasRef"
             contenteditable="true"
             class="note-rich-canvas"
-            data-placeholder="开始自由书写，或直接从网页 / 飞书 / Word / Notion 复制粘贴（完整保留标题、粗体、列表、表格、链接与代码块）…&#10;&#10;提示：划选任意片段后点击右上角「转为事项」即可直接沉淀至正式事项台账。"
+            :data-placeholder="props.reports ? '开始自由书写报告，或从网页、飞书、Word 等复制粘贴。' : '开始自由书写，或直接从网页 / 飞书 / Word / Notion 复制粘贴（完整保留标题、粗体、列表、表格、链接与代码块）…\n\n提示：划选任意片段后点击右上角「转为需求」即可直接转入需求与任务。'"
             @input="handleCanvasInput"
             @paste="handlePaste"
+            @keydown="handleRichMentionKeydown"
+            @compositionstart="richMentionComposing = true"
+            @compositionend="richMentionComposing = false; updateRichMention()"
+            @blur="richMention = null"
             @mouseup="updateSelectionExcerpt"
-            @keyup="updateSelectionExcerpt"
+            @keyup="updateSelectionExcerpt(); updateRichMention()"
           />
+          <div v-if="richMention && (richMentionOptions.length || richMention.query.trim())" class="note-mention-menu" role="listbox"
+            :style="{ left: `${richMention.left}px`, top: `${richMention.top}px` }" aria-label="选择提及人员">
+            <button v-for="(person, index) in richMentionOptions" :key="person.id" type="button" role="option"
+              :aria-selected="index === richMentionIndex" :class="{ active: index === richMentionIndex }"
+              @mousedown.prevent @click="insertRichMention(person)">
+              <span>@{{ person.name }}</span><small>{{ person.dept || person.id }}{{ person.external ? ' · 外部' : '' }}</small>
+            </button>
+            <button v-if="richMention.query.trim() && richMention.query.length <= 80" type="button" @mousedown.prevent @click="insertRichMention(createTemporaryMentionPerson(richMention.query))">
+              使用“{{ richMention.query }}”（临时）
+            </button>
+            <div>↑↓ 选择 · Enter 确认 · Esc 关闭</div>
+          </div>
         </template>
 
         <!-- Empty Editor State -->
@@ -1315,14 +1594,14 @@ function handleSendToAi(): void {
         >
           <NotebookPen :size="34" style="color: var(--accent); opacity: 0.72" />
           <div style="font-size: 14px; font-weight: 600; color: var(--text-primary)">
-            自由思考、长文粘贴与灵感沉淀区
+            {{ props.reports ? '自由书写工作报告' : '自由思考、长文粘贴与灵感沉淀区' }}
           </div>
           <div style="font-size: 12px; max-width: 380px; line-height: 1.6">
-            从飞书文档、Word、Notion 或网页直接复制粘贴即可保留层级标题、表格、列表与代码格式；随时划选关键段落转为项目事项。
+            {{ props.reports ? '新建日报、周报、月报或其他报告，随时继续编辑。' : '从飞书文档、Word、Notion 或网页直接复制粘贴即可保留层级标题、表格、列表与代码格式；随时划选关键段落转入项目需求与任务。' }}
           </div>
           <button type="button" class="btn-primary" @click="handleCreateNote">
             <Plus :size="14" />
-            <span>新建第一篇自由笔记</span>
+            <span>{{ props.reports ? '新建第一篇报告' : '新建第一篇自由笔记' }}</span>
           </button>
         </div>
       </section>

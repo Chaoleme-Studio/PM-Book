@@ -2,8 +2,24 @@
 import { computed, ref, watch } from 'vue';
 import { Check, Pencil, Trash2, X } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import MentionEditor from '@/components/MentionEditor.vue';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
-import type { WorkItem, Worklog, WorklogEntryType } from '@/types/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
+import { meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import {
+  findContractAndModule,
+  flattenHierarchyTree,
+  resolveItemAttribution,
+  resolveWorklogAttribution,
+} from '@/utils/hierarchyRollup';
+import type {
+  Contract,
+  ContractScope,
+  WorkItem,
+  Worklog,
+  WorklogAttributionMode,
+  WorklogEntryType,
+} from '@/types/pmbook';
 
 type StatPeriod = 'day' | 'week' | 'month' | 'all';
 
@@ -22,15 +38,18 @@ const logDate = ref<string>(store.currentDate);
 const personId = ref<string>('U-ME');
 const projectId = ref<string>(store.scopedProject?.id ?? '');
 const itemId = ref<string>('');
+const meetingId = ref<string>('');
+const meetingOccurrenceDate = ref<string>('');
 const hoursInput = ref<string>('');
 const workCategory = ref<string>('');
 const entryType = ref<WorklogEntryType | ''>('');
+const moduleSelection = ref<string>('__UNASSIGNED__');
+const scopeSelection = ref<'__AUTO__' | ContractScope>('__AUTO__');
 const note = ref<string>('');
 
 // Period & preview state
-const showDraftPreview = ref(false);
 const statPeriod = ref<StatPeriod>('week');
-const expandedSnapshotIds = ref<string[]>([]);
+const filterPersonId = ref<string>('ALL');
 
 // Inline editing state
 const editingId = ref<string | null>(null);
@@ -38,10 +57,15 @@ const editDate = ref<string>('');
 const editPersonId = ref<string>('U-ME');
 const editProjectId = ref<string>('');
 const editItemId = ref<string>('');
+const editMeetingId = ref<string>('');
+const editMeetingOccurrenceDate = ref<string>('');
 const editHoursInput = ref<string>('');
 const editWorkCategory = ref<string>('');
 const editEntryType = ref<WorklogEntryType | ''>('');
+const editModuleSelection = ref<string>('__UNASSIGNED__');
+const editScopeSelection = ref<'__AUTO__' | ContractScope>('__AUTO__');
 const editNote = ref<string>('');
+let isInitializingEdit = false;
 
 function entryTypeBadge(t?: WorklogEntryType): { label: string; tone: string } | null {
   if (t === 'actual') return { label: '实际', tone: 'ok' };
@@ -110,23 +134,203 @@ const editClosedSelectableItems = computed<WorkItem[]>(() =>
   editSelectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
 );
 
+const selectableMeetings = computed(() => store.meetings.filter((meeting) => !projectId.value || meeting.projectId === projectId.value || (meeting.relatedProjectIds ?? []).includes(projectId.value)));
+const editSelectableMeetings = computed(() => store.meetings.filter((meeting) => !editProjectId.value || meeting.projectId === editProjectId.value || (meeting.relatedProjectIds ?? []).includes(editProjectId.value) || meeting.id === editMeetingId.value));
+const targetSelection = computed({
+  get: () => meetingId.value ? `meeting:${meetingId.value}` : itemId.value,
+  set: (value: string) => {
+    meetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
+    itemId.value = meetingId.value ? '' : value;
+    meetingOccurrenceDate.value = '';
+    const meeting = store.meetings.find((entry) => entry.id === meetingId.value);
+    if (meeting?.recurrence) meetingOccurrenceDate.value = meetingOccurrences(meeting, logDate.value, logDate.value)[0]?.key ?? '';
+  },
+});
+const editTargetSelection = computed({
+  get: () => editMeetingId.value ? `meeting:${editMeetingId.value}` : editItemId.value,
+  set: (value: string) => {
+    editMeetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
+    editItemId.value = editMeetingId.value ? '' : value;
+    editMeetingOccurrenceDate.value = '';
+    const meeting = store.meetings.find((entry) => entry.id === editMeetingId.value);
+    if (meeting?.projectId && !editProjectId.value) editProjectId.value = meeting.projectId;
+  },
+});
+
+function meetingLogInfo(log: Worklog) {
+  return resolveMeetingWorklog(log, store.meetings);
+}
+
+function openMeetingLog(log: Worklog): void {
+  const info = meetingLogInfo(log);
+  if (!info.target) return;
+  if (info.target.recurrence && log.meetingOccurrenceDate && info.date &&
+      meetingOccurrences(info.target, info.date, info.date).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
+    store.openMeetingOccurrence(info.target.id, log.meetingOccurrenceDate, info.date);
+  } else {
+    store.openMeeting(info.target.id);
+  }
+}
+
+const workItemById = computed<Map<string, WorkItem>>(() => {
+  const map = new Map<string, WorkItem>();
+  for (const w of store.workItems) map.set(w.id, w);
+  return map;
+});
+
+function formatWorkItemOptionLabel(w: WorkItem, includeStatus = false): string {
+  const typeTag = w.type === '需求' ? '需求' : '任务';
+  const attr = resolveItemAttribution(w, workItemById.value, store.contracts);
+  const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+  const modTag = module ? (module.code ? `${module.code} ${module.name}` : module.name) : '未关联模块';
+  const statusTag = includeStatus ? `[${w.status}] ` : '';
+  return `[${typeTag}] ${w.id} · ${statusTag}${w.title.slice(0, 12)} (${modTag})`;
+}
+
+interface ModuleOptionGroup {
+  contract: Contract;
+  options: Array<{ id: string; label: string; scope: ContractScope }>;
+}
+
+function buildModuleOptionGroups(projId: string, selectedModId?: string): ModuleOptionGroup[] {
+  const out: ModuleOptionGroup[] = [];
+  for (const c of store.contracts) {
+    const mods = c.modules ?? [];
+    if (mods.length === 0) continue;
+    const hasSelected = Boolean(selectedModId && mods.some((m) => m.id === selectedModId));
+    if (projId && c.projectId !== projId && !hasSelected) continue;
+    const sorted = [...mods].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.code.localeCompare(b.code)
+    );
+    const flat = flattenHierarchyTree(sorted, (m) => m.name);
+    out.push({
+      contract: c,
+      options: flat.map(({ node, depth }) => {
+        const indent = depth > 0 ? `${'　'.repeat(depth)}└ ` : '';
+        const codePart = node.code ? `${node.code} ` : '';
+        const scopePart = node.scope === 'in' ? '合同内' : '合同外';
+        return {
+          id: node.id,
+          label: `${indent}${codePart}${node.name} [${scopePart}]`,
+          scope: node.scope,
+        };
+      }),
+    });
+  }
+  return out;
+}
+
+const composerModuleGroups = computed(() =>
+  buildModuleOptionGroups(
+    projectId.value,
+    moduleSelection.value !== '__INHERIT__' && moduleSelection.value !== '__UNASSIGNED__'
+      ? moduleSelection.value
+      : undefined
+  )
+);
+
+const editModuleGroups = computed(() =>
+  buildModuleOptionGroups(
+    editProjectId.value,
+    editModuleSelection.value !== '__INHERIT__' && editModuleSelection.value !== '__UNASSIGNED__'
+      ? editModuleSelection.value
+      : undefined
+  )
+);
+
+const composerInheritedAttr = computed(() => {
+  if (!itemId.value) return null;
+  const item = workItemById.value.get(itemId.value);
+  return item ? resolveItemAttribution(item, workItemById.value, store.contracts) : null;
+});
+
+const composerInheritLabel = computed(() => {
+  const attr = composerInheritedAttr.value;
+  if (!attr || !attr.contractModuleId) return '自动继承任务归属（当前任务未关联合同模块）';
+  const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+  return module
+    ? `自动继承任务归属（${module.code ? `${module.code} ` : ''}${module.name}）`
+    : '自动继承任务归属（当前任务未关联合同模块）';
+});
+
+const composerDefaultScope = computed<ContractScope>(() => {
+  if (moduleSelection.value === '__UNASSIGNED__') return 'out';
+  if (moduleSelection.value !== '__INHERIT__') {
+    const { module } = findContractAndModule(store.contracts, undefined, moduleSelection.value);
+    if (module) return module.scope;
+  }
+  return composerInheritedAttr.value?.contractScope ?? 'out';
+});
+
+const editInheritedAttr = computed(() => {
+  if (!editItemId.value) return null;
+  const item = workItemById.value.get(editItemId.value);
+  return item ? resolveItemAttribution(item, workItemById.value, store.contracts) : null;
+});
+
+const editInheritLabel = computed(() => {
+  const attr = editInheritedAttr.value;
+  if (!attr || !attr.contractModuleId) return '自动继承任务归属（当前任务未关联合同模块）';
+  const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+  return module
+    ? `自动继承任务归属（${module.code ? `${module.code} ` : ''}${module.name}）`
+    : '自动继承任务归属（当前任务未关联合同模块）';
+});
+
+const editDefaultScope = computed<ContractScope>(() => {
+  if (editModuleSelection.value === '__UNASSIGNED__') return 'out';
+  if (editModuleSelection.value !== '__INHERIT__') {
+    const { module } = findContractAndModule(store.contracts, undefined, editModuleSelection.value);
+    if (module) return module.scope;
+  }
+  return editInheritedAttr.value?.contractScope ?? 'out';
+});
+
+function getWorklogAttributionView(wl: Worklog): {
+  scope: ContractScope;
+  moduleLabel: string;
+  hasModule: boolean;
+} {
+  const attr = resolveWorklogAttribution(wl, workItemById.value, store.contracts);
+  const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+  return {
+    scope: attr.contractScope,
+    moduleLabel: module ? `${module.code ? `${module.code} ` : ''}${module.name}` : '未关联合同模块',
+    hasModule: Boolean(module),
+  };
+}
+
 watch(projectId, () => {
   if (itemId.value && !selectableItems.value.some((w) => w.id === itemId.value)) {
     itemId.value = '';
   }
+  if (meetingId.value && !selectableMeetings.value.some((meeting) => meeting.id === meetingId.value)) meetingId.value = '';
 });
 
-watch(itemId, (iid) => {
-  if (iid && !projectId.value) {
-    const linked = store.workItems.find((w) => w.id === iid);
-    if (linked?.projectId) {
-      projectId.value = linked.projectId;
+watch(itemId, (iid, oldIid) => {
+  if (!iid) {
+    if (moduleSelection.value === '__INHERIT__') {
+      moduleSelection.value = '__UNASSIGNED__';
     }
+    return;
+  }
+  if (!oldIid && moduleSelection.value === '__UNASSIGNED__') {
+    moduleSelection.value = '__INHERIT__';
   }
 });
 
-watch(editItemId, (iid) => {
-  if (iid && !editProjectId.value) {
+watch(editItemId, (iid, oldIid) => {
+  if (isInitializingEdit) return;
+  if (!iid) {
+    if (editModuleSelection.value === '__INHERIT__') {
+      editModuleSelection.value = '__UNASSIGNED__';
+    }
+    return;
+  }
+  if (!oldIid && editModuleSelection.value === '__UNASSIGNED__') {
+    editModuleSelection.value = '__INHERIT__';
+  }
+  if (!editProjectId.value) {
     const linked = store.workItems.find((w) => w.id === iid);
     if (linked?.projectId) {
       editProjectId.value = linked.projectId;
@@ -135,12 +339,16 @@ watch(editItemId, (iid) => {
 });
 
 watch(
-  () => store.activePeople.map((p) => p.id).join(','),
+  () => store.internalActivePeople.map((p) => p.id).join(','),
   () => {
-    if (personId.value && !store.activePeople.some((p) => p.id === personId.value)) {
-      personId.value = store.activePeople[0]?.id ?? 'U-ME';
+    if (!personId.value || !store.internalActivePeople.some((p) => p.id === personId.value)) {
+      personId.value =
+        store.internalActivePeople.find((p) => p.id === 'U-ME')?.id ??
+        store.internalActivePeople[0]?.id ??
+        'U-ME';
     }
-  }
+  },
+  { immediate: true }
 );
 
 const composerArchivedProject = computed(() => {
@@ -154,19 +362,25 @@ const editingWorklog = computed<Worklog | null>(() =>
 );
 
 const editPersonOptions = computed(() => {
-  const activeIds = new Set(store.activePeople.map((p) => p.id));
-  const opts = store.activePeople.map((p) => ({ id: p.id, label: p.name }));
+  const internalActiveIds = new Set(store.internalActivePeople.map((p) => p.id));
+  const opts = store.internalActivePeople.map((p) => ({ id: p.id, label: p.name }));
   const extraIds = new Set<string>();
-  if (editingWorklog.value?.personId && !activeIds.has(editingWorklog.value.personId)) {
+  if (editingWorklog.value?.personId && !internalActiveIds.has(editingWorklog.value.personId)) {
     extraIds.add(editingWorklog.value.personId);
   }
-  if (editPersonId.value && !activeIds.has(editPersonId.value)) {
+  if (editPersonId.value && !internalActiveIds.has(editPersonId.value)) {
     extraIds.add(editPersonId.value);
   }
   for (const pid of extraIds) {
     const found = store.people.find((p) => p.id === pid);
     if (found) {
-      opts.push({ id: found.id, label: `${found.name} (已停用)` });
+      const tags: string[] = [];
+      if (found.archived) tags.push('已停用');
+      if (found.external) tags.push('外部');
+      opts.push({
+        id: found.id,
+        label: tags.length > 0 ? `${found.name} (${tags.join('·')})` : found.name,
+      });
     }
   }
   return opts;
@@ -215,17 +429,50 @@ const scopedLogs = computed<Worklog[]>(() => {
   return store.worklogs.filter((wl) => wl.projectId === pid);
 });
 
-const scopedWeekLogs = computed<Worklog[]>(() => {
-  return scopedLogs.value.filter((wl) => isDateInWeek(wl.date, today.value));
+const historyFilterPersonOptions = computed<Array<{ id: string; label: string }>>(() => {
+  const seen = new Set<string>();
+  const opts: Array<{ id: string; label: string }> = [];
+  for (const p of store.internalActivePeople) {
+    seen.add(p.id);
+    opts.push({ id: p.id, label: p.name });
+  }
+  for (const wl of scopedLogs.value) {
+    if (!wl.personId || seen.has(wl.personId)) continue;
+    seen.add(wl.personId);
+    const p = store.people.find((item) => item.id === wl.personId);
+    if (p) {
+      const tags: string[] = [];
+      if (p.archived) tags.push('已停用');
+      if (p.external) tags.push('外部');
+      opts.push({
+        id: p.id,
+        label: tags.length > 0 ? `${p.name} (${tags.join('·')})` : p.name,
+      });
+    } else {
+      opts.push({ id: wl.personId, label: wl.personId });
+    }
+  }
+  return opts;
+});
+
+watch(historyFilterPersonOptions, (opts) => {
+  if (filterPersonId.value !== 'ALL' && !opts.some((o) => o.id === filterPersonId.value)) {
+    filterPersonId.value = 'ALL';
+  }
 });
 
 const visibleLogs = computed<Worklog[]>(() => {
-  return scopedLogs.value.filter((wl) => matchesPeriod(wl.date, statPeriod.value, today.value));
+  return scopedLogs.value.filter((wl) => {
+    if (!matchesPeriod(wl.date, statPeriod.value, today.value)) return false;
+    if (filterPersonId.value !== 'ALL' && wl.personId !== filterPersonId.value) return false;
+    return true;
+  }).sort((a, b) => b.date.localeCompare(a.date));
 });
 
 const visibleTotalHours = computed<number>(() =>
-  visibleLogs.value.reduce((sum, wl) => sum + (wl.hours ?? 0), 0)
+  visibleLogs.value.filter((wl) => !isPlannedWorklog(wl)).reduce((sum, wl) => sum + (wl.hours ?? 0), 0)
 );
+const visiblePlannedHours = computed<number>(() => visibleLogs.value.filter(isPlannedWorklog).reduce((sum, wl) => sum + (wl.hours ?? 0), 0));
 
 const visiblePendingCount = computed<number>(() =>
   visibleLogs.value.filter((wl) => wl.hours === null).length
@@ -233,14 +480,14 @@ const visiblePendingCount = computed<number>(() =>
 
 const todayMyHours = computed<number>(() => {
   return store.worklogs
-    .filter((wl) => wl.personId === 'U-ME' && wl.date === today.value)
+    .filter((wl) => wl.personId === 'U-ME' && wl.date === today.value && !isPlannedWorklog(wl))
     .reduce((sum, x) => sum + (x.hours ?? 0), 0);
 });
 
 function dateBadge(dateStr: string): { label: string; tone: string } {
   const cur = today.value;
   if (dateStr === cur) return { label: '今日', tone: 'ok' };
-  if (dateStr > cur) return { label: '排期', tone: 'violet' };
+  if (dateStr > cur) return { label: '未来', tone: 'violet' };
   if (isDateInWeek(dateStr, cur)) return { label: '本周', tone: 'accent' };
   return { label: '历史', tone: 'slate' };
 }
@@ -257,6 +504,7 @@ interface ProjectHourRow {
 const byProjectRows = computed<ProjectHourRow[]>(() => {
   const map: Record<string, { hours: number; pendingCount: number }> = {};
   visibleLogs.value.forEach((wl) => {
+    if (isPlannedWorklog(wl)) return;
     const key = wl.projectId || 'COMMON';
     if (!map[key]) map[key] = { hours: 0, pendingCount: 0 };
     if (wl.hours === null) {
@@ -285,41 +533,11 @@ const byProjectRows = computed<ProjectHourRow[]>(() => {
     });
 });
 
-const weeklyDraftText = computed<string>(() => {
-  const range = weekRange.value;
-  const logs = scopedWeekLogs.value;
-  const totalH = logs.reduce((s, l) => s + (l.hours ?? 0), 0);
-  const totalDays = store.hoursToManDays(totalH);
-  const pending = logs.filter((l) => l.hours === null).length;
-  const scopeSuffix = store.scopedProject ? ` · ${store.scopedProject.name}` : '';
-  if (logs.length === 0) {
-    return [
-      `# 本周工作汇报草稿 (${range.label}${scopeSuffix})`,
-      `- 统计周期：${range.start} ~ ${range.end}`,
-      '- 本周尚无工时与推进流水，请先登记工作记录。',
-    ].join('\n');
-  }
-  const lines = [
-    `# 本周工作汇报草稿 (${range.label}${scopeSuffix})`,
-    `- 统计周期：${range.start} ~ ${range.end}`,
-    `- 本周记录：${logs.length} 条 · 已登记工时 ${totalH.toFixed(1)}h（${totalDays.toFixed(2)} 人天，按 ${store.hoursPerDay}h/人天折算）${pending > 0 ? ` · 另有 ${pending} 条待补工时` : ''}`,
-    '',
-    '## 本周重点推进明细（附出处）',
-    ...logs.map((wl) => {
-      const projName = wl.projectId ? store.getProject(wl.projectId)?.name ?? wl.projectId : '日常跨项目协调';
-      const personName = store.getPerson(wl.personId).name;
-      const refTag = wl.itemId ? ` [${wl.itemId}]` : '';
-      const hrsText = wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补工时';
-      return `- [${wl.date}] ${personName} · ${projName}${refTag}（${hrsText}）：${wl.note}`;
-    }),
-  ];
-  return lines.join('\n');
-});
-
 const composerHoursCheck = computed(() => parseOptionalHours(hoursInput.value));
 
 const canSubmit = computed<boolean>(
-  () => note.value.trim().length > 0 && composerHoursCheck.value.valid
+  () => note.value.trim().length > 0 && Boolean(itemId.value || meetingId.value) && composerHoursCheck.value.valid &&
+    (!store.meetings.find((meeting) => meeting.id === meetingId.value)?.recurrence || Boolean(meetingOccurrenceDate.value))
 );
 
 function onHoursInput(event: Event): void {
@@ -335,8 +553,28 @@ function submitWorklog(): void {
   if (!canSubmit.value || !cleanNote) return;
   const effectiveProjId =
     projectId.value ||
-    (itemId.value ? store.workItems.find((w) => w.id === itemId.value)?.projectId || '' : '');
-  store.addWorklog(
+    (itemId.value ? store.workItems.find((w) => w.id === itemId.value)?.projectId || '' : '') ||
+    (meetingId.value ? store.meetings.find((meeting) => meeting.id === meetingId.value)?.projectId || '' : '');
+
+  const attributionMode: WorklogAttributionMode =
+    moduleSelection.value === '__UNASSIGNED__'
+      ? 'unassigned'
+      : moduleSelection.value === '__INHERIT__'
+        ? (itemId.value ? 'inherit' : 'unassigned')
+        : 'custom';
+
+  let explicitContractId: string | undefined;
+  let explicitModuleId: string | undefined;
+  if (attributionMode === 'unassigned') {
+    explicitContractId = '';
+    explicitModuleId = '';
+  } else if (attributionMode === 'custom') {
+    const { contract } = findContractAndModule(store.contracts, undefined, moduleSelection.value);
+    explicitContractId = contract?.id ?? '';
+    explicitModuleId = moduleSelection.value;
+  }
+
+  const added = store.addWorklog(
     effectiveProjId,
     itemId.value,
     composerHoursCheck.value.value,
@@ -347,23 +585,61 @@ function submitWorklog(): void {
     {
       workCategory: workCategory.value || undefined,
       entryType: entryType.value || undefined,
+      attributionMode,
+      ...(meetingId.value ? { meetingId: meetingId.value } : {}),
+      ...(meetingOccurrenceDate.value ? { meetingOccurrenceDate: meetingOccurrenceDate.value } : {}),
+      ...(explicitContractId !== undefined ? { contractId: explicitContractId } : {}),
+      ...(explicitModuleId !== undefined ? { contractModuleId: explicitModuleId } : {}),
+      ...(scopeSelection.value !== '__AUTO__' ? { contractScope: scopeSelection.value } : {}),
     }
   );
+  if (!added) return;
   note.value = '';
   hoursInput.value = '';
+  moduleSelection.value = itemId.value ? '__INHERIT__' : '__UNASSIGNED__';
+  scopeSelection.value = '__AUTO__';
   // Keep last selected workCategory for effortless consecutive logging!
 }
 
 function startEdit(wl: Worklog): void {
+  isInitializingEdit = true;
   editingId.value = wl.id;
   editDate.value = wl.date;
   editPersonId.value = wl.personId;
   editProjectId.value = wl.projectId;
   editItemId.value = wl.itemId;
+  editMeetingId.value = wl.meetingId ?? '';
+  editMeetingOccurrenceDate.value = wl.meetingOccurrenceDate ?? '';
   editHoursInput.value = wl.hours !== null ? String(wl.hours) : '';
   editWorkCategory.value = wl.workCategory ?? '';
   editEntryType.value = wl.entryType ?? '';
   editNote.value = wl.note;
+
+  const linkedItem = wl.itemId ? workItemById.value.get(wl.itemId) : undefined;
+  const inherited = linkedItem ? resolveItemAttribution(linkedItem, workItemById.value, store.contracts) : null;
+  if (!wl.itemId) {
+    editModuleSelection.value = wl.contractModuleId ? wl.contractModuleId : '__UNASSIGNED__';
+  } else if (wl.attributionMode === 'unassigned') {
+    editModuleSelection.value = '__UNASSIGNED__';
+  } else if (wl.attributionMode === 'custom' && wl.contractModuleId) {
+    editModuleSelection.value = wl.contractModuleId;
+  } else if (wl.attributionMode === 'inherit') {
+    editModuleSelection.value = '__INHERIT__';
+  } else if (!wl.contractModuleId) {
+    editModuleSelection.value = inherited?.contractModuleId ? '__UNASSIGNED__' : '__INHERIT__';
+  } else if (inherited && wl.contractModuleId === inherited.contractModuleId) {
+    editModuleSelection.value = '__INHERIT__';
+  } else {
+    editModuleSelection.value = wl.contractModuleId;
+  }
+
+  const autoScope = editDefaultScope.value;
+  if (wl.contractScope && wl.contractScope !== autoScope) {
+    editScopeSelection.value = wl.contractScope;
+  } else {
+    editScopeSelection.value = '__AUTO__';
+  }
+  isInitializingEdit = false;
 }
 
 function cancelEdit(): void {
@@ -386,7 +662,8 @@ function saveEdit(worklogId: string): void {
   const selectedItem = editItemId.value
     ? store.workItems.find((item) => item.id === editItemId.value)
     : undefined;
-  const effectiveEditProjectId = editProjectId.value || selectedItem?.projectId || '';
+  const selectedMeeting = store.meetings.find((meeting) => meeting.id === editMeetingId.value);
+  const effectiveEditProjectId = editProjectId.value || selectedItem?.projectId || selectedMeeting?.projectId || '';
   if (
     existing && selectedItem && effectiveEditProjectId &&
     (existing.projectId !== effectiveEditProjectId || existing.itemId !== editItemId.value) &&
@@ -396,17 +673,41 @@ function saveEdit(worklogId: string): void {
     store.pushToast('所选事项未关联该项目，请选择该项目的事项或先解除事项关联', 'warn');
     return;
   }
-  store.updateWorklog(worklogId, {
+
+  const attributionMode: WorklogAttributionMode =
+    editModuleSelection.value === '__UNASSIGNED__'
+      ? 'unassigned'
+      : editModuleSelection.value === '__INHERIT__'
+        ? (editItemId.value ? 'inherit' : 'unassigned')
+        : 'custom';
+
+  let nextContractId = '';
+  let nextModuleId = '';
+  if (attributionMode === 'custom') {
+    const { contract } = findContractAndModule(store.contracts, undefined, editModuleSelection.value);
+    nextContractId = contract?.id ?? '';
+    nextModuleId = editModuleSelection.value;
+  }
+
+  const updated = store.updateWorklog(worklogId, {
     date: editDate.value || store.currentDate,
     personId: editPersonId.value || 'U-ME',
     projectId: effectiveEditProjectId,
     itemId: editItemId.value,
+    meetingId: editMeetingId.value,
+    ...(editMeetingOccurrenceDate.value !== (existing?.meetingOccurrenceDate ?? '') ? { meetingOccurrenceDate: editMeetingOccurrenceDate.value } : {}),
+    attributionMode,
+    contractId: nextContractId,
+    contractModuleId: nextModuleId,
+    ...(editScopeSelection.value !== '__AUTO__'
+      ? { contractScope: editScopeSelection.value }
+      : { contractScope: undefined }),
     hours: editHoursCheck.value.value,
     workCategory: editWorkCategory.value,
     entryType: editEntryType.value,
     note: cleanNote,
   });
-  editingId.value = null;
+  if (updated) editingId.value = null;
 }
 
 function removeWorklog(wl: Worklog): void {
@@ -424,28 +725,6 @@ function removeWorklog(wl: Worklog): void {
   });
 }
 
-function isSnapshotExpanded(id: string): boolean {
-  return expandedSnapshotIds.value.includes(id);
-}
-
-function toggleSnapshot(id: string): void {
-  const idx = expandedSnapshotIds.value.indexOf(id);
-  if (idx >= 0) {
-    expandedSnapshotIds.value.splice(idx, 1);
-  } else {
-    expandedSnapshotIds.value.push(id);
-  }
-}
-
-async function copySnapshotMarkdown(text: string): Promise<void> {
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    store.pushToast('已复制周报快照 Markdown', 'success');
-  } catch {
-    store.pushToast('复制失败，请手动选中文本复制', 'warn');
-  }
-}
 </script>
 
 <template>
@@ -454,56 +733,16 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
     <div class="view-header">
       <div>
         <div class="view-title-row">
-          <h1 class="view-title">统一工作记录、工时人天与周报快照</h1>
+          <h1 class="view-title">工作记录与工时</h1>
           <span class="pill ok tabular">
             今日本人已登记工时 {{ todayMyHours.toFixed(1) }}h ({{ store.hoursToManDays(todayMyHours).toFixed(2) }}人天 · 按 {{ store.hoursPerDay }}h/人天)
           </span>
         </div>
         <p class="view-subtitle">
-          支持任意日期补录与代填，工时可先留空后续补填；日报、周报、月报与项目人天共用同一份真实记录，冻结后永久留存完整明细。
+          支持任意日期和代填，关联需求、任务或会议；实际与计划工时分别统计。
         </p>
       </div>
-      <div class="view-toolbar">
-        <button
-          type="button"
-          class="btn-secondary"
-          @click="showDraftPreview = !showDraftPreview"
-        >
-          {{ showDraftPreview ? '收起周报草稿' : '📄 生成本周报草稿 (带出处)' }}
-        </button>
-        <button
-          type="button"
-          class="btn-primary"
-          @click="store.freezeWeeklySnapshot(store.activeTab.projectId, today)"
-        >
-          🔒 冻结本周报快照
-        </button>
-      </div>
-    </div>
-
-    <!-- Optional Live Weekly Report Draft Preview -->
-    <div v-if="showDraftPreview" class="panel-card">
-      <div class="panel-head">
-        <div class="panel-title">
-          📄 本周报实时草稿 · {{ weekRange.label }}（{{ weekRange.start }} ~ {{ weekRange.end }}）
-        </div>
-        <div style="display: flex; gap: 10px; align-items: center">
-          <button
-            type="button"
-            class="text-btn"
-            @click="copySnapshotMarkdown(weeklyDraftText)"
-          >
-            复制草稿
-          </button>
-          <button type="button" class="text-btn" @click="showDraftPreview = false">关闭</button>
-        </div>
-      </div>
-      <div class="panel-body padded">
-        <pre
-          class="mono"
-          style="margin: 0; font-size: 12px; line-height: 1.6; white-space: pre-wrap; color: var(--text-secondary)"
-        >{{ weeklyDraftText }}</pre>
-      </div>
+      <div class="view-toolbar"><button type="button" class="btn-secondary" @click="store.navigate('reports')">查看工作报告与历史快照</button></div>
     </div>
 
     <!-- Vertical Worklog Stack: Composer -> Full-width Table -> Summary & Snapshots -->
@@ -512,7 +751,7 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
       <form class="panel-card" style="margin-bottom: 0" @submit.prevent="submitWorklog">
         <div class="panel-head">
           <div class="panel-title">
-            ⏱ 快速登记工作与工时（支持补录历史/预填排期、代填成员，工时可留空后续补填）
+            登记工作与工时
           </div>
           <span style="font-size: 11px; color: var(--text-muted)">
             折算口径：按 {{ store.hoursPerDay }}h/人天
@@ -537,36 +776,22 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
             style="width: 116px"
             aria-label="执行人"
           >
-            <option v-for="person in store.activePeople" :key="person.id" :value="person.id">
+            <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
               {{ person.name }}
             </option>
           </select>
 
-          <select
-            v-model="projectId"
-            class="mini-select"
-            style="width: 170px"
-            aria-label="归属项目"
-          >
-            <option value="">日常跨项目协调 (无归属项目)</option>
-            <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-            <option v-if="composerArchivedProject" :value="composerArchivedProject.id">
-              {{ composerArchivedProject.name }} (已归档)
-            </option>
-          </select>
 
           <select
-            v-model="itemId"
+            v-model="targetSelection"
             class="mini-select"
-            style="width: 195px"
-            aria-label="关联事项"
+            style="width: 245px"
+            aria-label="关联事项或会议"
           >
-            <option value="">日常管理工作 (不绑具体事项)</option>
+            <option value="">请选择需求、任务或会议</option>
             <optgroup v-if="activeSelectableItems.length > 0" label="活跃事项">
               <option v-for="w in activeSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.title.slice(0, 14) }}
+                {{ formatWorkItemOptionLabel(w) }}
               </option>
             </optgroup>
             <optgroup
@@ -574,9 +799,89 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
               label="已完成 / 已终止（可补录历史工时）"
             >
               <option v-for="w in closedSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · [{{ w.status }}] {{ w.title.slice(0, 12) }}
+                {{ formatWorkItemOptionLabel(w, true) }}
               </option>
             </optgroup>
+            <optgroup v-if="selectableMeetings.length" label="会议">
+              <option v-for="meeting in selectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
+            </optgroup>
+          </select>
+          <input v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" v-model="meetingOccurrenceDate" type="date" class="mini-input" aria-label="会议场次日期" title="填写该场会议的原始日期" />
+          <span v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" style="font-size: 11px; color: var(--text-muted)">请选择该系列的场次原始日期</span>
+
+
+          <div style="display: inline-flex; align-items: center; gap: 4px">
+            <input
+              :value="hoursInput"
+              type="number"
+              class="mini-input tabular"
+              style="width: 84px"
+              step="0.5"
+              placeholder="可空/补填"
+              aria-label="投入工时（可选）"
+              @input="onHoursInput"
+            />
+            <span style="font-size: 12px; color: var(--text-muted)">h</span>
+          </div>
+
+          <div style="flex: 1; min-width: 210px">
+            <MentionEditor v-model="note" compact rows="1" class="mini-input" placeholder="做了什么具体推进？支持 @人员..." aria-label="工作内容" @keydown.enter.exact.prevent="submitWorklog" />
+          </div>
+
+          <button type="submit" class="btn-primary" :disabled="!canSubmit">
+            {{ hoursInput.trim() ? '记入工时' : '保存工作记录' }}
+          </button>
+          <details class="worklog-more" style="flex: 1 0 100%; min-width: 0">
+            <summary>更多选项：项目、合同、类别与性质</summary>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; align-items: center">
+          <select
+            v-model="projectId"
+            class="mini-select"
+            style="width: 170px"
+            aria-label="归属项目"
+          >
+            <option value="">自动跟随关联对象的项目</option>
+            <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+            <option v-if="composerArchivedProject" :value="composerArchivedProject.id">
+              {{ composerArchivedProject.name }} (已归档)
+            </option>
+          </select>
+          <select
+            v-model="moduleSelection"
+            class="mini-select"
+            style="width: 225px"
+            aria-label="所属合同功能模块"
+            title="默认自动继承所选需求/任务的模块归属；可明确不关联合同模块或指定具体功能模块"
+          >
+            <option v-if="itemId" value="__INHERIT__">{{ composerInheritLabel }}</option>
+            <option value="__UNASSIGNED__">
+              {{ itemId ? '明确不关联合同模块（单独归入未关联工作）' : '未关联合同模块' }}
+            </option>
+            <optgroup
+              v-for="grp in composerModuleGroups"
+              :key="grp.contract.id"
+              :label="`${grp.contract.name} (${grp.contract.code})`"
+            >
+              <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
+                {{ opt.label }}
+              </option>
+            </optgroup>
+          </select>
+
+          <select
+            v-model="scopeSelection"
+            class="mini-select"
+            style="width: 175px"
+            aria-label="合同范围"
+            title="统计归属范围：默认跟随任务或模块判定，可手工覆写为合同内/合同外"
+          >
+            <option value="__AUTO__">
+              默认跟随（{{ composerDefaultScope === 'in' ? '合同内' : '合同外' }}）
+            </option>
+            <option value="in">合同内</option>
+            <option value="out">合同外</option>
           </select>
 
           <select
@@ -604,32 +909,8 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
             <option value="planned">计划排期</option>
             <option value="prefill">预填记录</option>
           </select>
-
-          <div style="display: inline-flex; align-items: center; gap: 4px">
-            <input
-              :value="hoursInput"
-              type="number"
-              class="mini-input tabular"
-              style="width: 84px"
-              step="0.5"
-              placeholder="可空/补填"
-              aria-label="投入工时（可选）"
-              @input="onHoursInput"
-            />
-            <span style="font-size: 12px; color: var(--text-muted)">h</span>
-          </div>
-
-          <input
-            v-model="note"
-            type="text"
-            class="mini-input"
-            style="flex: 1; min-width: 210px"
-            placeholder="做了什么具体推进？先记内容、工时留空也可保存..."
-          />
-
-          <button type="submit" class="btn-primary" :disabled="!canSubmit">
-            {{ hoursInput.trim() ? '记入工时' : '保存工作记录' }}
-          </button>
+            </div>
+          </details>
         </div>
       </form>
 
@@ -650,9 +931,20 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                 {{ opt.label }}
               </button>
             </div>
+            <select
+              v-model="filterPersonId"
+              class="mini-select"
+              style="width: 146px; height: 27px; font-size: 11.5px"
+              aria-label="按人员筛选历史流水"
+            >
+              <option value="ALL">全部人员（含历史）</option>
+              <option v-for="opt in historyFilterPersonOptions" :key="opt.id" :value="opt.id">
+                {{ opt.label }}
+              </option>
+            </select>
           </div>
           <span class="mono tabular" style="font-size: 11.5px; color: var(--text-secondary)">
-            {{ periodLabel }}已登记工时 <strong>{{ visibleTotalHours.toFixed(1) }}h</strong> ·
+            {{ periodLabel }}实际工时 <strong>{{ visibleTotalHours.toFixed(1) }}h</strong> · 计划 {{ visiblePlannedHours.toFixed(1) }}h ·
             {{ store.hoursToManDays(visibleTotalHours).toFixed(2) }} 人天（按 {{ store.hoursPerDay }}h/人天）
             <span v-if="visiblePendingCount > 0" class="pill warn" style="margin-left: 5px">
               {{ visiblePendingCount }} 条待补工时
@@ -666,18 +958,18 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
               <tr>
                 <th style="white-space: nowrap">日期</th>
                 <th style="white-space: nowrap">执行人</th>
-                <th style="white-space: nowrap">归属项目 / 事项</th>
+                <th style="white-space: nowrap">归属项目 / 事项 / 合同模块</th>
                 <th class="cell-wrap">工作内容说明</th>
                 <th style="white-space: nowrap">已登记工时</th>
                 <th style="text-align: right; white-space: nowrap">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="wl in visibleLogs"
-                :key="wl.id"
-                :style="editingId === wl.id ? 'background: var(--bg-active); cursor: default' : 'cursor: default'"
-              >
+              <template v-for="(wl, index) in visibleLogs" :key="wl.id">
+                <tr v-if="index === 0 || visibleLogs[index - 1].date !== wl.date" class="worklog-date-heading">
+                  <th colspan="6" scope="rowgroup">{{ wl.date }} · {{ dateBadge(wl.date).label }}</th>
+                </tr>
+              <tr :style="editingId === wl.id ? 'background: var(--bg-active); cursor: default' : 'cursor: default'">
                 <!-- Inline Edit Mode -->
                 <template v-if="editingId === wl.id">
                   <td style="white-space: nowrap">
@@ -702,7 +994,7 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                     </select>
                   </td>
                   <td>
-                    <div style="display: flex; flex-direction: column; gap: 4px; min-width: 145px">
+                    <div style="display: flex; flex-direction: column; gap: 4px; min-width: 195px">
                       <select
                         v-model="editProjectId"
                         class="mini-select"
@@ -715,15 +1007,17 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                         </option>
                       </select>
                       <select
-                        v-model="editItemId"
+                        v-model="editTargetSelection"
                         class="mini-select"
                         style="height: 24px; font-size: 11px"
-                        aria-label="编辑关联事项"
+                        aria-label="编辑关联事项或会议"
                       >
-                        <option value="">不绑具体事项</option>
+                        <option value="">无关联（历史记录）</option>
+                        <option v-if="editItemId && !store.workItems.some((item) => item.id === editItemId)" :value="editItemId">{{ editItemId }}（已删除）</option>
+                        <option v-if="editMeetingId && !store.meetings.some((meeting) => meeting.id === editMeetingId)" :value="`meeting:${editMeetingId}`">{{ editingWorklog?.meetingTitle || editMeetingId }}（已删除）</option>
                         <optgroup v-if="editActiveSelectableItems.length > 0" label="活跃事项">
                           <option v-for="w in editActiveSelectableItems" :key="w.id" :value="w.id">
-                            {{ w.id }} · {{ w.title.slice(0, 12) }}
+                            {{ formatWorkItemOptionLabel(w) }}
                           </option>
                         </optgroup>
                         <optgroup
@@ -731,19 +1025,57 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                           label="已完成 / 已终止（可补录历史工时）"
                         >
                           <option v-for="w in editClosedSelectableItems" :key="w.id" :value="w.id">
-                            {{ w.id }} · [{{ w.status }}] {{ w.title.slice(0, 10) }}
+                            {{ formatWorkItemOptionLabel(w, true) }}
                           </option>
                         </optgroup>
+                        <optgroup v-if="editSelectableMeetings.length" label="会议">
+                          <option v-for="meeting in editSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
+                        </optgroup>
                       </select>
+                      <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input" aria-label="编辑会议场次日期" />
+                      <div style="display: flex; gap: 4px">
+                        <select
+                          v-model="editModuleSelection"
+                          class="mini-select"
+                          style="height: 24px; font-size: 11px; flex: 1; min-width: 120px"
+                          aria-label="编辑所属合同功能模块"
+                        >
+                          <option v-if="editItemId" value="__INHERIT__">{{ editInheritLabel }}</option>
+                          <option value="__UNASSIGNED__">
+                            {{ editItemId ? '明确不关联合同模块（单独归入未关联工作）' : '未关联合同模块' }}
+                          </option>
+                          <optgroup
+                            v-for="grp in editModuleGroups"
+                            :key="grp.contract.id"
+                            :label="`${grp.contract.name} (${grp.contract.code})`"
+                          >
+                            <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
+                              {{ opt.label }}
+                            </option>
+                          </optgroup>
+                        </select>
+                        <select
+                          v-model="editScopeSelection"
+                          class="mini-select"
+                          style="height: 24px; font-size: 11px; width: 128px"
+                          aria-label="编辑合同范围"
+                        >
+                          <option value="__AUTO__">
+                            默认跟随（{{ editDefaultScope === 'in' ? '合同内' : '合同外' }}）
+                          </option>
+                          <option value="in">合同内</option>
+                          <option value="out">合同外</option>
+                        </select>
+                      </div>
                     </div>
                   </td>
                   <td class="cell-wrap">
                     <div style="display: flex; flex-direction: column; gap: 4px">
-                      <input
+                      <MentionEditor
                         v-model="editNote"
-                        type="text"
+                        compact
+                        rows="1"
                         class="mini-input"
-                        style="width: 100%; height: 25px; font-size: 11.5px"
                         aria-label="编辑工作内容"
                         @keydown.enter.prevent="saveEdit(wl.id)"
                         @keydown.esc.prevent="cancelEdit"
@@ -830,21 +1162,44 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                     </span>
                   </td>
                   <td>
-                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
-                      <span
-                        v-if="wl.projectId && store.getProject(wl.projectId)"
-                        class="pill slate pill-square"
-                      >
-                        {{ store.getProject(wl.projectId)?.name }}
-                      </span>
-                      <span v-else class="pill accent pill-square">跨项目日常管理</span>
-                      <span
-                        v-if="wl.itemId"
-                        class="item-ref-tag"
-                        @click="store.openInspector('item', wl.itemId)"
-                      >
-                        {{ wl.itemId }}
-                      </span>
+                    <div style="display: flex; flex-direction: column; gap: 4px">
+                      <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                        <span
+                          v-if="wl.projectId && store.getProject(wl.projectId)"
+                          class="pill slate pill-square"
+                        >
+                          {{ store.getProject(wl.projectId)?.name }}
+                        </span>
+                        <span v-else class="pill accent pill-square">跨项目日常管理</span>
+                        <span
+                          v-if="wl.itemId"
+                          class="item-ref-tag"
+                          @click="store.openInspector('item', wl.itemId)"
+                        >
+                          {{ wl.itemId }}
+                        </span>
+                        <template v-if="wl.meetingId || wl.meetingTitle">
+                          <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" @click="openMeetingLog(wl)">会议 · {{ meetingLogInfo(wl).title }}</button>
+                          <span v-else class="pill slate pill-square">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
+                          <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
+                        </template>
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+                        <span
+                          class="pill pill-square"
+                          :class="getWorklogAttributionView(wl).scope === 'in' ? 'ok' : 'warn'"
+                          style="font-size: 10px; padding: 1px 5px"
+                        >
+                          {{ getWorklogAttributionView(wl).scope === 'in' ? '合同内' : '合同外' }}
+                        </span>
+                        <span
+                          class="pill slate pill-square"
+                          style="font-size: 10px; padding: 1px 5px"
+                          :style="getWorklogAttributionView(wl).hasModule ? '' : 'color: var(--text-muted)'"
+                        >
+                          {{ getWorklogAttributionView(wl).moduleLabel }}
+                        </span>
+                      </div>
                     </div>
                   </td>
                   <td class="cell-wrap">
@@ -903,6 +1258,7 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
                   </td>
                 </template>
               </tr>
+              </template>
 
               <tr v-if="visibleLogs.length === 0">
                 <td
@@ -917,7 +1273,9 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
         </div>
       </div>
 
-      <!-- Bottom: 2-Column Summary Grid (Project Hours Breakdown + Frozen Weekly Report Snapshots) -->
+      <!-- 项目实际工时汇总 -->
+      <details class="worklog-summary-toggle">
+        <summary>按项目查看实际工时汇总</summary>
       <div class="worklog-summary-grid">
         <div class="panel-card" style="margin-bottom: 0">
           <div class="panel-head" style="flex-wrap: wrap">
@@ -974,131 +1332,8 @@ async function copySnapshotMarkdown(text: string): Promise<void> {
           </div>
         </div>
 
-        <div class="panel-card" style="margin-bottom: 0">
-          <div class="panel-head">
-            <div class="panel-title">
-              🔒 已冻结历史周报快照 ({{ store.reportSnapshots.length }})
-            </div>
-          </div>
-          <div
-            class="panel-body padded"
-            style="display: flex; flex-direction: column; gap: 8px"
-          >
-            <div
-              v-if="store.reportSnapshots.length === 0"
-              style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 14px 0"
-            >
-              暂无已冻结周报快照，点击右上角「🔒 冻结本周报快照」即可保存包含完整明细与来源的不可篡改归档。
-            </div>
-            <div
-              v-for="r in store.reportSnapshots"
-              :key="r.id"
-              class="section-block"
-              style="margin: 0"
-            >
-              <div
-                style="cursor: pointer"
-                @click="toggleSnapshot(r.id)"
-              >
-                <div
-                  style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px"
-                >
-                  <strong style="font-size: 12.5px">{{ r.period }}</strong>
-                  <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
-                    <span class="pill ok">已冻结</span>
-                    <span style="font-size: 11px; color: var(--accent)">
-                      {{ isSnapshotExpanded(r.id) ? '收起明细 ▴' : '展开明细 ▾' }}
-                    </span>
-                  </div>
-                </div>
-                <div
-                  class="tabular"
-                  style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px"
-                >
-                  快照时间：{{ r.createdAt }} · 已登记工时 {{ r.totalHours.toFixed(1) }}h ({{ r.totalDays.toFixed(2) }} 人天 · 按 {{ r.hoursPerDay ?? store.hoursPerDay }}h/人天)
-                </div>
-                <div style="font-size: 12px; color: var(--text-secondary)">
-                  {{ r.summary }}
-                </div>
-              </div>
-
-              <!-- Expanded Snapshot Full Entries & Frozen Markdown -->
-              <div
-                v-if="isSnapshotExpanded(r.id)"
-                style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-hairline); display: flex; flex-direction: column; gap: 8px"
-              >
-                <div v-if="r.entries && r.entries.length > 0">
-                  <div class="section-block-title" style="margin-bottom: 5px">
-                    <span>冻结明细与来源 ({{ r.entries.length }} 条)</span>
-                  </div>
-                  <div class="source-chip-list">
-                    <div
-                      v-for="(entry, idx) in r.entries"
-                      :key="`${r.id}-e-${idx}`"
-                      class="source-row"
-                      style="align-items: flex-start"
-                    >
-                      <div style="min-width: 0; flex: 1">
-                        <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 2px">
-                          <span class="mono tabular" style="font-weight: 600">{{ entry.date }}</span>
-                          <span style="color: var(--text-muted)">
-                            {{ store.getPerson(entry.personId).name.split(' ')[0] }}
-                          </span>
-                          <span class="pill slate pill-square" style="font-size: 10px; padding: 1px 5px">
-                            {{ entry.projectId ? (store.getProject(entry.projectId)?.name || entry.projectId) : '跨项目日常' }}
-                          </span>
-                          <span
-                            v-if="entry.itemId"
-                            class="item-ref-tag"
-                            style="font-size: 10.5px"
-                            @click.stop="store.openInspector('item', entry.itemId)"
-                          >
-                            #{{ entry.itemId }}
-                          </span>
-                        </div>
-                        <div style="color: var(--text-secondary); word-break: break-word">
-                          {{ entry.note }}
-                        </div>
-                      </div>
-                      <span
-                        class="mono pill"
-                        :class="entry.hours !== null ? 'ok' : 'warn'"
-                        style="flex-shrink: 0"
-                      >
-                        {{ entry.hours !== null ? `${entry.hours.toFixed(1)}h` : '待补工时' }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div v-if="r.markdown">
-                  <div class="section-block-title" style="margin-bottom: 5px">
-                    <span>冻结周报全文 (Markdown)</span>
-                    <button
-                      type="button"
-                      class="text-btn"
-                      @click.stop="copySnapshotMarkdown(r.markdown)"
-                    >
-                      复制全文
-                    </button>
-                  </div>
-                  <pre
-                    class="mono"
-                    style="margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-surface-2); border: 1px solid var(--border-hairline); font-size: 11px; line-height: 1.55; white-space: pre-wrap; color: var(--text-secondary); overflow-x: auto"
-                  >{{ r.markdown }}</pre>
-                </div>
-
-                <div
-                  v-if="(!r.entries || r.entries.length === 0) && !r.markdown"
-                  style="font-size: 11.5px; color: var(--text-muted)"
-                >
-                  该历史快照未附带逐条明细。
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
+      </details>
     </div>
   </div>
 </template>

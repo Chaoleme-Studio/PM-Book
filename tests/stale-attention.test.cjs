@@ -49,25 +49,27 @@ test('CLI stale uses actual last movement, excludes unknown and completed items 
   });
 });
 
-test('CLI preserves explicit opt-out across unlink and re-link, while normal unbound and synced worklogs bind', () => {
+test('CLI preserves explicit opt-out across target changes, while legacy unbound and synced worklogs bind', () => {
   withWorkspace(({ run, read, change }) => {
     const project = run('projects', 'create', '--name', '隔离项目').project;
     const a = run('items', 'create', '--project', project.id, '--title', '事项 A').item;
     const b = run('items', 'create', '--project', project.id, '--title', '事项 B').item;
+    const meeting = run('meetings', 'create', '--project', project.id, '--title', '中间关联会议').meeting;
     change((ws) => {
       ws.worklogs.push({ id: 'WL-900', date: '2025-01-02', projectId: project.id, itemId: a.id, personId: 'U-ME', hours: 3, note: '明确不生成推进', syncToItemProgress: false });
     });
-    run('worklogs', 'update', '--id', 'WL-900', '--item', '');
+    run('worklogs', 'update', '--id', 'WL-900', '--meeting', meeting.id);
     assert.equal(read().worklogs.find((w) => w.id === 'WL-900').syncToItemProgress, false);
     run('worklogs', 'update', '--id', 'WL-900', '--item', b.id);
     assert.equal(read().workItems.find((i) => i.id === b.id).activities.some((x) => x.worklogId === 'WL-900'), false);
 
-    const unbound = run('worklogs', 'add', '--project', project.id, '--date', '2025-01-03', '--note', '未关联但允许同步').worklog;
+    const unbound = { id: 'WL-901', date: '2025-01-03', projectId: project.id, itemId: '', personId: 'U-ME', hours: null, note: '历史未关联但允许同步' };
+    change((ws) => { ws.worklogs.push(unbound); });
     run('worklogs', 'update', '--id', unbound.id, '--item', b.id);
     assert.equal(read().workItems.find((i) => i.id === b.id).activities.filter((x) => x.worklogId === unbound.id).length, 1);
 
     const synced = run('worklogs', 'add', '--project', project.id, '--item', a.id, '--date', '2025-01-04', '--note', '已同步').worklog;
-    run('worklogs', 'update', '--id', synced.id, '--item', '');
+    run('worklogs', 'update', '--id', synced.id, '--meeting', meeting.id);
     run('worklogs', 'update', '--id', synced.id, '--item', b.id);
     const ws = read();
     assert.equal(ws.workItems.find((i) => i.id === a.id).activities.some((x) => x.worklogId === synced.id), false);
@@ -249,6 +251,6 @@ test('frozen report snapshots preserve frozen project/person names and remap str
     delete global.window;
     delete global.document;
     delete global.localStorage;
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
   }
 });

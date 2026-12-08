@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import MentionEditor from '@/components/MentionEditor.vue';
+import MentionText from '@/components/MentionText.vue';
 import {
+  ArrowRight,
   Check,
   ExternalLink,
   FileAudio,
   FileText,
   FolderSearch,
+  Pencil,
   Plus,
   Trash2,
   Video,
@@ -13,7 +17,34 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { Meeting, MeetingMediaFile, WorkItem } from '@/types/pmbook';
+import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
+import { isValidCalendarDate } from '@/utils/meetingSchedule';
+import type {
+  CanonicalWorkItemType,
+  ContractModule,
+  Meeting,
+  MeetingCandidate,
+  MeetingMediaFile,
+  MentionTodo,
+  Person,
+  WorkItem,
+} from '@/types/pmbook';
+
+interface NewMeetingDraft {
+  title: string;
+  date: string;
+  time: string;
+  projectId: string;
+  location: string;
+  audioFile: string;
+  audioMeta: { name: string; path: string; size?: string } | null;
+  notes: string;
+  frequency?: '' | 'daily' | 'weekly' | 'monthly';
+  until?: string;
+}
+
+const NEW_MEETING_DRAFT_KEY = 'new-meeting';
 
 const store = usePmBookStore();
 
@@ -29,6 +60,30 @@ const newLocation = ref('');
 const newAudioFile = ref('');
 const newAudioMeta = ref<{ name: string; path: string; size?: string } | null>(null);
 const newNotes = ref('');
+const newFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
+const newUntil = ref('');
+const editMetadataId = ref('');
+const editTitle = ref('');
+const editLocation = ref('');
+const editFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
+const editUntil = ref('');
+
+function startEditMetadata(meeting: Meeting): void {
+  editMetadataId.value = meeting.id;
+  editTitle.value = meeting.title;
+  editLocation.value = meeting.location;
+  editFrequency.value = meeting.recurrence?.frequency ?? '';
+  editUntil.value = meeting.recurrence?.until ?? '';
+}
+function saveMetadata(meeting: Meeting): void {
+  if (!editTitle.value.trim() || (editUntil.value && (!isValidCalendarDate(editUntil.value) || editUntil.value < meeting.date.slice(0, 10)))) {
+    store.pushToast('请填写会议主题及有效的重复结束日期', 'warn');
+    return;
+  }
+  store.updateMeeting(meeting.id, { title: editTitle.value, location: editLocation.value,
+    ...(!meeting.seriesId ? { recurrence: editFrequency.value ? { frequency: editFrequency.value, ...(editUntil.value ? { until: editUntil.value } : {}), ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}) } : null } : {}) });
+  editMetadataId.value = '';
+}
 
 const editingDateMeetingId = ref<string | null>(null);
 const editMeetingDateDraft = ref<string>('');
@@ -43,7 +98,11 @@ function startEditMeetingDate(mtg: Meeting): void {
 
 function saveEditMeetingDate(mtgId: string): void {
   const d = editMeetingDateDraft.value.trim();
-  if (!d) return;
+  const meeting = store.meetings.find((entry) => entry.id === mtgId);
+  if (!isValidCalendarDate(d) || (meeting?.recurrence?.until && d > meeting.recurrence.until)) {
+    store.pushToast('会议日期无效，或晚于系列重复结束日期', 'warn');
+    return;
+  }
   const t = editMeetingTimeDraft.value.trim();
   store.updateMeeting(mtgId, { date: t ? `${d} ${t}` : d });
   editingDateMeetingId.value = null;
@@ -51,10 +110,67 @@ function saveEditMeetingDate(mtgId: string): void {
 
 const transcriptOpen = ref(true);
 const transcriptDraft = ref('');
+const editingNotes = ref(false);
+const notesDraft = ref('');
+const hasRestoredNotesDraft = ref(false);
+let isRestoringNotesDraft = false;
 
-const candOwnerId = ref<string>(store.activePeople[0]?.id ?? store.people[0]?.id ?? 'U-ME');
+function meetingNotesDraftKey(meetingId: string): string {
+  return `meeting-notes:${meetingId}`;
+}
+
+function getMeetingBaselineNotesText(mtg: Meeting): string {
+  return (mtg.notesHtml ?? []).join('\n');
+}
+
+function readMeetingNotesDraft(meetingId: string): string | null {
+  const raw = loadFormDraft<string | { text?: string }>(meetingNotesDraftKey(meetingId));
+  if (typeof raw === 'string') return raw;
+  if (raw && typeof raw === 'object' && typeof raw.text === 'string') return raw.text;
+  return null;
+}
+
+const isNotesDirty = computed<boolean>(() => {
+  const mtg = currentMeeting.value;
+  if (!editingNotes.value || !mtg) return false;
+  return notesDraft.value !== getMeetingBaselineNotesText(mtg);
+});
+
+const candOwnerId = ref<string>(
+  store.internalActivePeople[0]?.id ?? store.activePeople[0]?.id ?? 'U-ME'
+);
+const candProjectId = ref<string>('');
 const candText = ref('');
 const candTargetItemId = ref('');
+const candItemType = ref<CanonicalWorkItemType>('任务');
+const candDueDate = ref('');
+const candParentId = ref('');
+const candContractModuleId = ref('');
+const attendeeToAdd = ref('');
+const temporaryAttendeeName = ref('');
+
+const externalActivePeople = computed<Person[]>(() =>
+  store.activePeople.filter((p) => p.external && !p.temporary)
+);
+
+const availableAttendeeInternal = computed<Person[]>(() => {
+  const existing = new Set(currentMeeting.value?.attendees ?? []);
+  return store.internalActivePeople.filter((p) => !existing.has(p.id));
+});
+
+const availableAttendeeExternal = computed<Person[]>(() => {
+  const existing = new Set(currentMeeting.value?.attendees ?? []);
+  return externalActivePeople.value.filter((p) => !existing.has(p.id));
+});
+
+watch(
+  () => store.activePeople,
+  (list) => {
+    if (!list.some((p) => p.id === candOwnerId.value)) {
+      candOwnerId.value = store.internalActivePeople[0]?.id ?? list[0]?.id ?? 'U-ME';
+    }
+  }
+);
 
 watch(
   () => store.activeTab.projectId,
@@ -102,14 +218,95 @@ const currentMeeting = computed<Meeting | null>(() => {
   );
 });
 
-const selectableWorkItems = computed(() => {
+function getDefaultCandidateProjectId(mtg: Meeting | null): string {
+  if (!mtg) return store.activeTab.projectId || '';
+  return mtg.projectId || mtg.relatedProjectIds[0] || store.activeTab.projectId || '';
+}
+
+function resolvedCandidateProjectId(cand: MeetingCandidate): string {
+  if (cand.projectId !== undefined) return cand.projectId;
+  return getDefaultCandidateProjectId(currentMeeting.value);
+}
+
+function selectableWorkItemsForProject(projectId: string): WorkItem[] {
   const mtg = currentMeeting.value;
-  if (!mtg || !mtg.projectId) return store.workItems;
-  const scoped = store.workItems.filter(
-    (w) => w.projectId === mtg.projectId || w.relatedProjectIds.includes(mtg.projectId)
+  const relatedSet = new Set<string>([
+    ...(mtg?.relatedProjectIds ?? []),
+    ...(mtg?.projectId ? [mtg.projectId] : []),
+  ]);
+  if (!projectId) return store.workItems;
+  const matching = store.workItems.filter(
+    (w) => w.projectId === projectId || w.relatedProjectIds.includes(projectId) || relatedSet.has(w.projectId)
   );
-  return scoped.length > 0 ? scoped : store.workItems;
+  const rest = store.workItems.filter(
+    (w) => !(w.projectId === projectId || w.relatedProjectIds.includes(projectId) || relatedSet.has(w.projectId))
+  );
+  return [...matching, ...rest];
+}
+
+function parentOptionsForProject(projectId: string): Array<{ id: string; label: string }> {
+  const mtg = currentMeeting.value;
+  const relatedSet = new Set<string>([
+    ...(mtg?.relatedProjectIds ?? []),
+    ...(mtg?.projectId ? [mtg.projectId] : []),
+  ]);
+  const eligible = store.workItems.filter((w) => {
+    if (w.type !== '需求' || w.status === '已终止') return false;
+    if (!projectId) return true;
+    return w.projectId === projectId || relatedSet.has(w.projectId) || !w.projectId;
+  });
+  const flat = flattenHierarchyTree(eligible, (w) => w.title);
+  return flat.map((entry) => ({
+    id: entry.node.id,
+    label: `${'\u00A0\u00A0'.repeat(entry.depth)}${entry.depth > 0 ? '└ ' : ''}${entry.node.id} · ${entry.node.title}`,
+  }));
+}
+
+function contractModuleGroupsForProject(projectId: string): Array<{
+  contractId: string;
+  contractLabel: string;
+  modules: Array<{ id: string; label: string }>;
+}> {
+  const mtg = currentMeeting.value;
+  const relatedSet = new Set<string>([
+    ...(mtg?.relatedProjectIds ?? []),
+    ...(mtg?.projectId ? [mtg.projectId] : []),
+  ]);
+  return store.contracts
+    .filter((c) => {
+      if ((c.modules ?? []).length === 0) return false;
+      if (!projectId) return true;
+      return c.projectId === projectId || relatedSet.has(c.projectId);
+    })
+    .map((ct) => {
+      const flat = flattenHierarchyTree<ContractModule>(
+        ct.modules ?? [],
+        (m) => (m.code ? `${m.code} ${m.name}` : m.name)
+      );
+      return {
+        contractId: ct.id,
+        contractLabel: ct.code ? `${ct.code} · ${ct.name}` : ct.name,
+        modules: flat.map((n) => ({
+          id: n.node.id,
+          label: `${'\u00A0\u00A0'.repeat(n.depth)}${n.depth > 0 ? '└ ' : ''}${n.node.code ? `${n.node.code} ` : ''}${n.node.name} (${n.node.scope === 'out' ? '合同外' : '合同内'})`,
+        })),
+      };
+    });
+}
+
+const selectableWorkItems = computed(() => selectableWorkItemsForProject(candProjectId.value));
+const inlineParentOptions = computed(() => parentOptionsForProject(candProjectId.value));
+const inlineContractModuleGroups = computed(() => contractModuleGroupsForProject(candProjectId.value));
+
+const meetingMentionTodos = computed<MentionTodo[]>(() => {
+  const mtg = currentMeeting.value;
+  if (!mtg) return [];
+  return store.mentionTodos.filter((t) => t.meetingId === mtg.id);
 });
+
+const pendingMeetingMentionCount = computed<number>(
+  () => meetingMentionTodos.value.filter((t) => t.status === 'pending').length
+);
 
 function detectMediaKind(fileNameOrPath: string): MeetingMediaFile['kind'] {
   const clean = fileNameOrPath.split(/[?#]/)[0];
@@ -159,12 +356,72 @@ watch(
 );
 
 watch(
-  () => currentMeeting.value?.id,
+  () => [currentMeeting.value?.id, store.activeTab.projectId] as const,
   () => {
+    const mtg = currentMeeting.value;
+    candProjectId.value = getDefaultCandidateProjectId(mtg);
     candTargetItemId.value = '';
+    candItemType.value = '任务';
+    candDueDate.value = '';
+    candParentId.value = '';
+    candContractModuleId.value = '';
+    attendeeToAdd.value = '';
     editingDateMeetingId.value = null;
-  }
+
+    isRestoringNotesDraft = true;
+    if (mtg) {
+      const baseline = getMeetingBaselineNotesText(mtg);
+      const savedDraft = readMeetingNotesDraft(mtg.id);
+      if (savedDraft !== null && savedDraft !== baseline) {
+        notesDraft.value = savedDraft;
+        hasRestoredNotesDraft.value = true;
+        editingNotes.value = true;
+      } else {
+        notesDraft.value = baseline;
+        hasRestoredNotesDraft.value = false;
+        editingNotes.value = false;
+      }
+    } else {
+      notesDraft.value = '';
+      hasRestoredNotesDraft.value = false;
+      editingNotes.value = false;
+    }
+    isRestoringNotesDraft = false;
+  },
+  { immediate: true, flush: 'sync' }
 );
+
+watch(
+  notesDraft,
+  (text) => {
+    if (isRestoringNotesDraft) return;
+    const mtg = currentMeeting.value;
+    if (!editingNotes.value || !mtg) return;
+    const key = meetingNotesDraftKey(mtg.id);
+    if (text !== getMeetingBaselineNotesText(mtg)) {
+      saveFormDraft(key, { text });
+    } else {
+      clearFormDraft(key);
+      hasRestoredNotesDraft.value = false;
+    }
+  },
+  { flush: 'sync' }
+);
+
+watch(candProjectId, () => {
+  if (candTargetItemId.value && !selectableWorkItems.value.some((w) => w.id === candTargetItemId.value)) {
+    candTargetItemId.value = '';
+  }
+  if (candParentId.value && !inlineParentOptions.value.some((opt) => opt.id === candParentId.value)) {
+    candParentId.value = '';
+  }
+  if (
+    candContractModuleId.value &&
+    !inlineContractModuleGroups.value.some((g) => g.modules.some((m) => m.id === candContractModuleId.value))
+  ) {
+    candContractModuleId.value = '';
+  }
+});
 
 watch(
   () => [currentMeeting.value?.id, currentMeeting.value?.transcriptSnippet] as const,
@@ -174,11 +431,94 @@ watch(
   { immediate: true }
 );
 
-watch(showCreateForm, (open) => {
-  if (open) {
-    newMeetingDate.value = store.currentDate;
+const isNewMeetingDirty = computed<boolean>(() =>
+  Boolean(
+    newTitle.value.trim() ||
+      newMeetingTime.value.trim() ||
+      newLocation.value.trim() ||
+      newAudioFile.value.trim() ||
+      newNotes.value.trim() || newFrequency.value || newUntil.value
+  )
+);
+
+function resetCreateForm(): void {
+  newTitle.value = '';
+  newMeetingDate.value = store.currentDate;
+  newMeetingTime.value = '';
+  newProjectId.value =
+    selectedProjectFilter.value !== 'ALL'
+      ? selectedProjectFilter.value
+      : (store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
+  newLocation.value = '';
+  newAudioFile.value = '';
+  newAudioMeta.value = null;
+  newNotes.value = '';
+  newFrequency.value = '';
+  newUntil.value = '';
+}
+
+function openCreateForm(): void {
+  const draft = loadFormDraft<NewMeetingDraft>(NEW_MEETING_DRAFT_KEY);
+  if (draft) {
+    newTitle.value = draft.title ?? '';
+    newMeetingDate.value = draft.date || store.currentDate;
+    newMeetingTime.value = draft.time ?? '';
+    newProjectId.value =
+      draft.projectId !== undefined
+        ? draft.projectId
+        : (store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
+    newLocation.value = draft.location ?? '';
+    newAudioFile.value = draft.audioFile ?? '';
+    newAudioMeta.value = draft.audioMeta ?? null;
+    newNotes.value = draft.notes ?? '';
+    newFrequency.value = draft.frequency ?? '';
+    newUntil.value = draft.until ?? '';
+  } else {
+    resetCreateForm();
   }
-});
+  showCreateForm.value = true;
+}
+
+function requestCloseCreateForm(): void {
+  guardDirtyFormClose({
+    isDirty: isNewMeetingDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: () => {
+      showCreateForm.value = false;
+    },
+  });
+}
+
+function toggleCreateForm(): void {
+  if (showCreateForm.value) {
+    requestCloseCreateForm();
+  } else {
+    openCreateForm();
+  }
+}
+
+watch(
+  [showCreateForm, newTitle, newMeetingDate, newMeetingTime, newProjectId, newLocation, newAudioFile, newAudioMeta, newNotes, newFrequency, newUntil],
+  ([open]) => {
+    if (!open) return;
+    if (isNewMeetingDirty.value) {
+      saveFormDraft<NewMeetingDraft>(NEW_MEETING_DRAFT_KEY, {
+        title: newTitle.value,
+        date: newMeetingDate.value,
+        time: newMeetingTime.value,
+        projectId: newProjectId.value,
+        location: newLocation.value,
+        audioFile: newAudioFile.value,
+        audioMeta: newAudioMeta.value,
+        notes: newNotes.value,
+        frequency: newFrequency.value,
+        until: newUntil.value,
+      });
+    } else {
+      clearFormDraft(NEW_MEETING_DRAFT_KEY);
+    }
+  }
+);
 
 const transcriptDirty = computed<boolean>(() =>
   Boolean(currentMeeting.value && transcriptDraft.value !== (currentMeeting.value.transcriptSnippet ?? ''))
@@ -189,16 +529,101 @@ function saveTranscriptDraft(): void {
   if (!mtg) return;
   if (transcriptDraft.value === (mtg.transcriptSnippet ?? '')) return;
   store.updateMeeting(mtg.id, { transcriptSnippet: transcriptDraft.value });
+  store.syncMeetingMentions(mtg.id);
+}
+
+function startEditNotes(): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) return;
+  const baseline = getMeetingBaselineNotesText(mtg);
+  const savedDraft = readMeetingNotesDraft(mtg.id);
+  isRestoringNotesDraft = true;
+  if (savedDraft !== null && savedDraft !== baseline) {
+    notesDraft.value = savedDraft;
+    hasRestoredNotesDraft.value = true;
+  } else {
+    notesDraft.value = baseline;
+    hasRestoredNotesDraft.value = false;
+  }
+  editingNotes.value = true;
+  isRestoringNotesDraft = false;
+}
+
+function discardNotesDraft(): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) return;
+  clearFormDraft(meetingNotesDraftKey(mtg.id));
+  isRestoringNotesDraft = true;
+  notesDraft.value = getMeetingBaselineNotesText(mtg);
+  hasRestoredNotesDraft.value = false;
+  isRestoringNotesDraft = false;
+  store.pushToast('已放弃未保存草稿并还原会议纪要原文', 'info');
+}
+
+function cancelEditNotes(): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) {
+    editingNotes.value = false;
+    return;
+  }
+  if (isNotesDirty.value) {
+    saveFormDraft(meetingNotesDraftKey(mtg.id), { text: notesDraft.value });
+  }
+  guardDirtyFormClose({
+    isDirty: isNotesDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    title: '退出纪要编辑？',
+    message: '当前会议纪要尚未保存（已为你自动暂存草稿），确定退出编辑吗？',
+    onDiscardAndClose: () => {
+      editingNotes.value = false;
+    },
+  });
+}
+
+function selectMeeting(targetMeetingId: string): void {
+  const mtg = currentMeeting.value;
+  if (mtg?.id === targetMeetingId) return;
+  if (mtg && isNotesDirty.value) {
+    saveFormDraft(meetingNotesDraftKey(mtg.id), { text: notesDraft.value });
+  }
+  guardDirtyFormClose({
+    isDirty: isNotesDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    title: '切换会议确认',
+    message: '当前会议纪要尚未保存（已为你自动暂存草稿），确定切换到其他会议吗？',
+    onDiscardAndClose: () => {
+      store.selectedMeetingId = targetMeetingId;
+    },
+  });
+}
+
+function saveNotesDraft(): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) return;
+  const lines = notesDraft.value
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  store.updateMeeting(mtg.id, {
+    notesHtml: lines,
+  });
+  store.syncMeetingMentions(mtg.id);
+  clearFormDraft(meetingNotesDraftKey(mtg.id));
+  hasRestoredNotesDraft.value = false;
+  editingNotes.value = false;
 }
 
 function confirmDeleteMeeting(mtg: Meeting): void {
   const mtgId = mtg.id;
   store.openConfirmDialog({
     title: '确认删除会议',
-    message: `确定要删除会议「${mtg.title}」（${mtg.date}）吗？已转化的事项与推进历史将完整保留。`,
+    message: mtg.seriesId ? `确定取消本次会议「${mtg.title}」（${mtg.date}）吗？纪要与工时将保留在会议列表。` : `确定要删除会议「${mtg.title}」（${mtg.date}）吗？已转化的事项、历史场次和工作记录将保留。`,
     danger: true,
     confirmText: '确认删除',
-    onConfirm: () => store.deleteMeeting(mtgId),
+    onConfirm: () => {
+      clearFormDraft(meetingNotesDraftKey(mtgId));
+      store.deleteMeeting(mtgId);
+    },
   });
 }
 
@@ -210,14 +635,37 @@ function pillTone(tone: string): string {
   return tone === 'indigo' ? 'violet' : tone;
 }
 
-function linkedItemStatus(itemId: string): { status: WorkItem['status']; tone: string } | null {
+function getLinkedWorkItem(itemId: string): WorkItem | null {
   if (!itemId) return null;
-  const item = store.workItems.find((w) => w.id === itemId);
-  if (!item) return null;
-  return {
-    status: item.status,
-    tone: pillTone(store.getStatusMeta(item.status).tone),
-  };
+  return store.workItems.find((w) => w.id === itemId) ?? null;
+}
+
+function handleAddAttendee(): void {
+  const mtg = currentMeeting.value;
+  const uid = attendeeToAdd.value;
+  if (!mtg || !uid) return;
+  if (!mtg.attendees.includes(uid)) {
+    store.updateMeeting(mtg.id, { attendees: [...mtg.attendees, uid] }, { silent: true });
+  }
+  attendeeToAdd.value = '';
+}
+
+function addTemporaryAttendee(): void {
+  const mtg = currentMeeting.value;
+  const name = temporaryAttendeeName.value.trim();
+  if (!mtg || !name) return;
+  if (store.addTemporaryMeetingAttendee(mtg.id, name)) temporaryAttendeeName.value = '';
+}
+
+function handleRemoveAttendee(uid: string): void {
+  const mtg = currentMeeting.value;
+  if (!mtg) return;
+  const next = mtg.attendees.filter((id) => id !== uid);
+  if (next.length === 0) {
+    store.pushToast('会议至少保留一位参会人', 'warn');
+    return;
+  }
+  store.updateMeeting(mtg.id, { attendees: next }, { silent: true });
 }
 
 async function pickAudioOrDocFile(): Promise<void> {
@@ -302,6 +750,10 @@ function submitCreateMeeting(): void {
     return;
   }
   const datePart = newMeetingDate.value.trim() || store.currentDate;
+  if (!isValidCalendarDate(datePart) || (newUntil.value && (!isValidCalendarDate(newUntil.value) || newUntil.value < datePart))) {
+    store.pushToast('会议日期或重复结束日期无效', 'warn');
+    return;
+  }
   const timePart = newMeetingTime.value.trim();
   const meetingDateStr = timePart ? `${datePart} ${timePart}` : datePart;
   const created = store.createMeeting({
@@ -310,7 +762,9 @@ function submitCreateMeeting(): void {
     date: meetingDateStr,
     location: newLocation.value,
     notes: newNotes.value,
+    ...(newFrequency.value ? { recurrence: { frequency: newFrequency.value, ...(newUntil.value ? { until: newUntil.value } : {}) } } : {}),
   });
+  if (!created) return;
   if (newAudioMeta.value && newAudioMeta.value.path === trimmedAudio) {
     store.addMeetingMediaFile(created.id, {
       name: newAudioMeta.value.name,
@@ -325,13 +779,8 @@ function submitCreateMeeting(): void {
       path: trimmedAudio,
     });
   }
-  newTitle.value = '';
-  newMeetingDate.value = store.currentDate;
-  newMeetingTime.value = '';
-  newLocation.value = '';
-  newAudioFile.value = '';
-  newAudioMeta.value = null;
-  newNotes.value = '';
+  clearFormDraft(NEW_MEETING_DRAFT_KEY);
+  resetCreateForm();
   showCreateForm.value = false;
 }
 
@@ -343,10 +792,82 @@ function submitCandidate(): void {
     currentMeeting.value.id,
     candOwnerId.value || 'U-ME',
     text,
+    candTargetItemId.value,
+    candProjectId.value,
     candTargetItemId.value
+      ? undefined
+      : {
+          itemType: candItemType.value,
+          dueDate: candDueDate.value.trim(),
+          parentId: candParentId.value || null,
+          contractModuleId: candContractModuleId.value,
+        }
   );
   candText.value = '';
   candTargetItemId.value = '';
+  candDueDate.value = '';
+  candParentId.value = '';
+  candContractModuleId.value = '';
+}
+
+function onCandidateProjectChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  store.updateMeetingCandidate(meetingId, candidateId, {
+    projectId: target.value,
+    parentId: null,
+    contractModuleId: '',
+  });
+}
+
+function onCandidateModeChange(meetingId: string, cand: MeetingCandidate, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  const mode = target.value === 'append' ? 'append' : 'new';
+  store.updateMeetingCandidate(meetingId, cand.id, {
+    mode,
+    targetItemId: mode === 'new' ? '' : cand.targetItemId,
+  });
+}
+
+function onCandidateTypeChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  const itemType: CanonicalWorkItemType = target.value === '需求' ? '需求' : '任务';
+  store.updateMeetingCandidate(meetingId, candidateId, { itemType });
+}
+
+function onCandidateOwnerChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target || !target.value) return;
+  store.updateMeetingCandidate(meetingId, candidateId, { ownerId: target.value });
+}
+
+function onCandidateDueDateChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLInputElement | null;
+  if (!target) return;
+  store.updateMeetingCandidate(meetingId, candidateId, { dueDate: target.value.trim() });
+}
+
+function onCandidateParentChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  store.updateMeetingCandidate(meetingId, candidateId, { parentId: target.value || null });
+}
+
+function onCandidateContractModuleChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  store.updateMeetingCandidate(meetingId, candidateId, { contractModuleId: target.value });
+}
+
+function onCandidateTargetItemChange(meetingId: string, candidateId: string, event: Event): void {
+  const target = event.target as HTMLSelectElement | null;
+  if (!target) return;
+  store.updateMeetingCandidate(meetingId, candidateId, {
+    mode: 'append',
+    targetItemId: target.value,
+  });
 }
 </script>
 
@@ -377,7 +898,7 @@ function submitCandidate(): void {
         <button
           type="button"
           class="btn-primary"
-          @click="showCreateForm = !showCreateForm"
+          @click="toggleCreateForm"
         >
           <X v-if="showCreateForm" :size="13" />
           <Plus v-else :size="13" />
@@ -389,8 +910,8 @@ function submitCandidate(): void {
     <!-- Production Inline Create Meeting Form -->
     <form v-if="showCreateForm" class="panel-card" @submit.prevent="submitCreateMeeting">
       <div class="panel-head">
-        <span class="panel-title">新建会议纪要与本地录音 / 录屏 / 文档索引</span>
-        <button type="button" class="text-btn" @click="showCreateForm = false">关闭</button>
+        <span class="panel-title">新建会议（纪要和本地资料均可选）</span>
+        <button type="button" class="text-btn" @click="requestCloseCreateForm">关闭</button>
       </div>
       <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px">
         <div class="form-grid-2">
@@ -418,7 +939,7 @@ function submitCandidate(): void {
 
         <div class="form-grid-2">
           <div class="field-group">
-            <label class="field-label" for="mtg-date">实际会议日期与时间（默认今天，支持补录历史会议）</label>
+            <label class="field-label" for="mtg-date">会议日期与时间</label>
             <div style="display: flex; gap: 6px; align-items: center">
               <input
                 id="mtg-date"
@@ -450,6 +971,17 @@ function submitCandidate(): void {
           </div>
         </div>
 
+        <div class="form-grid-2">
+          <div class="field-group"><label class="field-label" for="mtg-frequency">重复频率</label>
+            <select id="mtg-frequency" v-model="newFrequency" class="field-select">
+              <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+            </select>
+          </div>
+          <div v-if="newFrequency" class="field-group"><label class="field-label" for="mtg-until">重复至（可选）</label>
+            <input id="mtg-until" v-model="newUntil" type="date" class="field-input" :min="newMeetingDate" />
+          </div>
+        </div>
+
         <div class="field-group">
           <label class="field-label" for="mtg-audio">关联本地录音 / 录屏 / 文档路径（可选）</label>
           <div style="display: flex; gap: 6px; align-items: center">
@@ -469,8 +1001,8 @@ function submitCandidate(): void {
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="mtg-notes">会议讨论要点（每行一条纪要）</label>
-          <textarea
+          <label class="field-label" for="mtg-notes">会议讨论要点（可选，每行一条纪要）</label>
+          <MentionEditor
             id="mtg-notes"
             v-model="newNotes"
             rows="3"
@@ -480,9 +1012,9 @@ function submitCandidate(): void {
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button type="button" class="btn-secondary" @click="showCreateForm = false">取消</button>
+          <button type="button" class="btn-secondary" @click="requestCloseCreateForm">取消</button>
           <button type="submit" class="btn-primary" :disabled="!newTitle.trim()">
-            保存会议纪要
+            保存会议
           </button>
         </div>
       </div>
@@ -509,7 +1041,7 @@ function submitCandidate(): void {
           >
             查看全部会议
           </button>
-          <button type="button" class="btn-primary" @click="showCreateForm = true">
+          <button type="button" class="btn-primary" @click="openCreateForm">
             <Plus :size="13" />
             <span>新建会议</span>
           </button>
@@ -529,7 +1061,7 @@ function submitCandidate(): void {
           :key="m.id"
           class="meeting-list-item"
           :class="{ active: currentMeeting?.id === m.id }"
-          @click="store.selectedMeetingId = m.id"
+          @click="selectMeeting(m.id)"
         >
           <div style="font-weight: 600; font-size: 12.5px; margin-bottom: 3px">
             {{ m.title }}
@@ -553,7 +1085,7 @@ function submitCandidate(): void {
         <div class="panel-card" style="margin-bottom: 0">
           <div class="panel-head">
             <div>
-              <div style="font-size: 15px; font-weight: 680">{{ currentMeeting.title }}</div>
+              <div style="font-size: 15px; font-weight: 680">{{ currentMeeting.title }} <span v-if="currentMeeting.cancelledOccurrence" class="pill warn">已取消，本次记录已保留</span><span v-else-if="currentMeeting.cancelledSeries" class="pill warn">系列已停止，历史已保留</span></div>
               <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
                 <template v-if="editingDateMeetingId === currentMeeting.id">
                   <input
@@ -622,6 +1154,13 @@ function submitCandidate(): void {
               <button
                 type="button"
                 class="btn-secondary"
+                @click="startEditMetadata(currentMeeting)"
+              >编辑{{ currentMeeting.seriesId ? '本次' : currentMeeting.recurrence ? '系列' : '会议' }}</button>
+              <button v-if="currentMeeting.seriesId && store.meetings.some((m) => m.id === currentMeeting?.seriesId)"
+                type="button" class="btn-secondary" @click="store.openMeeting(currentMeeting.seriesId)">查看 / 修改系列</button>
+              <button
+                type="button"
+                class="btn-secondary"
                 @click="addMediaFilesToActiveMeeting"
               >
                 <Video :size="13" />
@@ -635,6 +1174,7 @@ function submitCandidate(): void {
                 {{ transcriptOpen ? '收起转写区' : '展开语音转写与逐字稿' }}
               </button>
               <button
+                v-if="!currentMeeting.cancelledOccurrence && !currentMeeting.cancelledSeries"
                 type="button"
                 class="btn-ghost"
                 style="color: var(--danger)"
@@ -647,6 +1187,18 @@ function submitCandidate(): void {
               </button>
             </div>
           </div>
+
+          <form v-if="editMetadataId === currentMeeting.id" class="panel-body padded" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center" @submit.prevent="saveMetadata(currentMeeting)">
+            <input v-model="editTitle" class="mini-input" aria-label="编辑会议主题" required />
+            <input v-model="editLocation" class="mini-input" aria-label="编辑会议地点" placeholder="地点" />
+            <template v-if="!currentMeeting.seriesId">
+              <select v-model="editFrequency" class="mini-select" aria-label="编辑重复频率">
+                <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+              </select>
+              <input v-if="editFrequency" v-model="editUntil" type="date" class="mini-input" aria-label="编辑重复结束日期" :min="currentMeeting.date.slice(0, 10)" />
+            </template>
+            <button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="editMetadataId = ''">取消</button>
+          </form>
 
           <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 12px">
             <!-- Embedded Audio & Screen-Recording Video Player Section -->
@@ -802,10 +1354,45 @@ function submitCandidate(): void {
                 v-for="uid in currentMeeting.attendees"
                 :key="uid"
                 class="mention-tag"
-                @click="store.openInspector('person', uid)"
+                style="gap: 4px"
+                :title="store.getPerson(uid).archived ? '已停用成员（历史保留）' : '点击查看人员详情'"
               >
-                @{{ store.getPerson(uid).name }}
+                <span @click="store.openInspector('person', uid)">
+                  @{{ store.getPerson(uid).name }}{{ store.getPerson(uid).temporary ? ' · 临时' : '' }}
+                </span>
+                <button
+                  v-if="currentMeeting.attendees.length > 1"
+                  type="button"
+                  title="移除参会人"
+                  aria-label="移除参会人"
+                  style="border: none; background: transparent; padding: 0 1px; font-size: 11px; line-height: 1; color: inherit; opacity: 0.75; cursor: pointer"
+                  @click.stop="handleRemoveAttendee(uid)"
+                >
+                  ×
+                </button>
               </span>
+              <select
+                v-if="availableAttendeeInternal.length > 0 || availableAttendeeExternal.length > 0"
+                v-model="attendeeToAdd"
+                class="mini-select"
+                style="height: 22px; font-size: 11px; max-width: 148px"
+                aria-label="新增参会人"
+                @change="handleAddAttendee"
+              >
+                <option value="">+ 新增参会人...</option>
+                <optgroup v-if="availableAttendeeInternal.length > 0" label="内部活跃成员">
+                  <option v-for="p in availableAttendeeInternal" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
+                <optgroup v-if="availableAttendeeExternal.length > 0" label="外部协作人员">
+                  <option v-for="p in availableAttendeeExternal" :key="p.id" :value="p.id">
+                    @{{ p.name }}
+                  </option>
+                </optgroup>
+              </select>
+              <input v-model="temporaryAttendeeName" class="mini-input" style="width: 145px; height: 24px" placeholder="姓名后按 Enter" aria-label="临时参会人姓名" @keydown.enter.prevent="addTemporaryAttendee" />
+              <button type="button" class="text-btn" :disabled="!temporaryAttendeeName.trim()" @click="addTemporaryAttendee">加入会议</button>
             </div>
 
             <!-- Reserved AI Voice Transcription & Manual Transcript Editor Section -->
@@ -845,7 +1432,7 @@ function submitCandidate(): void {
                   </button>
                 </div>
               </div>
-              <textarea
+              <MentionEditor
                 v-model="transcriptDraft"
                 rows="4"
                 class="field-textarea mono"
@@ -879,63 +1466,239 @@ function submitCandidate(): void {
                 <div
                   v-for="cand in currentMeeting.candidates"
                   :key="cand.id"
-                  style="display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--bg-surface); padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-hairline)"
+                  style="display: flex; flex-direction: column; gap: 6px; background: var(--bg-surface); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-hairline)"
                 >
-                  <div style="font-size: 12px; min-width: 0; flex: 1">
-                    <div>{{ cand.text }}</div>
-                    <div
-                      style="font-size: 11px; color: var(--text-muted); margin-top: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
-                    >
-                      <span>责任人：</span>
-                      <span
-                        class="mention-tag"
-                        @click="store.openInspector('person', cand.ownerId)"
+                  <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">
+                    <div style="font-size: 12px; min-width: 0; flex: 1">
+                      <div style="font-weight: 500; line-height: 1.45"><MentionText :text="cand.text" /></div>
+                      <div
+                        style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
                       >
-                        @{{ store.getPerson(cand.ownerId).name }}
-                      </span>
-                      <span>·</span>
-                      <template v-if="cand.targetItemId">
-                        <span>目标事项：</span>
                         <span
-                          class="item-ref-tag"
-                          @click="store.openInspector('item', cand.targetItemId, 'timeline')"
+                          class="mention-tag"
+                          @click="store.openInspector('person', cand.ownerId)"
                         >
-                          #{{ cand.targetItemId }}
+                          @{{ store.getPerson(cand.ownerId).name }}
                         </span>
-                      </template>
-                      <span v-else>确认后建为新事项</span>
+                        <span class="pill slate pill-square">
+                          {{ store.getProject(resolvedCandidateProjectId(cand))?.name || '未指定项目' }}
+                        </span>
+                        <template v-if="cand.confirmed && cand.targetItemId">
+                          <template v-if="getLinkedWorkItem(cand.targetItemId)">
+                            <span
+                              style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; cursor: pointer"
+                              title="点击一键打开关联需求/任务详情检查器"
+                              @click="store.openInspector('item', cand.targetItemId)"
+                            >
+                              <span class="item-ref-tag">#{{ getLinkedWorkItem(cand.targetItemId)!.id }}</span>
+                              <span
+                                class="pill pill-square"
+                                :class="getLinkedWorkItem(cand.targetItemId)!.type === '需求' ? 'violet' : 'accent'"
+                              >
+                                {{ getLinkedWorkItem(cand.targetItemId)!.type }}
+                              </span>
+                              <span
+                                class="pill"
+                                :class="pillTone(store.getStatusMeta(getLinkedWorkItem(cand.targetItemId)!.status).tone)"
+                              >
+                                {{ getLinkedWorkItem(cand.targetItemId)!.status }}
+                              </span>
+                              <span
+                                v-if="getLinkedWorkItem(cand.targetItemId)!.dueDate"
+                                class="pill slate mono tabular"
+                              >
+                                截止 {{ getLinkedWorkItem(cand.targetItemId)!.dueDate }}
+                              </span>
+                              <span v-else class="pill slate">未设截止</span>
+                            </span>
+                          </template>
+                          <template v-else>
+                            <span class="item-ref-tag">#{{ cand.targetItemId }}</span>
+                            <span class="pill warn" title="关联事项不存在，请核对会议行动项">
+                              关联事项缺失
+                            </span>
+                          </template>
+                        </template>
+                        <span v-else-if="cand.confirmed" class="pill warn">未绑定工作项</span>
+                      </div>
+                    </div>
+
+                    <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px">
+                      <button
+                        v-if="cand.confirmed && cand.targetItemId && getLinkedWorkItem(cand.targetItemId)"
+                        type="button"
+                        class="btn-secondary"
+                        style="height: 24px; font-size: 11px; padding: 0 8px"
+                        @click="store.openInspector('item', cand.targetItemId)"
+                      >
+                        打开详情
+                      </button>
+                      <button
+                        v-else-if="!cand.confirmed"
+                        type="button"
+                        class="btn-primary"
+                        style="height: 24px; font-size: 11px"
+                        :disabled="cand.mode === 'append' && !cand.targetItemId"
+                        @click="
+                          store.confirmMeetingCandidate(
+                            currentMeeting.id,
+                            cand.id,
+                            resolvedCandidateProjectId(cand)
+                          )
+                        "
+                      >
+                        {{
+                          cand.mode === 'append'
+                            ? '确认追加推进'
+                            : cand.itemType === '需求'
+                              ? '确认生成需求'
+                              : '确认生成任务'
+                        }}
+                      </button>
                     </div>
                   </div>
-                  <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px">
-                    <template v-if="cand.confirmed">
-                      <template v-if="cand.targetItemId && linkedItemStatus(cand.targetItemId)">
-                        <span
-                          class="pill"
-                          :class="linkedItemStatus(cand.targetItemId)?.tone"
-                          style="cursor: pointer"
-                          :title="`关联事项 #${cand.targetItemId} 当前实时状态（仅已完成/已终止计为关闭）`"
-                          @click="store.openInspector('item', cand.targetItemId, 'timeline')"
-                        >
-                          {{ linkedItemStatus(cand.targetItemId)?.status }}
-                        </span>
-                      </template>
-                      <span
-                        v-else
-                        class="pill warn"
-                        title="关联事项不存在，请核对会议行动项"
-                      >
-                        关联事项缺失
-                      </span>
-                    </template>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn-primary"
+
+                  <!-- Pre-Confirmation Attribute Configuration -->
+                  <div
+                    v-if="!cand.confirmed"
+                    style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px dashed var(--border-hairline)"
+                  >
+                    <select
+                      :value="cand.mode"
+                      class="mini-select"
                       style="height: 24px; font-size: 11px"
-                      @click="store.confirmMeetingCandidate(currentMeeting.id, cand.id)"
+                      aria-label="处理方式"
+                      @change="onCandidateModeChange(currentMeeting.id, cand, $event)"
                     >
-                      确认写入台账
-                    </button>
+                      <option value="new">新建工作项</option>
+                      <option value="append">关联已有需求/任务</option>
+                    </select>
+
+                    <select
+                      v-if="cand.mode !== 'append'"
+                      :value="cand.itemType === '需求' ? '需求' : '任务'"
+                      class="mini-select"
+                      style="height: 24px; font-size: 11px"
+                      aria-label="生成类型"
+                      @change="onCandidateTypeChange(currentMeeting.id, cand.id, $event)"
+                    >
+                      <option value="任务">类型：任务</option>
+                      <option value="需求">类型：需求</option>
+                    </select>
+
+                    <select
+                      :value="cand.ownerId"
+                      class="mini-select"
+                      style="height: 24px; font-size: 11px; max-width: 132px"
+                      aria-label="选择行动项责任人"
+                      @change="onCandidateOwnerChange(currentMeeting.id, cand.id, $event)"
+                    >
+                      <option
+                        v-if="cand.ownerId && store.getPerson(cand.ownerId).archived"
+                        :value="cand.ownerId"
+                        disabled
+                      >
+                        @{{ store.getPerson(cand.ownerId).name }}（已停用）
+                      </option>
+                      <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                        <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+                          @{{ p.name }}
+                        </option>
+                      </optgroup>
+                      <optgroup v-if="externalActivePeople.length > 0" label="外部协作人员">
+                        <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
+                          @{{ p.name }}
+                        </option>
+                      </optgroup>
+                    </select>
+
+                    <template v-if="cand.mode === 'append'">
+                      <select
+                        :value="cand.targetItemId || ''"
+                        class="mini-select"
+                        style="height: 24px; font-size: 11px; max-width: 240px"
+                        aria-label="选择要追加推进的已有需求或任务"
+                        @change="onCandidateTargetItemChange(currentMeeting.id, cand.id, $event)"
+                      >
+                        <option value="">请选择已有需求 / 任务...</option>
+                        <option
+                          v-for="item in selectableWorkItemsForProject(resolvedCandidateProjectId(cand))"
+                          :key="item.id"
+                          :value="item.id"
+                        >
+                          [{{ item.type }}] {{ item.id }} · {{ item.title.slice(0, 20) }}
+                        </option>
+                      </select>
+                    </template>
+                    <template v-else>
+                      <select
+                        :value="resolvedCandidateProjectId(cand)"
+                        class="mini-select"
+                        style="height: 24px; font-size: 11px; max-width: 148px"
+                        aria-label="选择候选行动项归属项目"
+                        @change="onCandidateProjectChange(currentMeeting.id, cand.id, $event)"
+                      >
+                        <option value="">未指定项目</option>
+                        <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
+                          {{ p.name }}
+                        </option>
+                        <option
+                          v-if="
+                            resolvedCandidateProjectId(cand) &&
+                            store.getProject(resolvedCandidateProjectId(cand))?.archived
+                          "
+                          :value="resolvedCandidateProjectId(cand)"
+                        >
+                          {{ store.getProject(resolvedCandidateProjectId(cand))?.name }}（已归档）
+                        </option>
+                      </select>
+
+                      <input
+                        type="date"
+                        class="mini-input mono tabular"
+                        style="width: 118px; height: 24px; font-size: 11px; padding: 0 5px"
+                        :value="cand.dueDate || ''"
+                        title="截止日期（可空）"
+                        aria-label="行动项截止日期"
+                        @change="onCandidateDueDateChange(currentMeeting.id, cand.id, $event)"
+                      />
+
+                      <select
+                        :value="cand.parentId || ''"
+                        class="mini-select"
+                        style="height: 24px; font-size: 11px; max-width: 170px"
+                        aria-label="所属上级需求（可选）"
+                        @change="onCandidateParentChange(currentMeeting.id, cand.id, $event)"
+                      >
+                        <option value="">上级需求：无</option>
+                        <option
+                          v-for="opt in parentOptionsForProject(resolvedCandidateProjectId(cand))"
+                          :key="opt.id"
+                          :value="opt.id"
+                        >
+                          {{ opt.label }}
+                        </option>
+                      </select>
+
+                      <select
+                        :value="cand.contractModuleId || ''"
+                        class="mini-select"
+                        style="height: 24px; font-size: 11px; max-width: 170px"
+                        aria-label="合同功能模块（可选）"
+                        @change="onCandidateContractModuleChange(currentMeeting.id, cand.id, $event)"
+                      >
+                        <option value="">合同模块：不挂载</option>
+                        <optgroup
+                          v-for="grp in contractModuleGroupsForProject(resolvedCandidateProjectId(cand))"
+                          :key="grp.contractId"
+                          :label="grp.contractLabel"
+                        >
+                          <option v-for="mod in grp.modules" :key="mod.id" :value="mod.id">
+                            {{ mod.label }}
+                          </option>
+                        </optgroup>
+                      </select>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -948,9 +1711,9 @@ function submitCandidate(): void {
 
               <!-- Inline Add Action Item Bar -->
               <form class="progress-composer" @submit.prevent="submitCandidate">
-                <textarea
+                <MentionEditor
                   v-model="candText"
-                  placeholder="快速添加一条会议待确认行动项（确认后自动写入台账或追加为已有事项推进记录）..."
+                  placeholder="快速添加一条会议待确认行动项（支持 @人员，确认后自动生成任务或追加至已有事项）..."
                   @keydown.meta.enter.prevent="submitCandidate"
                   @keydown.ctrl.enter.prevent="submitCandidate"
                 />
@@ -958,24 +1721,96 @@ function submitCandidate(): void {
                   style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap"
                 >
                   <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
-                    <select v-model="candOwnerId" class="mini-select" aria-label="行动项责任人">
-                      <option v-for="person in store.people" :key="person.id" :value="person.id">
-                        @{{ person.name }}
-                      </option>
-                    </select>
                     <select
                       v-model="candTargetItemId"
                       class="mini-select"
                       aria-label="关联已有事项"
                     >
-                      <option value="">确认后：新建台账事项</option>
+                      <option value="">确认后：生成新工作项</option>
                       <option
                         v-for="item in selectableWorkItems"
                         :key="item.id"
                         :value="item.id"
                       >
-                        追加至 {{ item.id }} · {{ item.title.slice(0, 18) }}
+                        追加至 [{{ item.type }}] {{ item.id }} · {{ item.title.slice(0, 18) }}
                       </option>
+                    </select>
+                    <select
+                      v-if="!candTargetItemId"
+                      v-model="candItemType"
+                      class="mini-select"
+                      aria-label="行动项工作项类型"
+                    >
+                      <option value="任务">类型：任务</option>
+                      <option value="需求">类型：需求</option>
+                    </select>
+                    <select
+                      v-if="!candTargetItemId"
+                      v-model="candProjectId"
+                      class="mini-select"
+                      aria-label="行动项归属项目"
+                    >
+                      <option value="">未指定项目</option>
+                      <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
+                        项目：{{ p.name }}
+                      </option>
+                      <option
+                        v-if="candProjectId && store.getProject(candProjectId)?.archived"
+                        :value="candProjectId"
+                      >
+                        项目：{{ store.getProject(candProjectId)?.name }}（已归档）
+                      </option>
+                    </select>
+                    <select v-model="candOwnerId" class="mini-select" aria-label="行动项责任人">
+                      <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                        <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
+                          @{{ person.name }}
+                        </option>
+                      </optgroup>
+                      <optgroup v-if="externalActivePeople.length > 0" label="外部协作人员">
+                        <option v-for="person in externalActivePeople" :key="person.id" :value="person.id">
+                          @{{ person.name }}
+                        </option>
+                      </optgroup>
+                    </select>
+                    <input
+                      v-if="!candTargetItemId"
+                      v-model="candDueDate"
+                      type="date"
+                      class="mini-input mono tabular"
+                      style="width: 122px; height: 26px; font-size: 11px; padding: 0 5px"
+                      title="截止日期（可空）"
+                      aria-label="新行动项截止日期"
+                    />
+                    <select
+                      v-if="!candTargetItemId"
+                      v-model="candParentId"
+                      class="mini-select"
+                      style="max-width: 170px"
+                      aria-label="新行动项上级需求"
+                    >
+                      <option value="">上级需求：无</option>
+                      <option v-for="opt in inlineParentOptions" :key="opt.id" :value="opt.id">
+                        {{ opt.label }}
+                      </option>
+                    </select>
+                    <select
+                      v-if="!candTargetItemId"
+                      v-model="candContractModuleId"
+                      class="mini-select"
+                      style="max-width: 170px"
+                      aria-label="新行动项合同模块"
+                    >
+                      <option value="">合同模块：不挂载</option>
+                      <optgroup
+                        v-for="grp in inlineContractModuleGroups"
+                        :key="grp.contractId"
+                        :label="grp.contractLabel"
+                      >
+                        <option v-for="mod in grp.modules" :key="mod.id" :value="mod.id">
+                          {{ mod.label }}
+                        </option>
+                      </optgroup>
                     </select>
                   </div>
                   <button
@@ -990,12 +1825,174 @@ function submitCandidate(): void {
               </form>
             </div>
 
+            <!-- MentionTodos Generated From This Meeting -->
+            <div class="section-block" style="background: var(--bg-surface-2)">
+              <div class="section-block-title" style="margin-bottom: 8px; flex-wrap: wrap; gap: 8px">
+                <span>
+                  📌 本场会议历史 @待办（{{ pendingMeetingMentionCount }} 待处理 / 共 {{ meetingMentionTodos.length }} 条）
+                </span>
+                <span style="font-size: 11px; color: var(--text-muted)">
+                  历史记录会保留；新提及在行动转为任务时加入参与人
+                </span>
+              </div>
+              <div
+                v-if="meetingMentionTodos.length > 0"
+                style="display: flex; flex-direction: column; gap: 6px"
+              >
+                <div
+                  v-for="todo in meetingMentionTodos"
+                  :key="todo.id"
+                  class="source-row"
+                  style="align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-surface)"
+                >
+                  <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1">
+                    <button
+                      type="button"
+                      class="row-icon-btn"
+                      style="width: 20px; height: 20px; margin-top: 1px"
+                      :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
+                      @click="store.toggleMentionTodo(todo.id)"
+                    >
+                      <Check v-if="todo.status === 'done'" :size="12" style="color: var(--ok)" />
+                      <span
+                        v-else
+                        style="width: 10px; height: 10px; border: 1.5px solid var(--text-muted); border-radius: 3px; display: inline-block"
+                      />
+                    </button>
+                    <div style="min-width: 0; flex: 1; font-size: 12px">
+                      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px">
+                        <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
+                          @{{ store.getPerson(todo.personId).name }}
+                        </span>
+                        <span
+                          class="pill"
+                          :class="todo.status === 'done' ? 'ok' : 'warn'"
+                          style="font-size: 10px; cursor: pointer"
+                          @click="store.toggleMentionTodo(todo.id)"
+                        >
+                          {{ todo.status === 'done' ? '已处理' : '待处理' }}
+                        </span>
+                        <span
+                          v-if="todo.targetItemId"
+                          class="item-ref-tag"
+                          @click="store.openInspector('item', todo.targetItemId)"
+                        >
+                          #{{ todo.targetItemId }}
+                        </span>
+                      </div>
+                      <div
+                        style="line-height: 1.45; word-break: break-word"
+                        :style="
+                          todo.status === 'done'
+                            ? { textDecoration: 'line-through', color: 'var(--text-muted)' }
+                            : { color: 'var(--text-primary)' }
+                        "
+                      >
+                        <MentionText :text="todo.text" />
+                      </div>
+                    </div>
+                  </div>
+                  <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px">
+                    <button
+                      v-if="!todo.targetItemId"
+                      type="button"
+                      class="btn-secondary"
+                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      @click="store.promoteMentionTodoToTask(todo.id)"
+                    >
+                      <ArrowRight :size="12" />
+                      <span>转为正式任务</span>
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn-ghost"
+                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      @click="store.openInspector('item', todo.targetItemId)"
+                    >
+                      查看任务
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div v-else style="font-size: 12px; color: var(--text-muted)">
+                暂无历史 @待办。纪要中的 @人员 在相应行动转为任务时加入参与人。
+              </div>
+            </div>
+
             <!-- Structured Online Minutes -->
             <div>
-              <div class="section-block-title">
-                <span>📝 结构化会议纪要（双向链接至事项台账）</span>
+              <div class="section-block-title" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
+                <span>📝 结构化会议纪要（支持 @人员 关联任务参与人）</span>
+                <div style="display: flex; align-items: center; gap: 6px">
+                  <button
+                    v-if="!editingNotes"
+                    type="button"
+                    class="btn-secondary"
+                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    @click="startEditNotes"
+                  >
+                    <Pencil :size="12" />
+                    <span>编辑纪要</span>
+                  </button>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="btn-ghost"
+                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      @click="cancelEditNotes"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-primary"
+                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      @click="saveNotesDraft"
+                    >
+                      <Check :size="12" />
+                      <span>保存纪要</span>
+                    </button>
+                  </template>
+                </div>
               </div>
-              <div style="display: flex; flex-direction: column; gap: 7px">
+
+              <div v-if="editingNotes" style="display: flex; flex-direction: column; gap: 6px">
+                <div
+                  v-if="hasRestoredNotesDraft"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+                    padding: 6px 10px;
+                    border-radius: var(--radius-sm);
+                    background: var(--accent-soft);
+                    border: 1px solid var(--border-hairline);
+                    font-size: 11.5px;
+                    color: var(--text-secondary);
+                    flex-wrap: wrap;
+                  "
+                >
+                  <span>已恢复上次未保存的纪要草稿</span>
+                  <button
+                    type="button"
+                    class="text-btn"
+                    style="font-size: 11.5px"
+                    @click="discardNotesDraft"
+                  >
+                    放弃草稿还原原文
+                  </button>
+                </div>
+                <MentionEditor
+                  v-model="notesDraft"
+                  rows="5"
+                  class="field-textarea"
+                  style="font-size: 12.5px; line-height: 1.55"
+                  placeholder="每行一条会议纪要，支持输入 @姓名..."
+                />
+              </div>
+              <div v-else style="display: flex; flex-direction: column; gap: 7px">
                 <div
                   v-for="(line, idx) in currentMeeting.notesHtml"
                   :key="idx"
@@ -1011,7 +2008,7 @@ function submitCandidate(): void {
                         {{ currentMeeting.id }}
                       </span>
                     </div>
-                    <div style="font-size: 12.5px; line-height: 1.55">{{ line }}</div>
+                    <div style="font-size: 12.5px; line-height: 1.55"><MentionText :text="line" /></div>
                   </div>
                 </div>
               </div>

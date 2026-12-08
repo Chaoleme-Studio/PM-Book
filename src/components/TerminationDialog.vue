@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
+import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 
 const store = usePmBookStore();
 const reason = ref('');
 const inputRef = ref<HTMLInputElement | null>(null);
+
+function terminateDraftKey(itemId: string): string {
+  return `terminate-item:${itemId}`;
+}
 
 const presetReasons = [
   '甲方预算调整取消本需求',
@@ -23,20 +28,45 @@ watch(
   () => store.terminatingItemId,
   async (val) => {
     if (val) {
-      reason.value = '';
+      const draft = loadFormDraft<{ reason: string }>(terminateDraftKey(val));
+      reason.value = draft?.reason ?? '';
       await nextTick();
       inputRef.value?.focus();
     }
   }
 );
 
-function cancel(): void {
+watch([() => store.terminatingItemId, reason], ([itemId, nextReason]) => {
+  if (!itemId) return;
+  const key = terminateDraftKey(itemId);
+  if (nextReason.trim()) {
+    saveFormDraft(key, { reason: nextReason });
+  } else {
+    clearFormDraft(key);
+  }
+});
+
+function forceCancel(): void {
   store.terminatingItemId = null;
+}
+
+function cancel(): void {
+  guardDirtyFormClose({
+    isDirty: Boolean(reason.value.trim()),
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: forceCancel,
+    title: '放弃未提交的终止原因？',
+    message: '当前已输入终止原因，已自动为你暂存草稿。确定现在关闭弹窗吗？',
+  });
 }
 
 function submit(): void {
   if (!targetItem.value || !reason.value.trim()) return;
-  store.confirmTerminateWorkItem(targetItem.value.id, reason.value.trim());
+  const itemId = targetItem.value.id;
+  const trimmed = reason.value.trim();
+  clearFormDraft(terminateDraftKey(itemId));
+  reason.value = '';
+  store.confirmTerminateWorkItem(itemId, trimmed);
 }
 </script>
 
@@ -47,8 +77,7 @@ function submit(): void {
     role="dialog"
     aria-modal="true"
     aria-labelledby="terminate-title"
-    @click.self="cancel"
-    @keydown.esc.prevent="cancel"
+    @keydown.esc.prevent.stop="cancel"
   >
     <div class="action-modal-card" style="display: flex; flex-direction: column; gap: 12px">
       <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">

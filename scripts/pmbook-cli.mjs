@@ -4,15 +4,30 @@
  * Directly reads & writes the SQLite workspace (`pmbook.db`) via built-in `node:sqlite`,
  * sharing identical schema, monotonic non-reusable IDs, and business rules with the Electron app.
  */
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const DB_FILENAME = 'pmbook.db';
+const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
+const DIR_MIGRATION_JOURNAL_FILENAME = 'dir-migration-journal.json';
 const APP_NAMES = ['PM Book', 'PM Book Dev'];
 
+const PM_LIFECYCLE_FOLDERS = [
+  '00 需求对接',
+  '01 采购流程及文件',
+  '02 合同材料',
+  '03 人员管理',
+  '04 工作记录',
+  '05 会议纪要',
+];
+const VALID_CANONICAL_WORK_ITEM_TYPES = ['需求', '任务'];
 const VALID_WORK_ITEM_TYPES = ['专项', '需求', '任务', '问题', '风险', '行动项'];
+const VALID_CONTRACT_SCOPES = ['in', 'out'];
+const VALID_TODO_STATUSES = ['pending', 'done', 'all'];
 const VALID_LEVELS = ['高', '中', '低'];
 const VALID_WORK_ITEM_STATUSES = ['待梳理', '待确认', '未开始', '进行中', '待反馈', '已阻塞', '已搁置', '已完成', '已终止'];
 const VALID_MILESTONE_STATUSES = ['未开始', '进行中', '已完成', '已延期'];
@@ -56,6 +71,47 @@ function assertStrictYmd(dateStr, label = '日期') {
     throw new Error(`无效${label}格式: ${dateStr}（应为 YYYY-MM-DD）`);
   }
   return clean;
+}
+
+function assertMeetingTime(value) {
+  const time = String(value ?? '').trim();
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('会议时间无效（应为 00:00 至 23:59 的 HH:mm）');
+  return time;
+}
+
+function meetingWorklogActualDate(data, meeting, occurrenceDate) {
+  if (meeting.recurrence && !occurrenceDate) return undefined;
+  if (!meeting.recurrence && !meeting.seriesId && occurrenceDate) return undefined;
+  if (meeting.recurrence && occurrenceDate) {
+    const instance = data.meetings.find((entry) => entry.seriesId === meeting.id && entry.occurrenceDate === occurrenceDate);
+    const instanceDate = String(instance?.date || '').slice(0, 10);
+    if (isStrictYmd(instanceDate)) return instanceDate;
+    const exception = meeting.recurrence.exceptions?.[occurrenceDate];
+    if (exception === null) return undefined;
+    const date = exception || occurrenceDate;
+    return isStrictYmd(date) ? date : undefined;
+  }
+  const date = String(meeting.date || '').slice(0, 10);
+  return isStrictYmd(date) ? date : undefined;
+}
+
+function assertMeetingOccurrence(meeting, rawDate) {
+  const date = assertStrictYmd(rawDate, '会议场次日期');
+  if (meeting.occurrenceDate === date) return date;
+  const rule = meeting.recurrence;
+  const start = String(meeting.date || '').slice(0, 10);
+  if (!rule || !isStrictYmd(start) || date < start || (rule.until && date > rule.until) || rule.exceptions?.[date] === null) {
+    throw new Error('所选会议场次无效');
+  }
+  const origin = new Date(`${start}T00:00:00Z`);
+  const candidate = new Date(`${date}T00:00:00Z`);
+  const days = (candidate.getTime() - origin.getTime()) / 86400000;
+  const lastDay = new Date(Date.UTC(candidate.getUTCFullYear(), candidate.getUTCMonth() + 1, 0)).getUTCDate();
+  if (!(rule.frequency === 'daily' || (rule.frequency === 'weekly' && days % 7 === 0) ||
+      (rule.frequency === 'monthly' && candidate.getUTCDate() === Math.min(origin.getUTCDate(), lastDay)))) {
+    throw new Error('所选会议场次无效');
+  }
+  return date;
 }
 
 function getWeekRange(refDateStr = todayLocalStr()) {
@@ -140,6 +196,482 @@ function getFileMtimeWithWal(filePath) {
   return mtimeMs;
 }
 
+function getPmbookHome() {
+  const envHome = String(process.env.PMBOOK_HOME || '').trim();
+  return envHome ? path.resolve(envHome) : path.join(os.homedir(), '.pmbook');
+}
+
+function ensurePmbookHomeDirs(pmbookHome) {
+  for (const sub of ['', 'backups', 'drafts', 'cache', 'logs']) {
+    fs.mkdirSync(sub ? path.join(pmbookHome, sub) : pmbookHome, { recursive: true });
+  }
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('attrib', ['+h', pmbookHome], { stdio: 'ignore' });
+    } catch {
+      // Best-effort hidden attribute on Windows
+    }
+  }
+}
+
+function normalizeComparePath(p) {
+  const resolved = path.resolve(p);
+  let cursor = resolved;
+  const trailing = [];
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    trailing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let baseReal = cursor;
+  try {
+    if (fs.existsSync(cursor)) baseReal = fs.realpathSync(cursor);
+  } catch {
+    // Fall back to lexical resolved path when realpath cannot be read
+  }
+  const combined = trailing.length > 0 ? path.join(baseReal, ...trailing) : baseReal;
+  return process.platform === 'darwin' || process.platform === 'win32' ? combined.toLowerCase() : combined;
+}
+
+const heldCliMigrationLocks = new Set();
+
+function withCliMigrationLock(homeDir, fn) {
+  const resolvedHome = path.resolve(homeDir);
+  const lockPath = path.join(resolvedHome, `${DB_FILENAME}.migrate.lock.sqlite`);
+  const lockKey = normalizeComparePath(lockPath);
+  if (heldCliMigrationLocks.has(lockKey)) {
+    return fn();
+  }
+  fs.mkdirSync(resolvedHome, { recursive: true });
+  const db = new DatabaseSync(lockPath);
+  let acquired = false;
+  try {
+    try {
+      db.exec('PRAGMA busy_timeout = 3000; CREATE TABLE IF NOT EXISTS mutex (id INTEGER); BEGIN IMMEDIATE');
+    } catch (err) {
+      if (/locked|busy/i.test(String(err))) throw new Error('另一进程正在执行数据库迁移或导入，请稍后重试。', { cause: err });
+      throw err;
+    }
+    acquired = true;
+    heldCliMigrationLocks.add(lockKey);
+    const result = fn();
+    db.exec('COMMIT');
+    acquired = false;
+    return result;
+  } finally {
+    if (acquired) { try { db.exec('ROLLBACK'); } catch { /* close releases the lock */ } }
+    heldCliMigrationLocks.delete(lockKey);
+    db.close();
+  }
+}
+
+function readCliHomeSettingsObject(resolvedHome) {
+  const defaults = {
+    showDock: true,
+    showTray: true,
+    showTaskbar: true,
+    closeToTray: true,
+    dbDir: '',
+  };
+  for (const name of ['config.json', 'settings.json']) {
+    const cfgPath = path.join(resolvedHome, name);
+    if (!fs.existsSync(cfgPath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return {
+          ...defaults,
+          ...parsed,
+          dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir.trim() : '',
+        };
+      }
+    } catch {
+      // Fall through to next candidate or defaults
+    }
+  }
+  return defaults;
+}
+
+function writeCliHomeConfigAtomic(resolvedHome, nextObj) {
+  fs.mkdirSync(resolvedHome, { recursive: true });
+  const configPath = path.join(resolvedHome, 'config.json');
+  const tmpPath = `${configPath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(nextObj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try {
+      if (process.platform !== 'win32') fs.chmodSync(tmpPath, 0o600);
+    } catch {
+      // Best-effort permission lock
+    }
+    fs.renameSync(tmpPath, configPath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore temp cleanup error
+    }
+  }
+}
+
+function findCliPendingJournalPath(resolvedHome) {
+  const primary = path.join(resolvedHome, DIR_MIGRATION_JOURNAL_FILENAME);
+  if (fs.existsSync(primary)) return primary;
+  const cfg = readCliHomeSettingsObject(resolvedHome);
+  if (cfg.dbDir && normalizeComparePath(cfg.dbDir) !== normalizeComparePath(resolvedHome)) {
+    const secondary = path.join(path.resolve(cfg.dbDir), DIR_MIGRATION_JOURNAL_FILENAME);
+    if (fs.existsSync(secondary)) return secondary;
+  }
+  return null;
+}
+
+function readCliDbCommittedMigratedTo(dbPath) {
+  if (!fs.existsSync(dbPath)) return '';
+  let db = null;
+  try {
+    try {
+      db = new DatabaseSync(dbPath);
+      db.exec('PRAGMA busy_timeout = 5000;');
+    } catch {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+    }
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
+    return typeof row?.value === 'string' ? row.value.trim() : '';
+  } catch (err) {
+    throw new Error(`无法确认数据库迁移标记：${dbPath}`, { cause: err });
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+function clearExpectedCliMigrationTombstone(dbPath, migratedToPath) {
+  const db = new DatabaseSync(dbPath);
+  let inTx = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    db.exec('BEGIN IMMEDIATE');
+    inTx = true;
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
+    if (row?.value && normalizeComparePath(row.value) !== normalizeComparePath(migratedToPath)) {
+      throw new Error('示例数据库已指向另一迁移目标，不能自动撤销退役标记');
+    }
+    if (row?.value) db.prepare("DELETE FROM meta WHERE key = 'migrated_to_db_path' AND value = ?").run(row.value);
+    db.exec('COMMIT');
+    inTx = false;
+  } finally {
+    if (inTx) {
+      try { db.exec('ROLLBACK'); } catch { /* retain recovery journal */ }
+    }
+    db.close();
+  }
+}
+
+function activateCliMigrationTarget(dbPath, journalPath) {
+  const db = new DatabaseSync(dbPath);
+  let inTx = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    inTx = true;
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
+    const pending = typeof row?.value === 'string' ? row.value : '';
+    if (pending && normalizeComparePath(pending) !== normalizeComparePath(journalPath)) {
+      throw new Error('目标数据库属于另一项未完成的迁移，已阻止切换。');
+    }
+    if (pending) db.prepare("DELETE FROM meta WHERE key = 'migration_pending' AND value = ?").run(pending);
+    db.exec('COMMIT');
+    inTx = false;
+  } finally {
+    if (inTx) { try { db.exec('ROLLBACK'); } catch { /* retain journal */ } }
+    db.close();
+  }
+}
+
+function isCliReadableSqliteDb(dbPath) {
+  let db = null;
+  try {
+    if (!fs.existsSync(dbPath)) return false;
+    const st = fs.statSync(dbPath);
+    if (!st.isFile() || st.size <= 0) return false;
+    try {
+      db = new DatabaseSync(dbPath);
+      db.exec('PRAGMA busy_timeout = 5000;');
+    } catch {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+    }
+    const row = db.prepare('PRAGMA quick_check').get();
+    return row?.quick_check === 'ok';
+  } catch {
+    return false;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+function readCliRecoveryWorkspaceUid(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
+    return typeof row?.value === 'string' ? row.value.trim() : '';
+  } finally {
+    db.close();
+  }
+}
+
+function assertCliRecoveryTargetOwned(dbPath, journalPath) {
+  if (!fs.existsSync(dbPath)) return;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
+    if (typeof row?.value !== 'string' || normalizeComparePath(row.value) !== normalizeComparePath(journalPath)) {
+      throw new Error('未完成迁移的目标文件缺少匹配标记，已保留该文件并阻止自动清理。');
+    }
+  } finally { db.close(); }
+}
+
+function cleanupCliUncommittedDbFiles(dbFilePath) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    const candidate = `${dbFilePath}${suffix}`;
+    try {
+      if (fs.existsSync(candidate)) fs.unlinkSync(candidate);
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+}
+
+function reconcilePendingDirMigrationCli(homeDir) {
+  const resolvedHome = path.resolve(homeDir);
+  if (!findCliPendingJournalPath(resolvedHome)) return false;
+
+  return withCliMigrationLock(resolvedHome, () => {
+    const journalPath = findCliPendingJournalPath(resolvedHome);
+    if (!journalPath) return false;
+
+    let journal;
+    try {
+      journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+    } catch (err) {
+      throw new Error(`数据库迁移恢复日志无法读取，已阻止继续访问：${journalPath}`, { cause: err });
+    }
+
+    if (
+      !journal ||
+      typeof journal !== 'object' ||
+      typeof journal.newDir !== 'string' ||
+      !journal.newDir.trim() ||
+      typeof journal.oldDir !== 'string' ||
+      !journal.oldDir.trim() ||
+      typeof journal.oldProdDbPath !== 'string' ||
+      !journal.oldProdDbPath.trim() ||
+      typeof journal.newProdDbPath !== 'string' ||
+      !journal.newProdDbPath.trim()
+    ) {
+      throw new Error(`数据库迁移恢复日志不完整，已阻止继续访问：${journalPath}`);
+    }
+
+    const resolvedNewDir = path.resolve(journal.newDir.trim());
+    const resolvedOldDir = path.resolve(journal.oldDir.trim());
+    const oldProdDbPath = path.resolve(journal.oldProdDbPath.trim());
+    const newProdDbPath = path.resolve(journal.newProdDbPath.trim());
+    const oldSampleDbPath =
+      typeof journal.oldSampleDbPath === 'string' && journal.oldSampleDbPath.trim()
+        ? path.resolve(journal.oldSampleDbPath.trim())
+        : '';
+    const newSampleDbPath =
+      typeof journal.newSampleDbPath === 'string' && journal.newSampleDbPath.trim()
+        ? path.resolve(journal.newSampleDbPath.trim())
+        : '';
+    const hasSample = Boolean(journal.hasSample);
+    if (normalizeComparePath(oldProdDbPath) !== normalizeComparePath(path.join(resolvedOldDir, DB_FILENAME)) ||
+        normalizeComparePath(newProdDbPath) !== normalizeComparePath(path.join(resolvedNewDir, DB_FILENAME)) ||
+        (hasSample && (!oldSampleDbPath || !newSampleDbPath ||
+          normalizeComparePath(oldSampleDbPath) !== normalizeComparePath(path.join(resolvedOldDir, SAMPLE_DB_FILENAME)) ||
+          normalizeComparePath(newSampleDbPath) !== normalizeComparePath(path.join(resolvedNewDir, SAMPLE_DB_FILENAME))))) {
+      throw new Error('数据库迁移日志中的路径不一致，已保留文件并阻止继续访问。');
+    }
+
+    const cfgObj = readCliHomeSettingsObject(resolvedHome);
+    const currentEffectiveDir = cfgObj.dbDir ? path.resolve(cfgObj.dbDir) : resolvedHome;
+    const settingsPointsToNewDir = normalizeComparePath(currentEffectiveDir) === normalizeComparePath(resolvedNewDir);
+    if (!settingsPointsToNewDir && normalizeComparePath(currentEffectiveDir) !== normalizeComparePath(resolvedOldDir)) {
+      throw new Error('当前数据库目录与迁移日志不一致，已保留文件并阻止继续访问。');
+    }
+
+    const oldProdMigratedTo = readCliDbCommittedMigratedTo(oldProdDbPath);
+    const oldProdCommitted =
+      Boolean(oldProdMigratedTo) && normalizeComparePath(oldProdMigratedTo) === normalizeComparePath(newProdDbPath);
+
+    if (settingsPointsToNewDir && !oldProdCommitted) {
+      throw new Error('迁移配置已切换但旧数据库没有退役标记，无法安全判断后续写入，请保留两份数据库并检查迁移日志。');
+    }
+    if (oldProdCommitted) {
+      if (!isCliReadableSqliteDb(newProdDbPath)) {
+        throw new Error('迁移目标数据库缺失或损坏，已保留迁移日志及旧数据库并阻止继续访问。');
+      }
+      const oldUid = readCliRecoveryWorkspaceUid(oldProdDbPath);
+      if (!oldUid || oldUid !== readCliRecoveryWorkspaceUid(newProdDbPath)) {
+        throw new Error('迁移目标数据库与原工作区身份不一致，已保留两份数据库并阻止继续访问。');
+      }
+      if (hasSample) {
+        const sampleTarget = oldSampleDbPath ? readCliDbCommittedMigratedTo(oldSampleDbPath) : '';
+        if (!newSampleDbPath || !isCliReadableSqliteDb(newSampleDbPath) || !sampleTarget ||
+            normalizeComparePath(sampleTarget) !== normalizeComparePath(newSampleDbPath)) {
+          throw new Error('示例数据库迁移状态不完整，已保留两份数据库并阻止继续访问。');
+        }
+        const oldSampleUid = readCliRecoveryWorkspaceUid(oldSampleDbPath);
+        if (!oldSampleUid || oldSampleUid !== readCliRecoveryWorkspaceUid(newSampleDbPath)) {
+          throw new Error('示例数据库迁移目标身份不一致，已保留两份数据库并阻止继续访问。');
+        }
+      }
+      if (!settingsPointsToNewDir || cfgObj.dbDir !== resolvedNewDir) {
+        writeCliHomeConfigAtomic(resolvedHome, { ...cfgObj, dbDir: resolvedNewDir });
+      }
+      activateCliMigrationTarget(newProdDbPath, journalPath);
+      if (hasSample && newSampleDbPath) activateCliMigrationTarget(newSampleDbPath, journalPath);
+      try {
+        if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+      } catch {
+        // Ignore journal cleanup error
+      }
+      return true;
+    }
+
+    if (!oldProdCommitted && !settingsPointsToNewDir) {
+      if (!isCliReadableSqliteDb(oldProdDbPath) || oldProdMigratedTo) {
+        throw new Error('原数据库无法安全读取或已指向其他迁移目标，已保留迁移日志。');
+      }
+      assertCliRecoveryTargetOwned(newProdDbPath, journalPath);
+      if (hasSample) assertCliRecoveryTargetOwned(newSampleDbPath, journalPath);
+      if (hasSample) {
+        if (!oldSampleDbPath || !newSampleDbPath || !isCliReadableSqliteDb(oldSampleDbPath)) {
+          throw new Error('原示例数据库无法安全读取，已保留迁移日志。');
+        }
+        clearExpectedCliMigrationTombstone(oldSampleDbPath, newSampleDbPath);
+      }
+      cleanupCliUncommittedDbFiles(newProdDbPath);
+      if (hasSample && newSampleDbPath) cleanupCliUncommittedDbFiles(newSampleDbPath);
+      try {
+        if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+      } catch {
+        // Ignore journal cleanup error
+      }
+      return false;
+    }
+
+    throw new Error('数据库迁移状态不完整，已保留迁移日志并阻止继续访问。');
+  });
+}
+
+function inspectConfiguredDbDir(configFilePath, labelName) {
+  if (!fs.existsSync(configFilePath)) return null;
+  try {
+    const stat = fs.statSync(configFilePath);
+    const parsed = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
+    const rawDbDir = typeof parsed?.dbDir === 'string' ? parsed.dbDir.trim() : '';
+    if (!rawDbDir) return null;
+    const configuredDir = path.resolve(rawDbDir);
+    const candidateDbPath = path.join(configuredDir, DB_FILENAME);
+    let dbExists = false;
+    let parentDirExists = false;
+    let dbMtimeMs = stat.mtimeMs;
+    try {
+      parentDirExists = fs.existsSync(configuredDir) && fs.statSync(configuredDir).isDirectory();
+      dbExists = parentDirExists && fs.existsSync(candidateDbPath) && fs.statSync(candidateDbPath).isFile();
+      if (dbExists) {
+        dbMtimeMs = getFileMtimeWithWal(candidateDbPath);
+      }
+    } catch {
+      // Unreachable directory stays marked dirExists = false, dbExists = false
+    }
+    const cfgName = path.basename(configFilePath);
+    return {
+      appName: labelName,
+      settingsMtimeMs: stat.mtimeMs,
+      mtimeMs: dbMtimeMs,
+      dbPath: candidateDbPath,
+      configuredDir,
+      exists: dbExists,
+      dirExists: parentDirExists,
+      unavailable: !dbExists,
+      source: `${cfgName}.dbDir (${labelName})`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatUnavailableWarning(candidate) {
+  const cfgName = candidate.source.startsWith('config.json') ? 'config.json' : 'settings.json';
+  return candidate.dirExists
+    ? `[pmbook] 错误：${candidate.appName} 在 ${cfgName} 中配置了自定义目录 ${candidate.configuredDir}，但其中未找到 ${DB_FILENAME}（已阻止自动新建空库或回退旧库；请确认挂载盘或显式传 --data）`
+    : `[pmbook] 错误：${candidate.appName} 在 ${cfgName} 中配置了自定义目录 ${candidate.configuredDir}，但该目录当前不存在或不可访问（已阻止静默回退到旧默认库）`;
+}
+
+function migrateLegacyToPmbookHomeIfNeeded(pmbookHome, legacyDbPath) {
+  const destDbPath = path.join(pmbookHome, DB_FILENAME);
+  if (fs.existsSync(destDbPath)) return false;
+  if (!legacyDbPath || !fs.existsSync(legacyDbPath)) return false;
+  if (normalizeComparePath(legacyDbPath) === normalizeComparePath(destDbPath)) return false;
+
+  assertSqliteTarget(legacyDbPath);
+  ensurePmbookHomeDirs(pmbookHome);
+  if (fs.existsSync(destDbPath)) return false;
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const backupPath = path.join(pmbookHome, 'backups', `legacy-before-migrate-${stamp}.db`);
+  const tempBackupPath = path.join(pmbookHome, 'backups', `.legacy-backup-tmp-${process.pid}-${Date.now()}.db`);
+  const tempDestPath = path.join(pmbookHome, `.pmbook-migrate-tmp-${process.pid}-${Date.now()}.db`);
+
+  const srcDb = new DatabaseSync(legacyDbPath);
+  try {
+    srcDb.exec('PRAGMA busy_timeout = 5000;');
+    srcDb.exec(`VACUUM INTO '${tempBackupPath.replace(/'/g, "''")}'`);
+    fs.renameSync(tempBackupPath, backupPath);
+    srcDb.exec(`VACUUM INTO '${tempDestPath.replace(/'/g, "''")}'`);
+  } catch (err) {
+    try { if (fs.existsSync(tempBackupPath)) fs.unlinkSync(tempBackupPath); } catch { /* ignore */ }
+    try { if (fs.existsSync(tempDestPath)) fs.unlinkSync(tempDestPath); } catch { /* ignore */ }
+    throw err;
+  } finally {
+    srcDb.close();
+  }
+
+  try {
+    const checkDb = new DatabaseSync(tempDestPath);
+    try {
+      const checkRows = checkDb.prepare('PRAGMA quick_check').all();
+      const ok = checkRows.length === 1 && String(checkRows[0]?.quick_check || '').toLowerCase() === 'ok';
+      if (!ok) {
+        throw new Error(`旧库迁移完整性校验失败 (PRAGMA quick_check): ${JSON.stringify(checkRows)}`);
+      }
+    } finally {
+      checkDb.close();
+    }
+
+    if (!fs.existsSync(destDbPath)) {
+      fs.renameSync(tempDestPath, destDbPath);
+    } else {
+      fs.unlinkSync(tempDestPath);
+    }
+    return true;
+  } catch (err) {
+    try { if (fs.existsSync(tempDestPath)) fs.unlinkSync(tempDestPath); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
 function resolveTargetStore(explicitArg) {
   // 0. Explicit --data argument
   if (explicitArg && String(explicitArg).trim()) {
@@ -166,50 +698,67 @@ function resolveTargetStore(explicitArg) {
     };
   }
 
-  // 2. Electron settings.json custom dbDir (always prioritized over userData)
-  // 2. Collect effective DB candidates across both Prod & Dev app profiles (settings.dbDir prioritized per profile)
+  // 2. Unified ~/.pmbook (or PMBOOK_HOME)
+  const pmbookHome = getPmbookHome();
+  reconcilePendingDirMigrationCli(pmbookHome);
+
+  // 3. Read ~/.pmbook/config.json (fallback to settings.json if config.json missing)
+  const homeConfigPath = path.join(pmbookHome, 'config.json');
+  const homeSettingsPath = path.join(pmbookHome, 'settings.json');
+  const homeConfigured = fs.existsSync(homeConfigPath)
+    ? inspectConfiguredDbDir(homeConfigPath, 'PM Book (~/.pmbook)')
+    : inspectConfiguredDbDir(homeSettingsPath, 'PM Book (~/.pmbook)');
+  if (homeConfigured) {
+    return {
+      dbPath: homeConfigured.dbPath,
+      pmbookHome,
+      source: homeConfigured.source,
+      exists: homeConfigured.exists,
+      dirExists: Boolean(homeConfigured.dirExists),
+      unavailable: Boolean(homeConfigured.unavailable),
+      configuredDir: homeConfigured.configuredDir,
+      ambiguous: false,
+      candidates: [
+        {
+          appName: homeConfigured.appName,
+          dbPath: homeConfigured.dbPath,
+          source: homeConfigured.source,
+          exists: homeConfigured.exists,
+          unavailable: Boolean(homeConfigured.unavailable),
+        },
+      ],
+      warning: homeConfigured.unavailable ? formatUnavailableWarning(homeConfigured) : null,
+    };
+  }
+
+  // 4. Existing ~/.pmbook/pmbook.db
+  const homeDbPath = path.join(pmbookHome, DB_FILENAME);
+  if (fs.existsSync(homeDbPath)) {
+    return {
+      dbPath: homeDbPath,
+      pmbookHome,
+      source: 'pmbook-home',
+      exists: true,
+      ambiguous: false,
+      candidates: [],
+      warning: null,
+    };
+  }
+
+  // 5. Legacy Electron AppData compatibility & auto-migration detection
   const baseDirs = getDefaultBaseDirs();
   const configuredCandidates = [];
   const existingDefaultCandidates = [];
 
   for (const { name, dir } of baseDirs) {
     const settingsPath = path.join(dir, 'settings.json');
-    let profileHasCustomDir = false;
-    if (fs.existsSync(settingsPath)) {
-      try {
-        const settingsStat = fs.statSync(settingsPath);
-        const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-        const rawDbDir = typeof parsed?.dbDir === 'string' ? parsed.dbDir.trim() : '';
-        if (rawDbDir) {
-          profileHasCustomDir = true;
-          const configuredDir = path.resolve(rawDbDir);
-          const candidateDbPath = path.join(configuredDir, DB_FILENAME);
-          const dbExists = fs.existsSync(candidateDbPath);
-          let parentDirExists = false;
-          try {
-            const parentDir = path.dirname(candidateDbPath);
-            parentDirExists = fs.existsSync(parentDir) && fs.statSync(parentDir).isDirectory();
-          } catch {
-            // Unreachable parent directory stays marked dirExists = false
-          }
-          configuredCandidates.push({
-            appName: name,
-            settingsMtimeMs: settingsStat.mtimeMs,
-            mtimeMs: dbExists ? getFileMtimeWithWal(candidateDbPath) : settingsStat.mtimeMs,
-            dbPath: candidateDbPath,
-            configuredDir,
-            exists: dbExists,
-            dirExists: parentDirExists,
-            unavailable: !dbExists,
-            source: `settings.dbDir (${name})`,
-          });
-        }
-      } catch {
-        // Skip unreadable or malformed settings.json in this profile
-      }
-    }
-
-    if (!profileHasCustomDir) {
+    const configPath = path.join(dir, 'config.json');
+    const configured = fs.existsSync(settingsPath)
+      ? inspectConfiguredDbDir(settingsPath, name)
+      : inspectConfiguredDbDir(configPath, name);
+    if (configured) {
+      configuredCandidates.push(configured);
+    } else {
       const dbPath = path.join(dir, DB_FILENAME);
       if (fs.existsSync(dbPath)) {
         existingDefaultCandidates.push({
@@ -227,7 +776,7 @@ function resolveTargetStore(explicitArg) {
   const allActive = [...configuredCandidates, ...existingDefaultCandidates];
   const uniqueMap = new Map();
   for (const c of allActive) {
-    const norm = process.platform === 'darwin' || process.platform === 'win32' ? c.dbPath.toLowerCase() : c.dbPath;
+    const norm = normalizeComparePath(c.dbPath);
     if (!uniqueMap.has(norm)) uniqueMap.set(norm, c);
   }
   const uniqueCandidates = [...uniqueMap.values()];
@@ -236,53 +785,74 @@ function resolveTargetStore(explicitArg) {
     configuredCandidates.sort((a, b) => b.settingsMtimeMs - a.settingsMtimeMs);
     const chosen = configuredCandidates[0];
     const ambiguous = uniqueCandidates.length > 1;
-    const warning = chosen.unavailable
-      ? chosen.dirExists
-        ? `[pmbook] 错误：${chosen.appName} 在 settings.json 中配置了自定义目录 ${chosen.configuredDir}，但其中未找到 ${DB_FILENAME}（已阻止自动新建空库或回退旧库；请确认挂载盘或显式传 --data）`
-        : `[pmbook] 错误：${chosen.appName} 在 settings.json 中配置了自定义目录 ${chosen.configuredDir}，但该目录当前不存在或不可访问（已阻止静默回退到旧默认库）`
-      : ambiguous
-        ? `[pmbook] 注意：检测到多个活动数据库（${uniqueCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选 ${chosen.appName}，写入命令需显式传 --data 或设置 PMBOOK_DATA`
-        : null;
+    if (chosen.unavailable || ambiguous) {
+      const warning = chosen.unavailable
+        ? formatUnavailableWarning(chosen)
+        : `[pmbook] 注意：检测到多个活动数据库（${uniqueCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选 ${chosen.appName}，写入命令需显式传 --data 或设置 PMBOOK_DATA`;
+      return {
+        dbPath: chosen.dbPath,
+        pmbookHome,
+        source: chosen.source,
+        exists: chosen.exists,
+        dirExists: Boolean(chosen.dirExists),
+        unavailable: Boolean(chosen.unavailable),
+        configuredDir: chosen.configuredDir,
+        ambiguous,
+        candidates: uniqueCandidates.map((c) => ({
+          appName: c.appName,
+          dbPath: c.dbPath,
+          source: c.source,
+          exists: c.exists,
+          unavailable: Boolean(c.unavailable),
+        })),
+        warning,
+      };
+    }
     return {
-      dbPath: chosen.dbPath,
-      source: chosen.source,
-      exists: chosen.exists,
-      dirExists: Boolean(chosen.dirExists),
-      unavailable: Boolean(chosen.unavailable),
-      configuredDir: chosen.configuredDir,
-      ambiguous,
-      candidates: uniqueCandidates.map((c) => ({
-        appName: c.appName,
-        dbPath: c.dbPath,
-        source: c.source,
-        exists: c.exists,
-        unavailable: Boolean(c.unavailable),
-      })),
-      warning,
+      dbPath: homeDbPath,
+      pmbookHome,
+      legacyDbPath: chosen.dbPath,
+      needsLegacyMigration: true,
+      source: `pmbook-home (migrate from ${chosen.source})`,
+      exists: false,
+      ambiguous: false,
+      candidates: [{ appName: chosen.appName, dbPath: chosen.dbPath, source: chosen.source, exists: true }],
+      warning: null,
     };
   }
 
   if (existingDefaultCandidates.length > 0) {
     existingDefaultCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const chosen = existingDefaultCandidates[0];
-    const ambiguous = existingDefaultCandidates.length > 1;
-    const warning = ambiguous
-      ? `[pmbook] 注意：检测到多个候选数据库（${existingDefaultCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选最近修改库，写入命令需显式传 --data 或设置 PMBOOK_DATA`
-      : null;
+    const ambiguous = uniqueCandidates.length > 1;
+    if (ambiguous) {
+      return {
+        dbPath: chosen.dbPath,
+        pmbookHome,
+        source: chosen.source,
+        exists: true,
+        ambiguous: true,
+        candidates: uniqueCandidates.map((c) => ({ appName: c.appName, dbPath: c.dbPath, source: c.source, exists: true })),
+        warning: `[pmbook] 注意：检测到多个候选数据库（${uniqueCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选最近修改库，写入命令需显式传 --data 或设置 PMBOOK_DATA`,
+      };
+    }
     return {
-      dbPath: chosen.dbPath,
-      source: chosen.source,
-      exists: true,
-      ambiguous,
-      candidates: existingDefaultCandidates.map((c) => ({ appName: c.appName, dbPath: c.dbPath, source: c.source, exists: true })),
-      warning,
+      dbPath: homeDbPath,
+      pmbookHome,
+      legacyDbPath: chosen.dbPath,
+      needsLegacyMigration: true,
+      source: `pmbook-home (migrate from ${chosen.source})`,
+      exists: false,
+      ambiguous: false,
+      candidates: [{ appName: chosen.appName, dbPath: chosen.dbPath, source: chosen.source, exists: true }],
+      warning: null,
     };
   }
 
-  const fallback = baseDirs[0];
   return {
-    dbPath: path.join(fallback.dir, DB_FILENAME),
-    source: `default (${fallback.name})`,
+    dbPath: homeDbPath,
+    pmbookHome,
+    source: 'pmbook-home-default',
     exists: false,
     ambiguous: false,
     candidates: [],
@@ -305,10 +875,591 @@ const SCHEMA_DDL = `
   CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS milestones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', target_date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '未开始', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS risks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT '中', status TEXT NOT NULL DEFAULT '开放', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS mention_todos (id TEXT PRIMARY KEY, person_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
 `;
+
+function normalizeWorkItemTypeInput(rawType) {
+  assertOneOf(rawType, VALID_WORK_ITEM_TYPES, '--type');
+  if (rawType === '专项') return { type: '需求', legacyType: '专项', riskFlag: false };
+  if (rawType === '问题' || rawType === '风险') return { type: '任务', legacyType: rawType, riskFlag: true };
+  if (rawType === '行动项') return { type: '任务', legacyType: '行动项', riskFlag: false };
+  return { type: rawType, legacyType: undefined, riskFlag: false };
+}
+
+function normalizeWorkItemV2(raw) {
+  let canonicalType = raw.type === '需求' ? '需求' : '任务';
+  let legacyType = raw.legacyType;
+  let riskFlag = raw.riskFlag;
+
+  if (raw.type === '专项') {
+    canonicalType = '需求';
+    legacyType = legacyType || '专项';
+  } else if (raw.type === '问题' || raw.type === '风险') {
+    canonicalType = '任务';
+    legacyType = legacyType || raw.type;
+    if (riskFlag === undefined) riskFlag = true;
+  } else if (raw.type === '行动项') {
+    canonicalType = '任务';
+    legacyType = legacyType || '行动项';
+  } else if (raw.type !== '需求' && raw.type !== '任务') {
+    canonicalType = '任务';
+    legacyType = legacyType || String(raw.type || '');
+  }
+
+  const dueDate =
+    raw.dueDate !== undefined
+      ? raw.dueDate
+      : isStrictYmd(String(raw.endDate || '').slice(0, 10))
+        ? String(raw.endDate).slice(0, 10)
+        : isStrictYmd(String(raw.plannedAt || '').slice(0, 10))
+          ? String(raw.plannedAt).slice(0, 10)
+          : '';
+
+  const parentId = raw.parentId ?? null;
+  const contractId = raw.contractId ?? raw.contractRef?.contractId ?? '';
+  const contractModuleId = raw.contractModuleId ?? '';
+  const attributionMode =
+    raw.attributionMode === 'inherit' || raw.attributionMode === 'unassigned' || raw.attributionMode === 'custom'
+      ? raw.attributionMode
+      : undefined;
+  const contractScope =
+    raw.contractScope === 'in' || raw.contractScope === 'out' ? raw.contractScope : undefined;
+  const rest = { ...raw };
+  delete rest.contractScope;
+  delete rest.attributionMode;
+
+  return {
+    ...rest,
+    type: canonicalType,
+    ...(legacyType ? { legacyType } : {}),
+    parentId,
+    dueDate,
+    ...(attributionMode ? { attributionMode } : {}),
+    contractId,
+    contractModuleId,
+    ...(contractScope ? { contractScope } : {}),
+    riskFlag: Boolean(riskFlag),
+    relatedProjectIds: Array.isArray(raw.relatedProjectIds) ? raw.relatedProjectIds : [],
+    sources: Array.isArray(raw.sources) ? raw.sources : [],
+    actions: Array.isArray(raw.actions) ? raw.actions : [],
+    activities: Array.isArray(raw.activities) ? raw.activities : [],
+    fileIds: Array.isArray(raw.fileIds) ? raw.fileIds : [],
+  };
+}
+
+function normalizeContractV2(raw) {
+  return {
+    ...raw,
+    modules: Array.isArray(raw.modules)
+      ? raw.modules.map((m) => ({
+          ...m,
+          contractId: m.contractId || raw.id,
+          parentId: m.parentId ?? null,
+          code: String(m.code ?? '').trim(),
+          ...(m.codeSource === 'explicit' || m.codeSource === 'auto' ? { codeSource: m.codeSource } : {}),
+          name: String(m.name ?? '').trim(),
+          scope: m.scope === 'out' ? 'out' : 'in',
+        }))
+      : [],
+    clauses: Array.isArray(raw.clauses) ? raw.clauses : [],
+    installments: Array.isArray(raw.installments) ? raw.installments : [],
+  };
+}
+
+function canSetParent(nodes, nodeId, candidateParentId) {
+  if (!candidateParentId) return true;
+  if (nodeId === candidateParentId) return false;
+  const parentById = new Map();
+  for (const n of nodes) parentById.set(n.id, n.parentId ?? null);
+  if (!parentById.has(candidateParentId)) return false;
+
+  const visited = new Set([nodeId]);
+  let cursor = candidateParentId;
+  while (cursor) {
+    if (visited.has(cursor)) return false;
+    visited.add(cursor);
+    cursor = parentById.get(cursor) ?? null;
+  }
+  return true;
+}
+
+function canSetWorkItemParent(allItems, itemId, candidateParentId) {
+  if (!candidateParentId) return { ok: true };
+  const parent = allItems.find((w) => w.id === candidateParentId);
+  if (!parent) return { ok: false, reason: `未找到上级需求: ${candidateParentId}` };
+  if (parent.type !== '需求') {
+    return { ok: false, reason: `上级事项 ${candidateParentId} 类型为「${parent.type}」，只有「需求」才能挂载下级子项` };
+  }
+  if (!canSetParent(allItems, itemId, candidateParentId)) {
+    return { ok: false, reason: '不能将自身或下级节点设为父需求（已拦截循环嵌套）' };
+  }
+  return { ok: true };
+}
+
+function flattenHierarchyTree(nodes, getLabel) {
+  const byId = new Map();
+  for (const n of nodes) byId.set(n.id, n);
+
+  const childrenMap = new Map();
+  for (const n of nodes) {
+    const rawParent = n.parentId ?? null;
+    const effectiveParent =
+      rawParent && byId.has(rawParent) && canSetParent(nodes, n.id, rawParent) ? rawParent : null;
+    const list = childrenMap.get(effectiveParent) ?? [];
+    list.push(n);
+    childrenMap.set(effectiveParent, list);
+  }
+
+  const out = [];
+  const visited = new Set();
+
+  function dfs(parentId, depth, ancestorNames) {
+    const list = childrenMap.get(parentId) ?? [];
+    for (const item of list) {
+      if (visited.has(item.id)) continue;
+      visited.add(item.id);
+      const kids = childrenMap.get(item.id) ?? [];
+      const label = getLabel(item);
+      const nextPath = [...ancestorNames, label];
+      out.push({
+        node: item,
+        depth,
+        hasChildren: kids.length > 0,
+        childCount: kids.length,
+        pathNames: nextPath,
+      });
+      if (kids.length > 0) {
+        dfs(item.id, depth + 1, nextPath);
+      }
+    }
+  }
+
+  dfs(null, 0, []);
+
+  for (const n of nodes) {
+    if (!visited.has(n.id)) {
+      visited.add(n.id);
+      out.push({
+        node: n,
+        depth: 0,
+        hasChildren: false,
+        childCount: 0,
+        pathNames: [getLabel(n)],
+      });
+    }
+  }
+  return out;
+}
+
+function findContractAndModule(contracts, contractId, moduleId) {
+  let targetContract = null;
+  let targetModule = null;
+
+  if (contractId) {
+    targetContract = contracts.find((c) => c.id === contractId) ?? null;
+  }
+  if (moduleId) {
+    if (targetContract) {
+      targetModule = (targetContract.modules ?? []).find((m) => m.id === moduleId) ?? null;
+    }
+    if (!targetModule) {
+      for (const c of contracts) {
+        const hit = (c.modules ?? []).find((m) => m.id === moduleId);
+        if (hit) {
+          targetContract = c;
+          targetModule = hit;
+          break;
+        }
+      }
+    }
+  }
+
+  const moduleAncestors = [];
+  if (targetContract && targetModule) {
+    const modMap = new Map();
+    for (const m of targetContract.modules ?? []) modMap.set(m.id, m);
+    const seen = new Set();
+    let cur = targetModule;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      moduleAncestors.unshift(cur);
+      cur = cur.parentId ? modMap.get(cur.parentId) : undefined;
+    }
+  }
+
+  return { contract: targetContract, module: targetModule, moduleAncestors };
+}
+
+function resolveItemAttribution(item, itemById, contracts) {
+  const visited = new Set();
+  let cur = item;
+  let contractId = '';
+  let contractModuleId = '';
+  let explicitScope;
+
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    if (cur.attributionMode === 'unassigned') {
+      if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
+        explicitScope = cur.contractScope;
+      }
+      break;
+    }
+    if (!contractModuleId && cur.contractModuleId) {
+      contractModuleId = cur.contractModuleId;
+    }
+    if (!contractId && (cur.contractId || cur.contractRef?.contractId)) {
+      contractId = cur.contractId || cur.contractRef?.contractId || '';
+    }
+    if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
+      explicitScope = cur.contractScope;
+    }
+    cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
+  }
+
+  const { contract, module } = findContractAndModule(contracts, contractId, contractModuleId);
+  const resolvedContractId = contract?.id ?? contractId;
+  const resolvedModuleId = module?.id ?? '';
+  const resolvedScope =
+    explicitScope ?? module?.scope ?? (resolvedModuleId || resolvedContractId ? 'in' : 'out');
+
+  return {
+    projectId: item.projectId,
+    contractId: resolvedContractId,
+    contractModuleId: resolvedModuleId,
+    contractScope: resolvedScope,
+  };
+}
+
+function resolveWorklogAttribution(wl, itemById, contracts) {
+  const linkedItem = wl.itemId ? itemById.get(wl.itemId) : undefined;
+  const inherited = linkedItem
+    ? resolveItemAttribution(linkedItem, itemById, contracts)
+    : { projectId: wl.projectId, contractId: '', contractModuleId: '', contractScope: 'out' };
+
+  const projectId = wl.projectId || inherited.projectId;
+
+  if (wl.attributionMode === 'unassigned') {
+    return {
+      projectId,
+      contractId: '',
+      contractModuleId: '',
+      contractScope: wl.contractScope === 'in' ? 'in' : 'out',
+    };
+  }
+
+  if (wl.attributionMode === 'custom' || (wl.attributionMode === undefined && Boolean(wl.contractModuleId))) {
+    const { contract, module } = findContractAndModule(contracts, wl.contractId || inherited.contractId, wl.contractModuleId);
+    const finalContractId = contract?.id ?? wl.contractId ?? '';
+    const finalModuleId = module?.id ?? '';
+    const inheritedSameModuleScope =
+      wl.attributionMode === undefined && linkedItem && inherited.contractModuleId === finalModuleId
+        ? inherited.contractScope
+        : undefined;
+    const finalScope =
+      wl.contractScope ?? inheritedSameModuleScope ?? module?.scope ?? (finalModuleId || finalContractId ? 'in' : 'out');
+    return {
+      projectId,
+      contractId: finalContractId,
+      contractModuleId: finalModuleId,
+      contractScope: finalScope,
+    };
+  }
+
+  const rawModuleId = inherited.contractModuleId;
+  const rawContractId = wl.contractId || inherited.contractId;
+  const { contract, module } = findContractAndModule(contracts, rawContractId, rawModuleId);
+  const finalContractId = contract?.id ?? rawContractId;
+  const finalModuleId = module?.id ?? '';
+  const finalScope =
+    wl.contractScope ?? (linkedItem ? inherited.contractScope : module?.scope ?? (finalContractId ? 'in' : 'out'));
+
+  return {
+    projectId,
+    contractId: finalContractId,
+    contractModuleId: finalModuleId,
+    contractScope: finalScope,
+  };
+}
+
+function computeHierarchyRollup({ worklogs, workItems, contracts }) {
+  const itemById = new Map();
+  for (const w of workItems) itemById.set(w.id, w);
+
+  const moduleDirect = new Map();
+  let totalHours = 0;
+  let plannedHours = 0;
+  let inContractHours = 0;
+  let outContractHours = 0;
+  let unassignedModuleHours = 0;
+
+  const seenLogIds = new Set();
+  for (const wl of worklogs) {
+    if (!wl || seenLogIds.has(wl.id)) continue;
+    seenLogIds.add(wl.id);
+    const hrs = typeof wl.hours === 'number' && Number.isFinite(wl.hours) && wl.hours > 0 ? wl.hours : 0;
+    if (hrs <= 0) continue;
+
+    if (wl.entryType === 'planned' || wl.entryType === 'prefill') {
+      plannedHours += hrs;
+      continue;
+    }
+
+    totalHours += hrs;
+    const attr = resolveWorklogAttribution(wl, itemById, contracts);
+    if (attr.contractScope === 'in') inContractHours += hrs;
+    else outContractHours += hrs;
+
+    if (attr.contractModuleId) {
+      const mPrev = moduleDirect.get(attr.contractModuleId) ?? { hours: 0, count: 0 };
+      moduleDirect.set(attr.contractModuleId, { hours: mPrev.hours + hrs, count: mPrev.count + 1 });
+    } else {
+      unassignedModuleHours += hrs;
+    }
+  }
+
+  const allModules = [];
+  for (const c of contracts) {
+    for (const m of c.modules ?? []) allModules.push(m);
+  }
+  const modById = new Map();
+  for (const m of allModules) modById.set(m.id, m);
+
+  const modChildren = new Map();
+  for (const m of allModules) {
+    if (m.parentId && modById.has(m.parentId) && canSetParent(allModules, m.id, m.parentId)) {
+      const arr = modChildren.get(m.parentId) ?? [];
+      arr.push(m.id);
+      modChildren.set(m.parentId, arr);
+    }
+  }
+
+  const byModuleId = new Map();
+  const visitingMods = new Set();
+  function calcModBucket(id) {
+    const cached = byModuleId.get(id);
+    if (cached) return cached;
+    const direct = moduleDirect.get(id) ?? { hours: 0, count: 0 };
+    if (visitingMods.has(id)) {
+      return { directHours: direct.hours, descendantHours: 0, cumulativeHours: direct.hours, directLogCount: direct.count };
+    }
+    visitingMods.add(id);
+    let desc = 0;
+    for (const cid of modChildren.get(id) ?? []) {
+      desc += calcModBucket(cid).cumulativeHours;
+    }
+    visitingMods.delete(id);
+    const bucket = {
+      directHours: direct.hours,
+      descendantHours: desc,
+      cumulativeHours: direct.hours + desc,
+      directLogCount: direct.count,
+    };
+    byModuleId.set(id, bucket);
+    return bucket;
+  }
+  for (const m of allModules) calcModBucket(m.id);
+
+  return {
+    totalHours,
+    plannedHours,
+    inContractHours,
+    outContractHours,
+    unassignedModuleHours,
+    byModuleId,
+  };
+}
+
+function sanitizeFolderSegment(raw, fallback = '未命名') {
+  const cleaned = String(raw ?? '')
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '');
+  return (cleaned || fallback).slice(0, 48);
+}
+
+function normalizeBoundFolderPath(rawPath) {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed) return '';
+  if (/^\\\\/.test(trimmed)) {
+    return `//${trimmed.slice(2).replace(/\\+/g, '/').replace(/\/+$/g, '')}`;
+  }
+  const slashNormalized = trimmed.replace(/\\+/g, '/');
+  if (slashNormalized.startsWith('/')) {
+    return `/${slashNormalized.replace(/^\/+/, '').replace(/\/+$/g, '')}`;
+  }
+  if (/^[A-Za-z]:\//.test(slashNormalized)) {
+    return slashNormalized.replace(/\/+$/g, '');
+  }
+  return slashNormalized.replace(/^\/+|\/+$/g, '');
+}
+
+function computeExpectedWorkItemRelativeDir(item, itemById, contracts) {
+  if (item.boundFolderPath && item.boundFolderPath.trim()) {
+    return normalizeBoundFolderPath(item.boundFolderPath);
+  }
+
+  const itemChain = [];
+  const seen = new Set();
+  let cur = item;
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    itemChain.unshift(cur);
+    cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
+  }
+
+  const leafSeg = sanitizeFolderSegment(`${item.id} ${item.title}`, item.id);
+  let workSegs;
+  if (itemChain.length <= 1) {
+    workSegs = [leafSeg];
+  } else if (itemChain.length === 2) {
+    workSegs = [sanitizeFolderSegment(itemChain[0].title, itemChain[0].id), leafSeg];
+  } else {
+    const rootItem = itemChain[0];
+    const immediateParent = itemChain[itemChain.length - 2];
+    workSegs = [
+      sanitizeFolderSegment(rootItem.title, rootItem.id),
+      sanitizeFolderSegment(immediateParent.title, immediateParent.id),
+      leafSeg,
+    ];
+  }
+
+  const attr = resolveItemAttribution(item, itemById, contracts);
+  const { contract, moduleAncestors } = findContractAndModule(contracts, attr.contractId, attr.contractModuleId);
+
+  if (contract && moduleAncestors.length > 0) {
+    const contractSeg = sanitizeFolderSegment(contract.name, contract.id);
+    const maxSegLen = moduleAncestors.length > 5 ? 28 : 48;
+    const modSegs = moduleAncestors.map((m) =>
+      sanitizeFolderSegment(m.code ? `${m.code} ${m.name}` : m.name, m.id).slice(0, maxSegLen)
+    );
+    return ['04 工作记录', contractSeg, ...modSegs, ...workSegs].join('/');
+  }
+
+  return ['04 工作记录', '未关联合同模块的工作', ...workSegs].join('/');
+}
+
+function displayExplicitMentions(text, people) {
+  return String(text).replace(/@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)\(([^()\s]+)\)/g, (whole, _name, id) => {
+    const person = (people || []).find((entry) => entry.id === id);
+    return person ? `@${String(person.name || '').trim()}` : whole;
+  });
+}
+
+// Resolve only complete mention tokens, never a prefix of an email or a longer
+// word. New identities remain in memory until the business mutation commits.
+function prepareCliMentionText(ctx, input) {
+  const people = ctx.data.people;
+  if (!ctx.pendingTemporaryPeople) ctx.pendingTemporaryPeople = [];
+  if (!ctx.pendingTemporaryNames) ctx.pendingTemporaryNames = new Map();
+  return String(input || '').replace(/(^|[^a-zA-Z0-9._%+-])@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]{1,80})(?:\(([^()\s]+)\))?(?=$|[\s@，。；、,.;:：!！?？()（）[\]【】"'<>])/g, (whole, prefix, name, rawSuffix, offset, source) => {
+    if (/^@[^\s@]+\.[A-Za-z]{2,}(?:\b|$)/.test(source.slice(offset + prefix.length))) return whole;
+    const explicitId = rawSuffix && /^U-[\w.-]+$/.test(rawSuffix) ? rawSuffix : '';
+    const suffix = rawSuffix && !explicitId ? `(${rawSuffix})` : '';
+    if (explicitId) {
+      const existing = people.find((person) => person.id === explicitId);
+      if (existing) return whole;
+      if (!/^U-TMP-[a-f0-9]{32}$/i.test(explicitId)) throw new Error(`提及的人员 ID 不存在: ${explicitId}`);
+      const person = { id: explicitId, name, short: name.slice(0, 1), title: '', dept: '', capacityHours: 0, external: true, temporary: true, tags: [] };
+      people.push(person);
+      ctx.pendingTemporaryPeople.push(person);
+      ctx.pendingTemporaryNames.set(name.toLocaleLowerCase(), person);
+      return whole;
+    }
+    const key = name.toLocaleLowerCase();
+    const pending = ctx.pendingTemporaryNames.get(key);
+    if (pending) return `${prefix}@${name}(${pending.id})${suffix}`;
+    const matches = people.filter((person) => {
+      if (person.temporary) return false;
+      const full = String(person.name || '').trim();
+      const short = full.split(/\s+/)[0]?.replace(/[（(].*$/, '').trim() || '';
+      return [full, short, person.id, String(person.short || '').length >= 2 ? person.short : '']
+        .some((token) => String(token || '').toLocaleLowerCase() === key);
+    });
+    if (matches.length > 1) throw new Error(`“@${name}”匹配多位人员，请使用 @姓名(U-ID) 指定身份`);
+    if (matches.length === 1) return `${prefix}@${name}(${matches[0].id})${suffix}`;
+    // Do not turn a known person's name with an unseparated suffix into a new person.
+    const resemblesPrefix = people.some((person) => {
+      if (person.temporary) return false;
+      const full = String(person.name || '').trim().toLocaleLowerCase();
+      const short = full.split(/\s+/)[0]?.replace(/[（(].*$/, '').trim() || '';
+      return Boolean((full && key.startsWith(full)) || (short && key.startsWith(short)));
+    });
+    if (resemblesPrefix) return whole;
+    const person = { id: `U-TMP-${crypto.randomBytes(16).toString('hex')}`, name, short: name.slice(0, 1), title: '', dept: '', capacityHours: 0, external: true, temporary: true, tags: [] };
+    people.push(person);
+    ctx.pendingTemporaryPeople.push(person);
+    ctx.pendingTemporaryNames.set(key, person);
+    return `${prefix}@${name}(${person.id})${suffix}`;
+  });
+}
+
+function extractMentionedPersonIds(text, people) {
+  if (!text || !text.includes('@') || !Array.isArray(people) || people.length === 0) return [];
+  const candidates = [];
+  for (const p of people) {
+    const fullName = String(p.name || '').trim();
+    const firstPart = fullName.split(/\s+/)[0]?.replace(/[（(].*$/, '').trim() || '';
+    const shortName = String(p.short || '').trim();
+    if (fullName) candidates.push({ token: fullName, personId: p.id });
+    if (firstPart && firstPart !== fullName) candidates.push({ token: firstPart, personId: p.id });
+    if (shortName && shortName.length >= 2 && shortName !== firstPart) {
+      candidates.push({ token: shortName, personId: p.id });
+    }
+    if (p.id) candidates.push({ token: p.id, personId: p.id });
+  }
+  candidates.sort((a, b) => b.token.length - a.token.length);
+
+  const found = [];
+  const mentionRegex = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)(?:\(([^()\s]+)\))?/g;
+  let m = mentionRegex.exec(text);
+  while (m !== null) {
+    const seg = m[1];
+    const explicitId = m[2] && (/^U-[\w.-]+$/.test(m[2]) || people.some((person) => person.id === m[2])) ? m[2] : '';
+    const matches = explicitId
+      ? candidates.filter((c) => c.personId === explicitId)
+      : candidates.filter((c) => seg === c.token);
+    const longest = matches[0]?.token.length ?? 0;
+    const ids = [...new Set(matches.filter((c) => explicitId || c.token.length === longest).map((c) => c.personId))];
+    // Ambiguous plain names cannot identify a person; selected mentions carry stable IDs.
+    if (ids.length === 1 && !found.includes(ids[0])) found.push(ids[0]);
+    m = mentionRegex.exec(text);
+  }
+  return found;
+}
+
+function addMentionParticipants(item, ids) {
+  if (!item || !ids.length) return;
+  item.participantIds = [...new Set([...(item.participantIds || []), ...ids.filter(Boolean)])];
+  item.mentionParticipantsMigrated = true;
+}
+
+function migrateItemMentionParticipants(data, item) {
+  if (!item || item.mentionParticipantsMigrated) return;
+  const people = data.people || [];
+  const known = new Set(people.map((person) => person.id));
+  const ids = new Set(extractMentionedPersonIds([item.titleMentionText || item.title, item.summary].filter(Boolean).join('\n'), people));
+  for (const activity of item.activities || []) {
+    for (const id of extractMentionedPersonIds(activity.text || '', people)) ids.add(id);
+    for (const id of activity.mentions || []) if (known.has(id)) ids.add(id);
+  }
+  for (const todo of data.mentionTodos || []) {
+    if (todo.targetItemId === item.id && known.has(todo.personId)) ids.add(todo.personId);
+  }
+  addMentionParticipants(item, [...ids]);
+}
+
+function syncCliMentionSource(data, { text, targetItemId }) {
+  const item = (data.workItems || []).find((entry) => entry.id === targetItemId);
+  migrateItemMentionParticipants(data, item);
+  addMentionParticipants(item, extractMentionedPersonIds(text, data.people || []));
+  return { changed: [], deleted: [], item };
+}
 
 function createEmptyData() {
   return {
+    workspaceUid: '',
     projects: [],
     people: [{ id: 'U-ME', name: '我自己', short: '我', title: '项目经理', dept: '项目管理', capacityHours: 40, tags: ['负责人'] }],
     workItems: [],
@@ -322,7 +1473,16 @@ function createEmptyData() {
     notes: [],
     milestones: [],
     risks: [],
-    workspaceConfig: null,
+    mentionTodos: [],
+    workspaceConfig: {
+      folderTemplates: [...PM_LIFECYCLE_FOLDERS],
+      rolePresets: ['项目经理', '项目负责人', '主管', '项目参与者', '技术顾问', '架构师', '产品经理', '交付经理', '测试负责人', '运维负责人', '业务对接人'],
+      workCategories: ['需求沟通', '方案设计', '开发实现', '测试验收', '会议协调', '项目管理', '运维支持'],
+      savedItemViews: [],
+      weeklyTargetHours: 40,
+      defaultAutoInitFolders: true,
+      holidays: {},
+    },
     hoursPerDay: 8,
     idSequences: {},
     theme: 'light',
@@ -355,6 +1515,69 @@ function plainTextToHtml(text) {
       `<p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`
     )
     .join('');
+}
+
+function addMentionSpans(html, people) {
+  return String(html).replace(/@([^\s<@]+)\((U-[\w.-]+)\)/g, (whole, _name, id) => {
+    const person = people.find((entry) => entry.id === id);
+    if (!person) return whole;
+    const display = String(person.name || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    return `<span class="pm-mention" data-person-id="${id}" contenteditable="false">@${display}</span>`;
+  });
+}
+
+function reportTextToHtml(text) {
+  const escaped = String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  return escaped ? `<p>${escaped.replace(/\r\n|\r|\n/g, '<br>')}</p>` : '';
+}
+
+function reportVersion(data, report) {
+  return crypto.createHash('sha256').update(`${data.workspaceUid || ''}\0${JSON.stringify(report)}`).digest('hex');
+}
+
+function reportProjectAssignment(report) {
+  if (Object.prototype.hasOwnProperty.call(report, 'reportProjectId')) {
+    return { projectId: typeof report.reportProjectId === 'string' ? report.reportProjectId : '', sourceProjectId: '', projectAssignment: 'explicit' };
+  }
+  const candidates = new Set();
+  const projectRefs = report.referenceIds?.projectIds;
+  if (projectRefs !== undefined) {
+    if (!Array.isArray(projectRefs) || projectRefs.some((id) => typeof id !== 'string' || !id.trim())) {
+      return { projectId: '', sourceProjectId: '', projectAssignment: 'unspecified' };
+    }
+    projectRefs.forEach((id) => candidates.add(id.trim()));
+  }
+  if (report.entries !== undefined) {
+    if (!Array.isArray(report.entries) || report.entries.some((entry) => !entry || typeof entry.projectId !== 'string' || !entry.projectId.trim())) {
+      return { projectId: '', sourceProjectId: '', projectAssignment: 'unspecified' };
+    }
+    report.entries.forEach((entry) => candidates.add(entry.projectId.trim()));
+  }
+  const sourceProjectId = candidates.size === 1 ? [...candidates][0] : '';
+  return { projectId: '', sourceProjectId, projectAssignment: sourceProjectId ? 'source' : 'unspecified' };
+}
+
+function reportView(data, report) {
+  return {
+    id: report.id,
+    kind: report.reportKind || report.kind || 'weekly',
+    title: report.reportTitle ?? report.period,
+    ...reportProjectAssignment(report),
+    tags: report.reportTags ?? [],
+    contentHtml: report.reportContentHtml ?? reportTextToHtml(report.markdown || report.summary || ''),
+    pinned: report.reportPinned ?? false,
+    createdAt: report.createdAt,
+    updatedAt: report.reportUpdatedAt ?? report.createdAt,
+    version: reportVersion(data, report),
+    originalSnapshot: report.isFreeReport && !report.markdown && !report.entries && !report.referenceIds ? null : {
+      period: report.period, markdown: report.markdown, summary: report.summary,
+      totalHours: report.totalHours, totalDays: report.totalDays, hoursPerDay: report.hoursPerDay,
+      entries: report.entries, referenceIds: report.referenceIds,
+      referenceRemapWarning: report.referenceRemapWarning,
+    },
+  };
 }
 
 function openSqliteDb(storePath, { write }) {
@@ -440,8 +1663,21 @@ function readSqliteContext(db, storePath) {
   for (const row of db.prepare("SELECT key, value FROM meta WHERE key LIKE 'seq:%'").all()) {
     idSequences[row.key.slice(4)] = Number(row.value) || 0;
   }
+  const contractsList = readRows('contracts').map(normalizeContractV2);
+  let maxMod = Number(idSequences.MOD || 0);
+  for (const c of contractsList) {
+    for (const m of c.modules || []) {
+      const mm = /^MOD-(\d+)$/.exec(String(m?.id || ''));
+      if (mm) maxMod = Math.max(maxMod, Number(mm[1]));
+    }
+  }
+  if (maxMod > 0) idSequences.MOD = maxMod;
   const revRow = db.prepare("SELECT value FROM meta WHERE key = 'revision'").get();
   const revision = Number(revRow?.value || '0') || 0;
+  const wsUidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
+  const workspaceUid = typeof wsUidRow?.value === 'string' ? wsUidRow.value.trim() : '';
+  const wsUidRotatedRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid_rotated'").get();
+  const workspaceUidRotated = wsUidRotatedRow?.value === '1';
 
   return {
     kind: 'sqlite',
@@ -451,19 +1687,22 @@ function readSqliteContext(db, storePath) {
     inTransaction: false,
     needsInitSeed: false,
     data: {
+      workspaceUid,
+      workspaceUidRotated,
       projects: readRows('projects'),
       people: readRows('people'),
-      workItems: readRows('work_items'),
+      workItems: readRows('work_items').map(normalizeWorkItemV2),
       signals: readRows('signals'),
       meetings: readRows('meetings'),
       files: readRows('files'),
-      contracts: readRows('contracts'),
+      contracts: contractsList,
       worklogs: readRows('worklogs'),
       reportSnapshots: readRows('report_snapshots'),
       notifications: readRows('notifications'),
       notes: readRows('notes'),
       milestones: readRows('milestones'),
       risks: readRows('risks'),
+      mentionTodos: readRows('mention_todos'),
       workspaceConfig,
       theme: ui.theme === 'dark' ? 'dark' : 'light',
       tabs: Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : createEmptyData().tabs,
@@ -498,6 +1737,18 @@ function loadStoreForCommand(storePath, isWriteCmd) {
   try {
     db.exec('BEGIN IMMEDIATE');
     db.exec(SCHEMA_DDL);
+    const pending = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
+    if (pending?.value) throw new Error('数据库目录迁移尚未完成，已阻止对目标库写入，请先恢复迁移。');
+    const migRow = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
+    if (
+      migRow?.value &&
+      String(migRow.value).trim() &&
+      normalizeComparePath(String(migRow.value).trim()) !== normalizeComparePath(storePath)
+    ) {
+      throw new Error(
+        `目标数据库已迁移至新位置（${String(migRow.value).trim()}），已阻止向旧目录副本写入，请重试命令以读取最新配置。`
+      );
+    }
     const ctx = readSqliteContext(db, storePath);
     ctx.inTransaction = true;
     ctx.needsInitSeed = !ctx.initialized;
@@ -591,6 +1842,13 @@ const SQLITE_TABLE_WRITERS = {
             payload = excluded.payload`,
     params: (nt, sortOrder) => [nt.id, nt.projectId || '', nt.pinned ? 1 : 0, nt.updatedAt || '', sortOrder, JSON.stringify(nt)],
   },
+  report_snapshots: {
+    defaultPosition: 'prepend',
+    sql: `INSERT INTO report_snapshots(id, period, sort_order, payload)
+          VALUES(?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET period = excluded.period, payload = excluded.payload`,
+    params: (report, sortOrder) => [report.id, report.period || '', sortOrder, JSON.stringify(report)],
+  },
   meetings: {
     defaultPosition: 'prepend',
     sql: `INSERT INTO meetings(id, project_id, sort_order, payload)
@@ -600,14 +1858,60 @@ const SQLITE_TABLE_WRITERS = {
             payload = excluded.payload`,
     params: (m, sortOrder) => [m.id, m.projectId || '', sortOrder, JSON.stringify(m)],
   },
+  contracts: {
+    defaultPosition: 'prepend',
+    sql: `INSERT INTO contracts(id, project_id, direction, sort_order, payload)
+          VALUES(?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            project_id = excluded.project_id,
+            direction = excluded.direction,
+            payload = excluded.payload`,
+    params: (c, sortOrder) => [c.id, c.projectId || '', c.direction || 'receivable', sortOrder, JSON.stringify(c)],
+  },
+  mention_todos: {
+    defaultPosition: 'prepend',
+    sql: `INSERT INTO mention_todos(id, person_id, project_id, status, sort_order, payload)
+          VALUES(?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            person_id = excluded.person_id,
+            project_id = excluded.project_id,
+            status = excluded.status,
+            payload = excluded.payload`,
+    params: (t, sortOrder) => [t.id, t.personId || '', t.projectId || '', t.status || 'pending', sortOrder, JSON.stringify(t)],
+  },
 };
 
 function commitSqliteMutation(ctx, tableWrites = {}) {
-  const { db, data } = ctx;
+  const { db, data, storePath } = ctx;
+  if (ctx.pendingTemporaryPeople?.length) {
+    const { people: explicitPeople, ...otherWrites } = tableWrites;
+    tableWrites = { people: [...(explicitPeople || []), ...ctx.pendingTemporaryPeople], ...otherWrites };
+  }
   const setMeta = db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   const startedHere = !ctx.inTransaction;
   if (startedHere) db.exec('BEGIN IMMEDIATE');
   try {
+    const pending = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
+    if (pending?.value) throw new Error('数据库目录迁移尚未完成，已阻止对目标库写入，请先恢复迁移。');
+    const migRow = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
+    if (
+      migRow?.value &&
+      String(migRow.value).trim() &&
+      (!storePath || normalizeComparePath(String(migRow.value).trim()) !== normalizeComparePath(storePath))
+    ) {
+      throw new Error(
+        `目标数据库已迁移至新位置（${String(migRow.value).trim()}），已阻止向旧目录副本写入，请重试命令以读取最新配置。`
+      );
+    }
+    if (startedHere && ctx.initialized && typeof data.workspaceUid === 'string' && data.workspaceUid.trim()) {
+      const curUidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
+      const curUid = typeof curUidRow?.value === 'string' ? curUidRow.value.trim() : '';
+      if (curUid && curUid !== data.workspaceUid.trim()) {
+        throw new Error(
+          `工作区实例身份已变更（当前数据库 ${curUid} 与待写入快照 ${data.workspaceUid.trim()} 不属于同一工作区，可能刚完成导入替换或清空重置），已拒绝跨工作区写入。`
+        );
+      }
+    }
     if (ctx.needsInitSeed) {
       const defaults = createEmptyData();
       const peopleWriter = SQLITE_TABLE_WRITERS.people;
@@ -651,9 +1955,22 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
       }
     }
 
-    if (Array.isArray(tableWrites.sequences)) {
+    const seqSet = new Set(Array.isArray(tableWrites.sequences) ? tableWrites.sequences : []);
+    if (Array.isArray(tableWrites.contracts) && tableWrites.contracts.length > 0) {
+      let maxMod = Number(data.idSequences?.MOD || 0);
+      for (const c of data.contracts || []) {
+        for (const m of c.modules || []) {
+          const mm = /^MOD-(\d+)$/.exec(String(m?.id || ''));
+          if (mm) maxMod = Math.max(maxMod, Number(mm[1]));
+        }
+      }
+      if (!data.idSequences) data.idSequences = {};
+      if (maxMod > 0) data.idSequences.MOD = maxMod;
+      seqSet.add('MOD');
+    }
+    if (seqSet.size > 0) {
       const getMetaStmt = db.prepare('SELECT value FROM meta WHERE key = ?');
-      for (const prefix of tableWrites.sequences) {
+      for (const prefix of seqSet) {
         const key = `seq:${prefix}`;
         const localVal = Number(data.idSequences?.[prefix] || 0);
         const currRow = getMetaStmt.get(key);
@@ -662,6 +1979,14 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
       }
     }
 
+    const wsUidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
+    if (!wsUidRow?.value || !String(wsUidRow.value).trim()) {
+      const generatedUid = `ws_${crypto.randomUUID()}`;
+      setMeta.run('workspace_uid', generatedUid);
+      data.workspaceUid = generatedUid;
+    } else {
+      data.workspaceUid = String(wsUidRow.value).trim();
+    }
     setMeta.run('updated_at', new Date().toISOString());
     const revRow = db.prepare("SELECT value FROM meta WHERE key = 'revision'").get();
     const nextRevision = (Number(revRow?.value || '0') || 0) + 1;
@@ -670,6 +1995,7 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
     ctx.inTransaction = false;
     ctx.initialized = true;
     ctx.needsInitSeed = false;
+    ctx.pendingTemporaryPeople = [];
     data.revision = nextRevision;
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch { /* ignore secondary rollback error */ }
@@ -717,12 +2043,17 @@ function parseArgs(argv) {
     owner: 'U-ME',
     person: 'U-ME',
     date: todayLocalStr(),
+    time: null,
     hours: null,
     note: null,
     text: null,
     from: null,
     to: null,
     item: '',
+    meeting: '',
+    occurrence: '',
+    frequency: '',
+    until: '',
     reason: '',
     dept: '项目组',
     role: '项目经理',
@@ -736,11 +2067,18 @@ function parseArgs(argv) {
     start: null,
     end: null,
     content: null,
+    'content-file': null,
+    'if-version': null,
     tags: null,
     range: 'week',
     budget: null,
     category: null,
     'entry-type': null,
+    parent: null,
+    contract: null,
+    module: null,
+    scope: null,
+    risk: null,
     actor: 'CLI',
     source: 'cli',
   };
@@ -761,12 +2099,17 @@ function parseArgs(argv) {
     '--owner',
     '--person',
     '--date',
+    '--time',
     '--hours',
     '--note',
     '--text',
     '--from',
     '--to',
     '--item',
+    '--meeting',
+    '--occurrence',
+    '--frequency',
+    '--until',
     '--reason',
     '--dept',
     '--role',
@@ -780,11 +2123,17 @@ function parseArgs(argv) {
     '--start',
     '--end',
     '--content',
+    '--content-file',
+    '--if-version',
     '--tags',
     '--range',
     '--budget',
     '--category',
     '--entry-type',
+    '--parent',
+    '--contract',
+    '--module',
+    '--scope',
     '--actor',
     '--source',
   ]);
@@ -795,7 +2144,20 @@ function parseArgs(argv) {
     if (arg === '--json') flags.json = true;
     else if (arg === '--all') flags.all = true;
     else if (arg === '--help' || arg === '-h') flags.help = true;
-    else if (arg.startsWith('--')) {
+    else if (arg === '--risk' || arg.startsWith('--risk=')) {
+      provided.add('risk');
+      if (arg.startsWith('--risk=')) {
+        flags.risk = arg.slice('--risk='.length);
+      } else {
+        const nextArg = argv[i + 1];
+        if (nextArg !== undefined && /^(true|false|1|0)$/i.test(String(nextArg).trim())) {
+          flags.risk = nextArg;
+          i += 1;
+        } else {
+          flags.risk = 'true';
+        }
+      }
+    } else if (arg.startsWith('--')) {
       const eq = arg.indexOf('=');
       const key = eq >= 0 ? arg.slice(0, eq) : arg;
       if (!valueFlags.has(key)) throw new Error(`未知参数: ${key}`);
@@ -822,6 +2184,71 @@ function assertOneOf(val, allowed, flagName) {
   return val;
 }
 
+function parseBooleanFlag(val, flagName) {
+  if (typeof val === 'boolean') return val;
+  const clean = String(val ?? '').trim().toLowerCase();
+  if (clean === 'true' || clean === '1') return true;
+  if (clean === 'false' || clean === '0') return false;
+  throw new Error(`无效参数 ${flagName}: ${val}（须为 true|false）`);
+}
+
+function resolveContractModulePatch(data, flags, provided, existing = {}) {
+  const contracts = data.contracts || [];
+  let contractId = existing.contractId || '';
+  let contractModuleId = existing.contractModuleId || '';
+  let contractScope = existing.contractScope;
+  let matchedContract = null;
+  let matchedModule = null;
+
+  if (provided.has('contract')) {
+    const rawC = String(flags.contract ?? '').trim();
+    if (!rawC || rawC === 'none') {
+      contractId = '';
+      contractModuleId = '';
+    } else {
+      matchedContract = contracts.find((c) => c.id === rawC) ?? null;
+      if (!matchedContract) throw new Error(`合同不存在: ${rawC}`);
+      contractId = matchedContract.id;
+      if (contractModuleId && !(matchedContract.modules || []).some((m) => m.id === contractModuleId)) {
+        contractModuleId = '';
+      }
+    }
+  }
+
+  if (provided.has('module')) {
+    const rawM = String(flags.module ?? '').trim();
+    if (!rawM || rawM === 'none') {
+      contractModuleId = '';
+    } else {
+      const hit = findContractAndModule(contracts, contractId, rawM);
+      if (!hit.module || !hit.contract) {
+        throw new Error(`合同功能模块不存在: ${rawM}`);
+      }
+      if (provided.has('contract') && contractId && hit.contract.id !== contractId) {
+        throw new Error(`功能模块 ${rawM} 不属于合同 ${contractId}`);
+      }
+      matchedContract = hit.contract;
+      matchedModule = hit.module;
+      contractId = hit.contract.id;
+      contractModuleId = hit.module.id;
+    }
+  } else if (contractModuleId) {
+    const hit = findContractAndModule(contracts, contractId, contractModuleId);
+    matchedContract = hit.contract;
+    matchedModule = hit.module;
+  }
+
+  if (provided.has('scope')) {
+    contractScope = assertOneOf(String(flags.scope ?? '').trim(), VALID_CONTRACT_SCOPES, '--scope');
+  } else if (provided.has('module') && matchedModule) {
+    contractScope = matchedModule.scope === 'out' ? 'out' : 'in';
+  } else if (provided.has('contract')) {
+    contractScope = contractId ? 'in' : 'out';
+  }
+
+  return { contractId, contractModuleId, contractScope, matchedContract, matchedModule };
+}
+
 function assertWorkItemDateSpan(startDate, endDate) {
   if (startDate && endDate && startDate > endDate) {
     throw new Error(`开始日期 (${startDate}) 不能晚于结束日期 (${endDate})`);
@@ -830,10 +2257,10 @@ function assertWorkItemDateSpan(startDate, endDate) {
 
 function normalizeHoursInput(hoursVal) {
   if (hoursVal === null) return null;
-  if (!Number.isFinite(hoursVal) || hoursVal < 0 || hoursVal > 24) {
-    throw new Error('--hours 须为 0 ~ 24 之间的数字或 null');
+  if (!Number.isFinite(hoursVal) || hoursVal <= 0 || hoursVal > 24) {
+    throw new Error('--hours 须大于 0 且不超过 24，或填写 null');
   }
-  return hoursVal > 0 ? hoursVal : null;
+  return hoursVal;
 }
 
 function recalcProjectUsedDays(data, projectId, hpd) {
@@ -841,20 +2268,28 @@ function recalcProjectUsedDays(data, projectId, hpd) {
   const proj = data.projects.find((p) => p.id === projectId);
   if (!proj) return null;
   const sumH = data.worklogs
-    .filter((x) => x.projectId === projectId && typeof x.hours === 'number' && Number.isFinite(x.hours))
+    .filter(
+      (x) =>
+        x.projectId === projectId &&
+        x.entryType !== 'planned' &&
+        x.entryType !== 'prefill' &&
+        typeof x.hours === 'number' &&
+        Number.isFinite(x.hours)
+    )
     .reduce((s, x) => s + x.hours, 0);
   proj.usedDays = Number((sumH / hpd).toFixed(2));
   return proj;
 }
 
-function validateWriteContext(data, flags, provided) {
+function validateWriteContext(data, flags, provided, cmd) {
   if (provided.has('actor') && !String(flags.actor || '').trim()) {
     throw new Error('--actor 不能为空');
   }
   const actor = String(flags.actor || 'CLI').trim();
   const source = assertOneOf(flags.source, VALID_SOURCES, '--source');
 
-  if (provided.has('project') && flags.project !== '') {
+  const clearsReportProject = cmd === 'reports update' && flags.project === 'none';
+  if (provided.has('project') && flags.project !== '' && !clearsReportProject) {
     if (!data.projects.some((p) => p.id === flags.project)) {
       throw new Error(`项目不存在: ${flags.project}`);
     }
@@ -887,37 +2322,53 @@ function printHelp() {
 查询与分析命令:
   db path [--json]                             查看当前解析到的目标数据库路径、来源与存在状态
   projects list [--all] [--json]               列出活跃(或含已归档)项目
-  people list [--json]                         列出共享人员池
+  people list [--all] [--json]                 列出共享人员池（默认内部活跃人员）
   people load [--all] [--json]                 汇总本周(或全部)已登记工时负荷
   items list [--project P-001] [--json]        查询事项台账
   items stale [--days 14] [--json]             查询长期未推进活跃事项
+  contracts list [--project P-001] [--json]    查询合同台账
+  contracts modules --contract <CT-001> [--json]
+                                               查看合同多级功能模块树
+  todos list [--person U-xx] [--status pending|done|all] [--json]
+                                               查询历史个人 @待办 清单
   milestones list [--project P-001] [--json]   查询里程碑与阶段节点
   risks list [--project P-001] [--json]        查询风险、问题与决策台账 (RAID)
   notes list [--project P-001] [--json]        查询自由笔记列表
+  reports list [--project P-001] [--kind daily|weekly|monthly|other] [--json]  查询报告和版本
+  reports get --id <报告ID> [--json]            读取正文、版本及原始来源
   meetings list [--project P-001] [--json]     查询会议及未关闭遗留数
   worklogs list [--from DATE] [--to DATE] [--json] 查询工作记录
   resources inventory [--project P-001] [--json]   盘点本地资料与失联引用
   reports preview [--json]                     生成本周带来源引用的周报草稿
   search <keyword> [--json]                    跨 9 大业务域全局全文检索
   analytics summary [--range day|week|month|year|all] [--person U-ME] [--json]
-                                               汇总工时、人天、加班(>8h)及各项目分布
+                                               汇总工时、人天、加班(>8h)、合同内外及功能模块归集
 
 写入与改写命令 (桌面端关闭或打开时均可直接写入同一 SQLite 数据库，行级事务 + revision 递增):
   projects create --name <名称> [--client <甲方>] [--root <本地目录>] [--json]
   people create --name <姓名> [--dept <部门>] [--json]
-  items create --title <标题> [--project P-001] [--type 专项|需求|任务|问题|风险|行动项] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
-  items update --id <WI-001> [--title <新标题>] [--summary <新需求描述>] [--type <类型>] [--priority 高|中|低] [--status <状态>] [--owner U-XX] [--project P-XXX] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items create --title <标题> [--project P-001] [--type 需求|任务|专项|问题|风险|行动项] [--parent WI-001] [--due YYYY-MM-DD] [--contract CT-001] [--module MOD-001] [--scope in|out] [--risk] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+                                               标题/描述中的 @人员 会加入任务参与人
+  items update --id <WI-001> [--title <新标题>] [--summary <新需求描述>] [--type <类型>] [--parent WI-001|none] [--due YYYY-MM-DD|none] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--risk true|false] [--priority 高|中|低] [--status <状态>] [--owner U-XX] [--project P-XXX] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items convert --id <WI-001> --to <需求|任务> [--json]
   items progress --id <WI-001> --text <进展说明> [--json]
+                                               进展中的 @人员 会加入任务参与人
   items status --id <WI-001> --status <状态> [--reason <终止原因>] [--json]
-  milestones create --project <P-001> --title <标题> [--phase <阶段>] [--date YYYY-MM-DD] [--owner U-ME] [--deliverables <交付物>] [--note <备注>] [--json]
-  milestones update --id <MS-001> [--title ...] [--status 未开始|进行中|已完成|已延期] [--date YYYY-MM-DD] [--phase ...] [--deliverables ...] [--note ...] [--json]
+  todos done --id <MTD-001> [--json]          仅标记单条历史个人 @待办 为已完成（不改动他人待办及事项状态）
+  milestones create --project <P-001> --title <标题> [--contract CT-001] [--module MOD-001] [--phase <阶段>] [--date YYYY-MM-DD] [--owner U-ME] [--deliverables <交付物>] [--note <备注>] [--json]
+  milestones update --id <MS-001> [--contract CT-001|none] [--module MOD-001|none] [--title ...] [--status 未开始|进行中|已完成|已延期] [--date YYYY-MM-DD] [--phase ...] [--deliverables ...] [--note ...] [--json]
   risks create --project <P-001> --title <标题> [--kind 风险|问题|决策] [--level 高|中|低] [--probability 高|中|低] [--mitigation <应对措施>] [--owner U-ME] [--item WI-001] [--due YYYY-MM-DD] [--json]
   risks update --id <RSK-001> [--title ...] [--status 开放|应对中|已缓解|已关闭] [--level 高|中|低] [--probability 高|中|低] [--mitigation ...] [--json]
   notes create --title <标题> [--project P-001] [--content <文本>] [--tags <标签1,标签2>] [--json]
-  worklogs add --note <内容> [--project P-001] [--item WI-001] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
-  worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001] [--json]
+  reports create --title <标题> [--kind daily|weekly|monthly|other] [--project P-001] [--content <文本>|--content-file <路径>] [--json]
+  reports update --id <报告ID> --if-version <版本> [--title <标题>] [--kind daily|weekly|monthly|other] [--project P-001|none] [--content <文本>|--content-file <路径>] [--tags <标签1,标签2>] [--json]
+  worklogs add --note <内容> (--item WI-001 | --meeting MTG-001) [--occurrence YYYY-MM-DD] [--project P-001] [--contract CT-001] [--module MOD-001] [--scope in|out] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
+  worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--json]
   worklogs delete --id <WL-001> [--json]
-  meetings create --title <标题> [--project P-001] [--note <纪要>] [--json]
+  meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--note <纪要>] [--json]
+  meetings update --id <MTG-001> [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--note <纪要>] [--json]
+
+提及人员: 在支持的正文中使用 @姓名；未知姓名随业务记录保存为临时人员，同名歧义请使用 @姓名(U-ID)。
 
 写入审计选项:
   --actor <操作者>                             记录 createdBy / 推进操作者（默认 CLI）
@@ -929,8 +2380,9 @@ function printHelp() {
 
 环境变量与默认库解析顺序:
   PMBOOK_DATA / PMBOOK_DB                      未传 --data 时优先读取环境变量指定的数据库路径；
-                                               其次读取 Electron settings.json 中的 dbDir；
-                                               最后回退至标准 userData 目录的 pmbook.db`);
+  PMBOOK_HOME / ~/.pmbook                      优先读取 ~/.pmbook/config.json（兼容 settings.json）中的 dbDir；
+                                               其次打开 ~/.pmbook/pmbook.db；
+                                               若新库尚不存在则检测旧版 AppData 库并先 VACUUM INTO 备份再迁移至 ~/.pmbook/pmbook.db`);
 }
 
 function output(payload, flags, textPrinter) {
@@ -957,17 +2409,22 @@ function main() {
     'people create',
     'items create',
     'items update',
+    'items convert',
     'items progress',
     'items status',
+    'todos done',
     'milestones create',
     'milestones update',
     'risks create',
     'risks update',
     'notes create',
+    'reports create',
+    'reports update',
     'worklogs add',
     'worklogs update',
     'worklogs delete',
     'meetings create',
+    'meetings update',
   ]);
   const target = resolveTargetStore(flags.data);
   assertSqliteTarget(target.dbPath);
@@ -982,6 +2439,7 @@ function main() {
       exists: target.exists,
       unavailable: Boolean(target.unavailable),
       ambiguous: Boolean(target.ambiguous),
+      ...(target.needsLegacyMigration ? { needsLegacyMigration: true, legacyDbPath: target.legacyDbPath } : {}),
       candidates: target.candidates || [],
     };
     output(payload, flags, (info) => {
@@ -990,6 +2448,9 @@ function main() {
       console.log(`- 文件存在: ${info.exists ? '是' : '否'}`);
       if (info.unavailable) {
         console.log(`- 状态异常: 自定义目录当前不可访问（已阻止静默回退到旧默认库）`);
+      }
+      if (info.needsLegacyMigration && info.legacyDbPath) {
+        console.log(`- 待迁移旧库: ${info.legacyDbPath}（首次打开或写入时将自动备份并迁移至统一目录）`);
       }
       if (info.ambiguous && info.candidates.length > 1) {
         console.log(`- 存在多库歧义（写命令需显式 --data 或 PMBOOK_DATA）:`);
@@ -1011,8 +2472,13 @@ function main() {
   if (isWriteCmd && target.ambiguous) {
     const list = (target.candidates || []).map((c) => `  - ${c.appName}: ${c.dbPath}`).join('\n');
     throw new Error(
-      `检测到多个活动数据库（如正式版与开发版分别配置了不同目录），为防止写错库已拒绝自动猜测：\n${list}\n请使用 --data <数据库路径> 或设置环境变量 PMBOOK_DATA 明确指定目标库。`
+      `检测到多个活动数据库（如正式版与开发版分别配置了不同目录），为防止写错库已拒绝自动猜测：\n${list}\n请使用 --data <数据库路径>、设置环境变量 PMBOOK_DATA 明确指定目标库，或先在桌面端「系统配置」中选定并导入旧库。`
     );
+  }
+  if (target.needsLegacyMigration && target.legacyDbPath && target.pmbookHome) {
+    migrateLegacyToPmbookHomeIfNeeded(target.pmbookHome, target.legacyDbPath);
+  } else if (isWriteCmd && target.pmbookHome && target.source === 'pmbook-home-default') {
+    ensurePmbookHomeDirs(target.pmbookHome);
   }
   const ctx = loadStoreForCommand(target.dbPath, isWriteCmd);
   const { data } = ctx;
@@ -1021,8 +2487,18 @@ function main() {
   const hpd = Number(data.hoursPerDay) > 0 ? Number(data.hoursPerDay) : 8;
 
   try {
-    const audit = isWriteCmd ? validateWriteContext(data, flags, provided) : { actor: 'CLI', source: 'cli' };
+    const audit = isWriteCmd ? validateWriteContext(data, flags, provided, cmd) : { actor: 'CLI', source: 'cli' };
     const { actor, source } = audit;
+    const mentionFields = {
+      'items create': ['title', 'summary'], 'items update': ['title', 'summary'], 'items progress': ['text'],
+      'worklogs add': ['note'], 'worklogs update': ['note'],
+      'meetings create': ['note'], 'meetings update': ['note'],
+      'risks create': ['mitigation'], 'risks update': ['mitigation'],
+      'notes create': ['content'], 'reports create': ['content'], 'reports update': ['content'],
+    }[cmd] || [];
+    for (const field of mentionFields) {
+      if (provided.has(field) && typeof flags[field] === 'string') flags[field] = prepareCliMentionText(ctx, flags[field]);
+    }
 
     if (cmd === 'projects list') {
       const list = flags.all ? data.projects : data.projects.filter((p) => !p.archived);
@@ -1063,7 +2539,8 @@ function main() {
       commitSqliteMutation(ctx, { projects: [proj], sequences: ['P'] });
       output({ ok: true, project: proj }, flags, () => console.log(`已创建项目 ${proj.id} · ${proj.name}`));
     } else if (cmd === 'people list') {
-      output(data.people, flags, (rows) => {
+      const sharedPeople = data.people.filter((person) => !person.temporary && (flags.all || (!person.archived && !person.external)));
+      output(sharedPeople, flags, (rows) => {
         console.log(`共享人员池（共 ${rows.length} 人）`);
         rows.forEach((p) => console.log(`- ${p.id} ${p.name} (${p.dept || '未分组'} · ${p.title || ''})`));
       });
@@ -1092,6 +2569,7 @@ function main() {
         map.set(p.id, { id: p.id, name: p.name, dept: p.dept || '', external: Boolean(p.external), capacityHours: Number(p.capacityHours || 0), loggedHours: 0, loggedDays: 0 });
       }
       for (const l of targetLogs) {
+        if (l.entryType === 'planned' || l.entryType === 'prefill') continue;
         if (typeof l.hours !== 'number' || !Number.isFinite(l.hours)) continue;
         if (!map.has(l.personId)) map.set(l.personId, { id: l.personId, name: l.personId, dept: '', external: false, capacityHours: 40, loggedHours: 0, loggedDays: 0 });
         map.get(l.personId).loggedHours += l.hours;
@@ -1181,8 +2659,9 @@ function main() {
       });
     } else if (cmd === 'items create') {
       if (!String(flags.title || '').trim()) throw new Error('请提供 --title <事项标题>');
-      const cleanTitle = flags.title.trim();
-      const itemType = assertOneOf(provided.has('type') ? flags.type : '任务', VALID_WORK_ITEM_TYPES, '--type');
+      const rawTitle = flags.title.trim();
+      const cleanTitle = displayExplicitMentions(rawTitle, data.people);
+      const typeInfo = normalizeWorkItemTypeInput(provided.has('type') ? flags.type : '任务');
       const priority = assertOneOf(provided.has('priority') ? flags.priority : '中', VALID_LEVELS, '--priority');
       const status = assertOneOf(provided.has('status') ? flags.status : '未开始', VALID_WORK_ITEM_STATUSES, '--status');
       if (status === '已终止' && !String(flags.reason || '').trim()) {
@@ -1192,20 +2671,76 @@ function main() {
       const endDate = provided.has('end') && flags.end !== '' ? assertStrictYmd(flags.end, '结束日期') : '';
       assertWorkItemDateSpan(startDate, endDate);
 
+      const dueDate =
+        provided.has('due') && flags.due !== '' && flags.due !== 'none'
+          ? assertStrictYmd(flags.due, '截止日期')
+          : '';
+
+      let parentId = null;
+      if (provided.has('parent') && flags.parent !== '' && flags.parent !== 'none') {
+        const parentCheck = canSetWorkItemParent(data.workItems, '__NEW__', flags.parent);
+        if (!parentCheck.ok) throw new Error(parentCheck.reason);
+        parentId = flags.parent;
+      }
+
+      const cmPatch = resolveContractModulePatch(data, flags, provided);
+      const itemById = new Map(data.workItems.map((w) => [w.id, w]));
+      const parentAttr = parentId ? resolveItemAttribution(itemById.get(parentId), itemById, data.contracts || []) : null;
+      const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
+      const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
+      const isExplicitUnassigned =
+        (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
+        (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
+      const hasExplicitContractOrModule = Boolean(cmPatch.contractId || cmPatch.contractModuleId);
+      const resolvedAttributionMode = isExplicitUnassigned
+        ? 'unassigned'
+        : hasExplicitContractOrModule
+          ? 'custom'
+          : parentId
+            ? 'inherit'
+            : undefined;
+      const resolvedContractId = isExplicitUnassigned
+        ? ''
+        : hasExplicitContractOrModule
+          ? cmPatch.contractId
+          : '';
+      const resolvedModuleId = isExplicitUnassigned
+        ? ''
+        : hasExplicitContractOrModule
+          ? cmPatch.contractModuleId
+          : '';
+      const effectiveContractScope = provided.has('scope')
+        ? cmPatch.contractScope
+        : undefined;
+      const riskFlag = provided.has('risk') ? parseBooleanFlag(flags.risk, '--risk') : Boolean(typeInfo.riskFlag);
+
+      const linkedContractProjId = cmPatch.contractId
+        ? ((data.contracts || []).find((c) => c.id === cmPatch.contractId)?.projectId || '')
+        : '';
+      const resolvedProjectId = provided.has('project')
+        ? flags.project
+        : (parentAttr?.projectId || linkedContractProjId || '');
+
       const id = allocateId(data, 'WI', data.workItems);
+      const summary = provided.has('summary') ? String(flags.summary ?? '') : '通过本地 CLI 创建。';
       const item = {
         id,
-        projectId: provided.has('project') ? flags.project : (data.projects[0]?.id || ''),
+        projectId: resolvedProjectId,
         relatedProjectIds: [],
-        type: itemType,
+        type: typeInfo.type,
+        ...(typeInfo.legacyType ? { legacyType: typeInfo.legacyType } : {}),
+        parentId,
         title: cleanTitle,
+        ...(cleanTitle !== rawTitle ? { titleMentionText: rawTitle } : {}),
         status,
         priority,
         ownerId: provided.has('owner') ? flags.owner : 'U-ME',
         participantIds: [],
+        mentionParticipantsMigrated: true,
         assignments: [],
         raisedAt: today,
         raisedPrecision: 'day',
+        dueDate,
         plannedAt: '',
         ...(startDate ? { startDate } : {}),
         ...(endDate ? { endDate } : {}),
@@ -1213,37 +2748,61 @@ function main() {
         nextFollowUpAt: '',
         ...(status !== '未开始' ? { statusUpdatedAt: today } : {}),
         ...(status === '已完成' ? { completedAt: today } : {}),
+        ...(resolvedAttributionMode ? { attributionMode: resolvedAttributionMode } : {}),
+        contractId: resolvedContractId,
+        contractModuleId: resolvedModuleId,
+        ...(effectiveContractScope ? { contractScope: effectiveContractScope } : {}),
         contractRef: null,
+        riskFlag,
         ...(status === '已终止' ? { terminationReason: String(flags.reason).trim(), nextFollowUpAt: '' } : {}),
-        summary: provided.has('summary') ? String(flags.summary ?? '') : '通过本地 CLI 创建。',
-        sources: [{ type: '手工记录', refId: actor, label: `${actor} 创建 · ${today}`, quote: cleanTitle }],
+        summary,
+        sources: [{ type: '手工记录', refId: actor, label: `${actor} 创建 · ${today}`, quote: rawTitle }],
         actions: [],
         activities: [{ id: createActivityId(), date: today, actor, kind: 'created', text: '通过 pmbook CLI 创建事项。' }],
         fileIds: [],
         createdBy: actor,
         source,
       };
+      itemById.set(item.id, item);
+      item.expectedFolderPath = computeExpectedWorkItemRelativeDir(item, itemById, data.contracts || []);
       data.workItems.unshift(item);
+
+      addMentionParticipants(item, extractMentionedPersonIds(`${rawTitle}\n${summary}`, data.people));
       commitSqliteMutation(ctx, { work_items: [item], sequences: ['WI'] });
       output({ ok: true, item }, flags, () => console.log(`已创建事项 ${item.id} · ${item.title}`));
     } else if (cmd === 'items progress') {
       if (!flags.id || !String(flags.text || '').trim()) throw new Error('请提供 --id <WI-xxx> --text <进展内容>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      migrateItemMentionParticipants(data, item);
       if (!Array.isArray(item.activities)) item.activities = [];
-      item.activities.unshift({ id: createActivityId(), date: today, actor, kind: 'progress', text: flags.text.trim() });
+      const progressText = flags.text.trim();
+      const mentionedPersonIds = extractMentionedPersonIds(progressText, data.people);
+      const act = {
+        id: createActivityId(),
+        date: today,
+        actor,
+        kind: 'progress',
+        text: progressText,
+        ...(mentionedPersonIds.length > 0 ? { mentions: mentionedPersonIds } : {}),
+      };
+      item.activities.unshift(act);
       if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
       if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
       if (!item.createdBy) item.createdBy = actor;
       item.updatedBy = actor;
       if (provided.has('source') || !item.source) item.source = source;
-      commitSqliteMutation(ctx, { work_items: [item] });
-      output({ ok: true, id: item.id, lastMovedAt: item.lastMovedAt }, flags, () => console.log(`已向 ${item.id} 追加推进记录`));
+
+      addMentionParticipants(item, mentionedPersonIds);
+      commitSqliteMutation(ctx, { work_items: [item], sequences: [] });
+      output({ ok: true, id: item.id, lastMovedAt: item.lastMovedAt }, flags,
+        () => console.log(`已向 ${item.id} 追加推进记录`));
     } else if (cmd === 'items status') {
       if (!flags.id || !flags.status) throw new Error('请提供 --id <WI-xxx> --status <目标状态>');
       assertOneOf(flags.status, VALID_WORK_ITEM_STATUSES, '--status');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      migrateItemMentionParticipants(data, item);
       if (flags.status === '已终止' && !String(flags.reason || '').trim()) throw new Error('终止事项必须提供 --reason <终止原因>');
       const prev = item.status;
       item.status = flags.status;
@@ -1280,9 +2839,16 @@ function main() {
       if (!flags.id) throw new Error('请提供 --id <WI-xxx>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      migrateItemMentionParticipants(data, item);
 
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
-      if (provided.has('type')) assertOneOf(flags.type, VALID_WORK_ITEM_TYPES, '--type');
+      const typeInfo = provided.has('type') ? normalizeWorkItemTypeInput(flags.type) : null;
+      if (typeInfo && item.type === '需求' && typeInfo.type === '任务') {
+        const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
+        if (childCount > 0) {
+          throw new Error(`事项 ${item.id} 存在 ${childCount} 个下级子项，不能转换为「任务」（请先解除下级子项关联）`);
+        }
+      }
       if (provided.has('priority')) assertOneOf(flags.priority, VALID_LEVELS, '--priority');
       if (provided.has('status')) {
         assertOneOf(flags.status, VALID_WORK_ITEM_STATUSES, '--status');
@@ -1298,18 +2864,99 @@ function main() {
         : (item.endDate || '');
       assertWorkItemDateSpan(nextStart, nextEnd);
 
+      const nextDue = provided.has('due')
+        ? (flags.due === '' || flags.due === 'none' ? '' : assertStrictYmd(flags.due, '截止日期'))
+        : (item.dueDate || '');
+
+      let nextParentId = item.parentId ?? null;
+      if (provided.has('parent')) {
+        if (flags.parent === '' || flags.parent === 'none') {
+          nextParentId = null;
+        } else {
+          const parentCheck = canSetWorkItemParent(data.workItems, item.id, flags.parent);
+          if (!parentCheck.ok) throw new Error(parentCheck.reason);
+          nextParentId = flags.parent;
+        }
+      }
+
+      const cmPatch = resolveContractModulePatch(data, flags, provided, item);
+      const nextRiskFlag = provided.has('risk') ? parseBooleanFlag(flags.risk, '--risk') : undefined;
+
       const changed = [];
       if (provided.has('title')) {
-        item.title = flags.title.trim();
+        const rawTitle = flags.title.trim();
+        item.title = displayExplicitMentions(rawTitle, data.people);
+        if (item.title !== rawTitle) item.titleMentionText = rawTitle;
+        else delete item.titleMentionText;
         changed.push('标题');
       }
       if (provided.has('summary')) {
         item.summary = String(flags.summary ?? '');
         changed.push('需求描述');
       }
-      if (provided.has('type')) {
-        item.type = flags.type;
+      if (typeInfo) {
+        item.type = typeInfo.type;
+        if (typeInfo.legacyType) item.legacyType = typeInfo.legacyType;
+        else delete item.legacyType;
+        if (typeInfo.riskFlag && !provided.has('risk')) item.riskFlag = true;
         changed.push('类型');
+      }
+      if (provided.has('parent')) {
+        item.parentId = nextParentId;
+        changed.push('上级需求');
+      }
+      if (provided.has('due')) {
+        item.dueDate = nextDue;
+        changed.push('截止日期');
+      }
+      const oldContractId = item.contractId || '';
+      const oldModuleId = item.contractModuleId || '';
+      const rawUpdModule = provided.has('module') ? String(flags.module ?? '').trim() : '';
+      const rawUpdContract = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
+      const isUpdUnassigned =
+        (provided.has('module') && (!rawUpdModule || rawUpdModule === 'none')) ||
+        (!provided.has('module') && provided.has('contract') && (!rawUpdContract || rawUpdContract === 'none'));
+      if (provided.has('contract')) {
+        if (isUpdUnassigned) {
+          item.attributionMode = 'unassigned';
+          item.contractId = '';
+          item.contractModuleId = '';
+          if (!provided.has('scope')) delete item.contractScope;
+        } else {
+          const wasUnlinked = !oldContractId && !oldModuleId;
+          item.attributionMode = 'custom';
+          item.contractId = cmPatch.contractId;
+          item.contractModuleId = cmPatch.contractModuleId;
+          if (!provided.has('scope') && wasUnlinked && item.contractScope === 'out') {
+            delete item.contractScope;
+          }
+        }
+        changed.push('关联合同');
+      }
+      if (provided.has('module')) {
+        if (isUpdUnassigned) {
+          item.attributionMode = 'unassigned';
+          item.contractId = '';
+          item.contractModuleId = '';
+          if (!provided.has('scope')) delete item.contractScope;
+        } else {
+          const wasUnlinked = !oldContractId && !oldModuleId;
+          item.attributionMode = 'custom';
+          item.contractId = cmPatch.contractId;
+          item.contractModuleId = cmPatch.contractModuleId;
+          if (!provided.has('scope') && wasUnlinked && item.contractScope === 'out') {
+            delete item.contractScope;
+          }
+        }
+        changed.push('功能模块');
+      }
+      if (provided.has('scope')) {
+        item.contractScope = cmPatch.contractScope;
+        changed.push('合同范围');
+      }
+      if (nextRiskFlag !== undefined) {
+        item.riskFlag = nextRiskFlag;
+        changed.push('风险标记');
       }
       if (provided.has('priority')) {
         item.priority = flags.priority;
@@ -1354,7 +3001,7 @@ function main() {
         changed.push('结束日期');
       }
       if (changed.length === 0) {
-        throw new Error('请至少提供一项待修改字段（--title / --summary / --type / --priority / --status / --owner / --project / --start / --end）');
+        throw new Error('请至少提供一项待修改字段（--title / --summary / --type / --parent / --due / --contract / --module / --scope / --risk / --priority / --status / --owner / --project / --start / --end）');
       }
       if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
       if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
@@ -1372,11 +3019,146 @@ function main() {
       if (!item.createdBy) item.createdBy = actor;
       item.updatedBy = actor;
       if (provided.has('source') || !item.source) item.source = source;
-      commitSqliteMutation(ctx, { work_items: [item] });
+
+      const itemByIdForDir = new Map(data.workItems.map((w) => [w.id, w]));
+      item.expectedFolderPath = computeExpectedWorkItemRelativeDir(item, itemByIdForDir, data.contracts || []);
+
+      const tableWrites = { work_items: [item], sequences: [] };
+      if (provided.has('title') || provided.has('summary')) {
+        addMentionParticipants(item, extractMentionedPersonIds([item.titleMentionText || item.title, item.summary].filter(Boolean).join('\n'), data.people));
+      }
+      if (provided.has('project') || provided.has('due')) {
+        const changedTodos = [];
+        for (const todo of data.mentionTodos || []) {
+          if (todo.targetItemId !== item.id) continue;
+          if (provided.has('project')) todo.projectId = item.projectId;
+          if (provided.has('due')) {
+            if (item.dueDate) todo.dueDate = item.dueDate;
+            else delete todo.dueDate;
+          }
+          changedTodos.push(todo);
+        }
+        if (changedTodos.length) tableWrites.mention_todos = changedTodos;
+        const changedMeetings = [];
+        for (const meeting of data.meetings || []) {
+          let changed = false;
+          for (const candidate of meeting.candidates || []) {
+            if (candidate.targetItemId !== item.id) continue;
+            if (provided.has('project')) candidate.projectId = item.projectId;
+            if (provided.has('due')) candidate.dueDate = item.dueDate || '';
+            changed = true;
+          }
+          if (changed) changedMeetings.push(meeting);
+        }
+        if (changedMeetings.length) tableWrites.meetings = changedMeetings;
+      }
+
+      commitSqliteMutation(ctx, tableWrites);
       output({ ok: true, item, updatedFields: changed }, flags, () => console.log(`已更新事项 ${item.id}（${changed.join('、')}）`));
+    } else if (cmd === 'items convert') {
+      if (!flags.id || !flags.to) throw new Error('请提供 --id <WI-xxx> --to <需求|任务>');
+      const targetType = assertOneOf(flags.to, VALID_CANONICAL_WORK_ITEM_TYPES, '--to');
+      const item = data.workItems.find((w) => w.id === flags.id);
+      if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      migrateItemMentionParticipants(data, item);
+
+      if (targetType === '任务') {
+        const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
+        if (childCount > 0) {
+          throw new Error(`事项 ${item.id} 存在 ${childCount} 个下级子项，不能转换为「任务」（请先移出或解除下级子项）`);
+        }
+      }
+
+      const prevType = item.type;
+      const converted = prevType !== targetType;
+      if (converted) {
+        item.type = targetType;
+        if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
+        if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
+        if (!Array.isArray(item.activities)) item.activities = [];
+        item.activities.unshift({
+          id: createActivityId(),
+          date: today,
+          actor,
+          kind: 'progress',
+          text: `通过 pmbook CLI 将事项类型由「${prevType}」转换为「${targetType}」。`,
+        });
+        if (!item.createdBy) item.createdBy = actor;
+        item.updatedBy = actor;
+        if (provided.has('source') || !item.source) item.source = source;
+        commitSqliteMutation(ctx, { work_items: [item] });
+      }
+      output({ ok: true, item, previousType: prevType, converted }, flags, () =>
+        console.log(converted ? `已将 ${item.id} 从「${prevType}」转换为「${targetType}」` : `${item.id} 当前已是「${targetType}」`)
+      );
+    } else if (cmd === 'contracts list') {
+      const list = (data.contracts || []).filter((c) => !flags.project || c.projectId === flags.project);
+      output(list, flags, (rows) => {
+        console.log(`合同列表（共 ${rows.length} 份）`);
+        rows.forEach((c) => {
+          const modCount = Array.isArray(c.modules) ? c.modules.length : 0;
+          console.log(`- ${c.id} [${c.code || '-'}] ${c.name} (项目: ${c.projectId || '未归属'} · 模块: ${modCount} 个)`);
+        });
+      });
+    } else if (cmd === 'contracts modules') {
+      const contractId = flags.contract || flags.id;
+      if (!contractId) throw new Error('请提供 --contract <CT-001>');
+      const contract = (data.contracts || []).find((c) => c.id === contractId);
+      if (!contract) throw new Error(`未找到合同: ${contractId}`);
+      const tree = flattenHierarchyTree(contract.modules || [], (m) => m.name).map((entry) => ({
+        ...entry.node,
+        depth: entry.depth,
+        hasChildren: entry.hasChildren,
+        childCount: entry.childCount,
+        pathNames: entry.pathNames,
+      }));
+      output(
+        {
+          contractId: contract.id,
+          contractCode: contract.code || '',
+          contractName: contract.name,
+          modules: tree,
+        },
+        flags,
+        (res) => {
+          console.log(`合同功能模块树 [${res.contractId} ${res.contractName}]（共 ${res.modules.length} 个模块）`);
+          res.modules.forEach((m) => {
+            const indent = '  '.repeat(m.depth);
+            console.log(`${indent}- ${m.id} [${m.code || '-'}] ${m.name} (${m.scope === 'out' ? '合同外' : '合同内'})`);
+          });
+        }
+      );
+    } else if (cmd === 'todos list') {
+      const personFilter = provided.has('person') && flags.person && flags.person !== 'all' ? flags.person : null;
+      const statusFilter = provided.has('status') ? assertOneOf(flags.status, VALID_TODO_STATUSES, '--status') : 'all';
+      const rows = (data.mentionTodos || []).filter((t) => {
+        if (personFilter && t.personId !== personFilter) return false;
+        if (statusFilter !== 'all' && t.status !== statusFilter) return false;
+        return true;
+      });
+      output(rows, flags, (list) => {
+        const personNameById = new Map((data.people || []).map((p) => [p.id, p.name]));
+        console.log(`历史个人 @待办清单（共 ${list.length} 条）`);
+        list.forEach((t) => {
+          const pName = personNameById.get(t.personId) || t.personId;
+          const refTag = t.targetItemId ? ` -> ${t.targetItemId}` : '';
+          console.log(`- ${t.id} [${t.status}] @${pName}${refTag} · ${t.text}`);
+        });
+      });
+    } else if (cmd === 'todos done') {
+      if (!flags.id) throw new Error('请提供 --id <MTD-xxx>');
+      if (!Array.isArray(data.mentionTodos)) data.mentionTodos = [];
+      const todo = data.mentionTodos.find((t) => t.id === flags.id);
+      if (!todo) throw new Error(`未找到待办: ${flags.id}`);
+      todo.status = 'done';
+      if (!todo.completedAt) todo.completedAt = today;
+      commitSqliteMutation(ctx, { mention_todos: [todo] });
+      output({ ok: true, todo }, flags, () => console.log(`已标记待办 ${todo.id} 为已完成（关联事项整体状态保持不变）`));
     } else if (cmd === 'milestones list') {
       const list = (data.milestones || [])
         .filter((m) => !flags.project || m.projectId === flags.project)
+        .filter((m) => !flags.contract || m.contractId === flags.contract)
+        .filter((m) => !flags.module || m.contractModuleId === flags.module)
         .sort((a, b) => String(a.targetDate || '').localeCompare(String(b.targetDate || '')));
       output(list, flags, (rows) => {
         console.log(`里程碑列表（共 ${rows.length} 个）`);
@@ -1387,10 +3169,17 @@ function main() {
       if (!Array.isArray(data.milestones)) data.milestones = [];
       const targetDate = provided.has('date') ? assertStrictYmd(flags.date, '目标日期') : today;
       const status = assertOneOf(provided.has('status') ? flags.status : '未开始', VALID_MILESTONE_STATUSES, '--status');
+      const link = resolveContractModulePatch(data, flags, provided);
+      const projectId = provided.has('project') ? flags.project : (link.matchedContract?.projectId || data.projects[0]?.id || '');
+      if (link.contractId && (data.contracts || []).find((ct) => ct.id === link.contractId)?.projectId !== projectId) {
+        throw new Error('所选合同不属于里程碑项目');
+      }
       const id = allocateId(data, 'MS', data.milestones);
       const ms = {
         id,
-        projectId: provided.has('project') ? flags.project : (data.projects[0]?.id || ''),
+        projectId,
+        ...(link.contractId ? { contractId: link.contractId } : {}),
+        ...(link.contractModuleId ? { contractModuleId: link.contractModuleId } : {}),
         phase: (flags.phase || '阶段交付').trim(),
         title: flags.title.trim(),
         targetDate,
@@ -1413,6 +3202,12 @@ function main() {
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
       if (provided.has('status')) assertOneOf(flags.status, VALID_MILESTONE_STATUSES, '--status');
       const nextDate = provided.has('date') ? assertStrictYmd(flags.date, '目标日期') : ms.targetDate;
+      const nextProject = provided.has('project') ? flags.project : ms.projectId;
+      const clearMovedLink = provided.has('project') && nextProject !== ms.projectId && !provided.has('contract') && !provided.has('module');
+      const link = resolveContractModulePatch(data, flags, provided, clearMovedLink ? {} : ms);
+      if (link.contractId && (data.contracts || []).find((ct) => ct.id === link.contractId)?.projectId !== nextProject) {
+        throw new Error('所选合同不属于里程碑项目');
+      }
 
       if (provided.has('title')) ms.title = flags.title.trim();
       if (provided.has('status')) {
@@ -1427,6 +3222,8 @@ function main() {
       if (provided.has('note')) ms.note = String(flags.note ?? '').trim();
       if (provided.has('owner')) ms.ownerId = flags.owner;
       if (provided.has('project')) ms.projectId = flags.project;
+      ms.contractId = link.contractId;
+      ms.contractModuleId = link.contractModuleId;
       if (!ms.createdBy) ms.createdBy = actor;
       ms.updatedBy = actor;
       if (provided.has('source') || !ms.source) ms.source = source;
@@ -1451,7 +3248,7 @@ function main() {
       const id = allocateId(data, 'RSK', data.risks);
       const risk = {
         id,
-        projectId: provided.has('project') ? flags.project : (data.projects[0]?.id || ''),
+        projectId: provided.has('project') ? flags.project : '',
         kind,
         title: flags.title.trim(),
         level,
@@ -1467,7 +3264,8 @@ function main() {
         source,
       };
       data.risks.unshift(risk);
-      commitSqliteMutation(ctx, { risks: [risk], sequences: ['RSK'] });
+      const mentions = syncCliMentionSource(data, { text: risk.mitigation, projectId: risk.projectId, sourceKind: 'risk', sourceRefId: risk.id, targetItemId: risk.linkedItemId, dueDate: risk.dueDate, today });
+      commitSqliteMutation(ctx, { risks: [risk], ...(mentions.item ? { work_items: [mentions.item] } : {}), sequences: ['RSK'] });
       output({ ok: true, risk }, flags, () => console.log(`已登记${risk.kind} ${risk.id} [${risk.level}] ${risk.title}`));
     } else if (cmd === 'risks update') {
       if (!flags.id) throw new Error('请提供 --id <RSK-xxx>');
@@ -1498,8 +3296,69 @@ function main() {
       if (!r.createdBy) r.createdBy = actor;
       r.updatedBy = actor;
       if (provided.has('source') || !r.source) r.source = source;
-      commitSqliteMutation(ctx, { risks: [r] });
+      const mentions = syncCliMentionSource(data, { text: r.mitigation || '', projectId: r.projectId, sourceKind: 'risk', sourceRefId: r.id, targetItemId: r.linkedItemId, dueDate: r.dueDate, today });
+      commitSqliteMutation(ctx, { risks: [r], ...(mentions.item ? { work_items: [mentions.item] } : {}) });
       output({ ok: true, risk: r }, flags, () => console.log(`已更新 ${r.id} [${r.status}] ${r.title}`));
+    } else if (cmd === 'reports list') {
+      const kind = provided.has('kind') ? assertOneOf(flags.kind, ['daily', 'weekly', 'monthly', 'other'], '--kind') : null;
+      const reports = (data.reportSnapshots || [])
+        .map((report) => reportView(data, report))
+        .filter((report) => (!flags.project || report.projectId === flags.project || report.sourceProjectId === flags.project) && (!kind || report.kind === kind))
+        .map(({ contentHtml: _contentHtml, originalSnapshot: _originalSnapshot, ...report }) => report);
+      output(reports, flags, (rows) => {
+        console.log(`报告列表（共 ${rows.length} 篇）`);
+        rows.forEach((report) => console.log(`- ${report.id} [${report.kind}] ${report.title}${report.projectId ? ` · 项目 ${report.projectId}` : report.sourceProjectId ? ` · 来源项目 ${report.sourceProjectId}` : ''} · ${report.updatedAt} · 版本 ${report.version}`));
+      });
+    } else if (cmd === 'reports get') {
+      const report = (data.reportSnapshots || []).find((entry) => entry.id === flags.id);
+      if (!report) throw new Error(`找不到报告: ${flags.id || '请提供 --id'}`);
+      output(reportView(data, report), flags);
+    } else if (cmd === 'reports create' || cmd === 'reports update') {
+      if (provided.has('content') && provided.has('content-file')) throw new Error('--content 与 --content-file 只能提供一项');
+      const hasContent = provided.has('content') || provided.has('content-file');
+      const projectId = provided.has('project') ? (flags.project === 'none' ? '' : String(flags.project || '')) : undefined;
+      if (projectId && !data.projects.some((project) => project.id === projectId)) throw new Error(`找不到项目: ${projectId}`);
+      const kind = provided.has('kind') ? assertOneOf(flags.kind, ['daily', 'weekly', 'monthly', 'other'], '--kind') : undefined;
+      if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
+      const stamp = new Date().toISOString();
+      if (cmd === 'reports create') {
+        if (!String(flags.title || '').trim()) throw new Error('请提供 --title <报告标题>');
+        const content = provided.has('content-file') ? prepareCliMentionText(ctx, fs.readFileSync(String(flags['content-file']), 'utf8')) : (flags.content || '');
+        const tags = provided.has('tags') ? String(flags.tags || '').split(/[,，]/).map((tag) => tag.trim()).filter(Boolean) : [];
+        const report = {
+          id: `REPORT-${crypto.randomUUID()}`, period: flags.title.trim(), createdAt: stamp,
+          totalHours: 0, totalDays: 0, summary: '', reportKind: kind || 'weekly',
+          reportTitle: flags.title.trim(), reportProjectId: projectId || '', reportTags: [...new Set(tags)],
+          reportContentHtml: addMentionSpans(reportTextToHtml(content), data.people), reportPinned: false, reportUpdatedAt: stamp,
+          isFreeReport: true, reportCreatedBy: actor, reportSource: source,
+        };
+        data.reportSnapshots.unshift(report);
+        commitSqliteMutation(ctx, { report_snapshots: [report] });
+        output({ ok: true, report: reportView(data, report) }, flags, (value) => console.log(`已创建报告 ${value.report.id} · 版本 ${value.report.version}`));
+      } else {
+        const report = (data.reportSnapshots || []).find((entry) => entry.id === flags.id);
+        if (!report) throw new Error(`找不到报告: ${flags.id || '请提供 --id'}`);
+        if (!flags['if-version']) throw new Error('修改报告需要 --if-version；请先执行 reports get --id <报告ID> --json 读取版本');
+        if (String(flags['if-version']) !== reportVersion(data, report)) {
+          throw new Error('报告版本已变化，已拒绝覆盖；请重新执行 reports get 读取并合并后重试。');
+        }
+        if (!hasContent && !provided.has('title') && !provided.has('kind') && !provided.has('project') && !provided.has('tags')) {
+          throw new Error('请提供至少一个待修改字段');
+        }
+        if (provided.has('title')) report.reportTitle = flags.title.trim();
+        if (kind) report.reportKind = kind;
+        if (projectId !== undefined) report.reportProjectId = projectId;
+        if (provided.has('tags')) report.reportTags = [...new Set(String(flags.tags || '').split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))];
+        if (hasContent) {
+          const content = provided.has('content-file') ? prepareCliMentionText(ctx, fs.readFileSync(String(flags['content-file']), 'utf8')) : flags.content;
+          report.reportContentHtml = addMentionSpans(reportTextToHtml(content), data.people);
+        }
+        report.reportUpdatedAt = stamp;
+        report.reportUpdatedBy = actor;
+        report.reportSource = source;
+        commitSqliteMutation(ctx, { report_snapshots: [report] });
+        output({ ok: true, report: reportView(data, report) }, flags, (value) => console.log(`已更新报告 ${value.report.id} · 版本 ${value.report.version}`));
+      }
     } else if (cmd === 'notes list') {
       const list = (data.notes || []).filter((n) => !flags.project || n.projectId === flags.project);
       output(list, flags, (rows) => {
@@ -1525,7 +3384,7 @@ function main() {
         title: flags.title.trim(),
         projectId: flags.project || '',
         tags,
-        contentHtml: plainTextToHtml(flags.content || ''),
+        contentHtml: addMentionSpans(plainTextToHtml(flags.content || ''), data.people),
         pinned: false,
         createdAt: stamp,
         updatedAt: stamp,
@@ -1593,7 +3452,8 @@ function main() {
               c.code,
               c.vendor,
               ...(c.clauses || []).map((cl) => `${cl.no} ${cl.title}`),
-              ...(c.installments || []).map((ins) => `${ins.name} ${ins.teamName || ''}`)
+              ...(c.installments || []).map((ins) => `${ins.name} ${ins.teamName || ''}`),
+              ...(c.modules || []).map((m) => `${m.code || ''} ${m.name || ''} ${m.description || ''}`)
             )
           )
           .map((c) => ({ id: c.id, projectId: c.projectId, code: c.code, name: c.name })),
@@ -1654,8 +3514,10 @@ function main() {
       const scopedLogs = (data.worklogs || []).filter(
         (wl) => dateInRange(wl.date) && (!personFilter || wl.personId === personFilter)
       );
-      const pendingHoursLogs = scopedLogs.filter((wl) => typeof wl.hours !== 'number' || !Number.isFinite(wl.hours)).length;
-      const numericLogs = scopedLogs.filter((wl) => typeof wl.hours === 'number' && Number.isFinite(wl.hours));
+      const isPlannedLog = (wl) => wl?.entryType === 'planned' || wl?.entryType === 'prefill';
+      const actualScopedLogs = scopedLogs.filter((wl) => !isPlannedLog(wl));
+      const pendingHoursLogs = actualScopedLogs.filter((wl) => typeof wl.hours !== 'number' || !Number.isFinite(wl.hours)).length;
+      const numericLogs = actualScopedLogs.filter((wl) => typeof wl.hours === 'number' && Number.isFinite(wl.hours) && wl.hours > 0);
       const totalHoursRaw = numericLogs.reduce((s, wl) => s + wl.hours, 0);
       const totalHours = Number(totalHoursRaw.toFixed(1));
       const totalDays = Number((totalHoursRaw / hpd).toFixed(2));
@@ -1729,29 +3591,75 @@ function main() {
         }))
         .sort((a, b) => b.hours - a.hours);
 
+      const rollup = computeHierarchyRollup({
+        worklogs: scopedLogs,
+        workItems: data.workItems || [],
+        contracts: data.contracts || [],
+      });
+      const byContractModule = [];
+      for (const c of data.contracts || []) {
+        const flatMods = flattenHierarchyTree(c.modules || [], (m) => m.name);
+        for (const entry of flatMods) {
+          const mod = entry.node;
+          const bucket = rollup.byModuleId.get(mod.id);
+          if (!bucket || bucket.cumulativeHours <= 0) continue;
+          byContractModule.push({
+            contractId: c.id,
+            contractName: c.name,
+            moduleId: mod.id,
+            parentId: mod.parentId ?? null,
+            code: mod.code || '',
+            name: mod.name,
+            scope: mod.scope === 'out' ? 'out' : 'in',
+            depth: entry.depth,
+            pathNames: entry.pathNames,
+            directHours: Number(bucket.directHours.toFixed(1)),
+            descendantHours: Number(bucket.descendantHours.toFixed(1)),
+            cumulativeHours: Number(bucket.cumulativeHours.toFixed(1)),
+            directLogCount: bucket.directLogCount,
+          });
+        }
+      }
+
       const summary = {
         range,
         periodLabel,
         personFilter: personFilter || 'ALL',
         hoursPerDay: hpd,
-        totalLogs: scopedLogs.length,
+        totalLogs: actualScopedLogs.length,
         pendingHoursLogs,
         totalHours,
+        plannedHours: Number(rollup.plannedHours.toFixed(1)),
         totalDays,
         extraHours: Number(extraHoursRaw.toFixed(1)),
         extraDays: Number((extraHoursRaw / hpd).toFixed(2)),
+        inContractHours: Number(rollup.inContractHours.toFixed(1)),
+        outContractHours: Number(rollup.outContractHours.toFixed(1)),
+        unassignedModuleHours: Number(rollup.unassignedModuleHours.toFixed(1)),
+        byContractModule,
         byProject,
         byPerson,
       };
       output(summary, flags, (s) => {
         console.log(`工时与投入汇总 [${s.periodLabel} · 人员: ${s.personFilter}]`);
         console.log(
-          `- 总工时: ${s.totalHours.toFixed(1)}h (${s.totalDays.toFixed(2)} 人天) · 超出每日 ${s.hoursPerDay}h 加班: ${s.extraHours.toFixed(1)}h · 记录: ${s.totalLogs} 条`
+          `- 总工时: ${s.totalHours.toFixed(1)}h (${s.totalDays.toFixed(2)} 人天) · 计划/预填工时: ${s.plannedHours.toFixed(1)}h · 超出每日 ${s.hoursPerDay}h 加班: ${s.extraHours.toFixed(1)}h · 记录: ${s.totalLogs} 条`
+        );
+        console.log(
+          `- 合同口径: 合同内 ${s.inContractHours.toFixed(1)}h · 合同外 ${s.outContractHours.toFixed(1)}h · 未关联合同模块 ${s.unassignedModuleHours.toFixed(1)}h`
         );
         if (s.byProject.length) {
           console.log('\n按项目分布:');
           s.byProject.forEach((p) =>
             console.log(`  - ${p.projectName}: ${p.hours.toFixed(1)}h (${p.manDays.toFixed(2)} 人天 · ${p.sharePercent}%)`)
+          );
+        }
+        if (s.byContractModule.length) {
+          console.log('\n按合同功能模块归集:');
+          s.byContractModule.forEach((m) =>
+            console.log(
+              `  ${'  '.repeat(m.depth)}- [${m.contractName}] ${m.code ? `${m.code} ` : ''}${m.name}: 直接 ${m.directHours.toFixed(1)}h / 累计 ${m.cumulativeHours.toFixed(1)}h`
+            )
           );
         }
       });
@@ -1763,7 +3671,7 @@ function main() {
           const wi = data.workItems.find((w) => w.id === c.targetItemId);
           return wi ? wi.status !== '已完成' && wi.status !== '已终止' : false;
         }).length;
-        return { id: m.id, projectId: m.projectId, date: m.date, title: m.title, unresolvedCount: unresolved };
+        return { id: m.id, projectId: m.projectId, date: m.date, title: m.title, recurrence: m.recurrence, seriesId: m.seriesId, occurrenceDate: m.occurrenceDate, unresolvedCount: unresolved };
       });
       output(summary, flags, (rows) => {
         console.log(`会议记录（共 ${rows.length} 场）`);
@@ -1772,20 +3680,26 @@ function main() {
     } else if (cmd === 'meetings create') {
       if (!String(flags.title || '').trim()) throw new Error('请提供 --title <会议主题>');
       const mtgDatePrefix = provided.has('date') ? assertStrictYmd(flags.date, '会议日期') : today;
+      const frequency = provided.has('frequency') ? String(flags.frequency).trim() : '';
+      if (frequency && !['daily', 'weekly', 'monthly'].includes(frequency)) throw new Error('--frequency 须为 daily|weekly|monthly');
+      const until = provided.has('until') ? assertStrictYmd(flags.until, '重复结束日期') : '';
+      if (until && (!frequency || until < mtgDatePrefix)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
+      const meetingTime = provided.has('time') ? assertMeetingTime(flags.time) : '';
       const nowTime = new Date().toTimeString().slice(0, 5);
       const id = allocateId(data, 'MTG', data.meetings);
       const mtg = {
         id,
-        projectId: provided.has('project') ? flags.project : (data.projects[0]?.id || ''),
+        projectId: provided.has('project') ? flags.project : '',
         relatedProjectIds: [],
         title: flags.title.trim(),
-        date: `${mtgDatePrefix} ${nowTime}`,
+        date: meetingTime ? `${mtgDatePrefix} ${meetingTime}` : mtgDatePrefix,
+        ...(frequency ? { recurrence: { frequency, ...(until ? { until } : {}) } } : {}),
         createdAt: `${today} ${nowTime}`,
         location: 'CLI 导入',
         attendees: ['U-ME'],
         mediaFiles: [],
         transcriptSnippet: '',
-        notesHtml: flags.note ? flags.note.split('\n').filter(Boolean) : ['待补充会议要点'],
+        notesHtml: flags.note ? flags.note.split('\n').map((line) => line.trim()).filter(Boolean) : [],
         candidates: [],
         createdBy: actor,
         source,
@@ -1793,14 +3707,56 @@ function main() {
       data.meetings.unshift(mtg);
       commitSqliteMutation(ctx, { meetings: [mtg], sequences: ['MTG'] });
       output({ ok: true, meeting: mtg }, flags, () => console.log(`已创建会议 ${mtg.id} · ${mtg.title}`));
+    } else if (cmd === 'meetings update') {
+      const series = data.meetings.find((meeting) => meeting.id === flags.id);
+      if (!series) throw new Error(`会议不存在: ${flags.id}`);
+      if (!['title', 'date', 'time', 'frequency', 'until', 'note'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
+      let meeting = series;
+      let occurrenceDate = '';
+      if (provided.has('occurrence')) {
+        occurrenceDate = assertMeetingOccurrence(series, flags.occurrence);
+        if (provided.has('frequency') || provided.has('until')) throw new Error('单次会议不能修改系列重复规则');
+        meeting = data.meetings.find((entry) => entry.seriesId === series.id && entry.occurrenceDate === occurrenceDate);
+        if (!meeting) {
+          const displayed = series.recurrence.exceptions?.[occurrenceDate] || occurrenceDate;
+          meeting = { id: `${series.id}@${occurrenceDate}`, projectId: series.projectId, relatedProjectIds: [...(series.relatedProjectIds || [])], title: series.title,
+            date: `${displayed}${series.date.slice(10)}`, createdAt: today, location: series.location, attendees: [...(series.attendees || [])],
+            mediaFiles: [], transcriptSnippet: '', notesHtml: [], candidates: [], seriesId: series.id, occurrenceDate };
+          data.meetings.unshift(meeting);
+        }
+      }
+      if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('会议主题不能为空');
+      const nextDate = provided.has('date') ? assertStrictYmd(flags.date, '会议日期') : meeting.date.slice(0, 10);
+      const timeSuffix = provided.has('time')
+        ? (flags.time === 'none' || flags.time === '' ? '' : ` ${assertMeetingTime(flags.time)}`)
+        : meeting.date.slice(10);
+      const frequency = provided.has('frequency') ? String(flags.frequency || '').trim() : meeting.recurrence?.frequency || '';
+      if (frequency && !['daily', 'weekly', 'monthly', 'none'].includes(frequency)) throw new Error('--frequency 须为 daily|weekly|monthly|none');
+      const until = provided.has('until') ? (flags.until === 'none' ? '' : assertStrictYmd(flags.until, '重复结束日期')) : frequency === 'none' ? '' : meeting.recurrence?.until || '';
+      if (until && (!frequency || frequency === 'none' || until < nextDate)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
+      if (provided.has('title')) meeting.title = flags.title.trim();
+      if (provided.has('date') || provided.has('time')) meeting.date = `${nextDate}${timeSuffix}`;
+      if (provided.has('note')) meeting.notesHtml = String(flags.note || '').split('\n').map((line) => line.trim()).filter(Boolean);
+      if (provided.has('frequency') || provided.has('until')) {
+        if (!frequency || frequency === 'none') delete meeting.recurrence;
+        else meeting.recurrence = { frequency, ...(until ? { until } : {}), ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}) };
+      }
+      const parent = meeting.seriesId ? data.meetings.find((entry) => entry.id === meeting.seriesId) : null;
+      if (parent?.recurrence && provided.has('date')) parent.recurrence.exceptions = { ...(parent.recurrence.exceptions || {}), [meeting.occurrenceDate]: nextDate };
+      const updatedLogs = provided.has('date') && !meeting.recurrence ? data.worklogs.filter((log) =>
+        log.meetingId === meeting.id || (parent && log.meetingId === parent.id && log.meetingOccurrenceDate === meeting.occurrenceDate)) : [];
+      for (const log of updatedLogs) log.meetingActualDate = nextDate;
+      commitSqliteMutation(ctx, { meetings: parent ? [meeting, parent] : [meeting], ...(updatedLogs.length ? { worklogs: updatedLogs } : {}), sequences: [] });
+      output({ ok: true, meeting }, flags, () => console.log(`已更新会议 ${meeting.id} · ${meeting.title}`));
     } else if (cmd === 'worklogs list') {
       let rows = data.worklogs;
       if (flags.project) rows = rows.filter((l) => l.projectId === flags.project);
       if (flags.from) rows = rows.filter((l) => l.date >= flags.from);
       if (flags.to) rows = rows.filter((l) => l.date <= flags.to);
       output(rows, flags, (list) => {
-        const sumH = list.reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0);
-        console.log(`工作记录（${list.length} 条 · 已登记 ${sumH.toFixed(1)}h / ${(sumH / hpd).toFixed(2)} 人天）`);
+        const sumH = list.filter((l) => l.entryType !== 'planned' && l.entryType !== 'prefill').reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0);
+        const planned = list.filter((l) => l.entryType === 'planned' || l.entryType === 'prefill').reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0);
+        console.log(`工作记录（${list.length} 条 · 实际 ${sumH.toFixed(1)}h / ${(sumH / hpd).toFixed(2)} 人天 · 计划 ${planned.toFixed(1)}h）`);
         list.forEach((l) => console.log(`- ${l.id} [${l.date}] ${l.personId} ${l.hours === null ? '待补工时' : `${l.hours}h`} · ${l.note}`));
       });
     } else if (cmd === 'worklogs add') {
@@ -1814,7 +3770,32 @@ function main() {
       }
       const id = allocateId(data, 'WL', data.worklogs);
       const linkedItemForAdd = flags.item ? data.workItems.find((w) => w.id === flags.item) : null;
-      const effectiveProjId = flags.project || linkedItemForAdd?.projectId || '';
+      const linkedMeetingForAdd = flags.meeting ? data.meetings.find((meeting) => meeting.id === flags.meeting) : null;
+      if (Boolean(flags.item) === Boolean(flags.meeting) || (flags.meeting && !linkedMeetingForAdd)) throw new Error('请选择一个已有需求、任务或会议（--item 或 --meeting）');
+      if (linkedMeetingForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期会议须提供 --occurrence 场次原始日期');
+      const occurrence = provided.has('occurrence') ? (linkedMeetingForAdd ? assertMeetingOccurrence(linkedMeetingForAdd, flags.occurrence) : (() => { throw new Error('--occurrence 需要 --meeting'); })()) : linkedMeetingForAdd?.occurrenceDate;
+      const meetingActualDate = linkedMeetingForAdd ? meetingWorklogActualDate(data, linkedMeetingForAdd, occurrence) : undefined;
+      const effectiveProjId = flags.project || linkedItemForAdd?.projectId || linkedMeetingForAdd?.projectId || '';
+      const linkedTarget = linkedItemForAdd || linkedMeetingForAdd;
+      if (effectiveProjId && linkedTarget && effectiveProjId !== linkedTarget.projectId && !(linkedTarget.relatedProjectIds || []).includes(effectiveProjId)) throw new Error('所选项目与关联对象不匹配');
+      const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
+      const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
+      const isExplicitUnassigned =
+        (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
+        (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
+      const cmPatch = (provided.has('contract') || provided.has('module') || provided.has('scope'))
+        ? resolveContractModulePatch(data, flags, provided)
+        : null;
+      const attributionMode = isExplicitUnassigned
+        ? 'unassigned'
+        : provided.has('module') && cmPatch?.contractModuleId
+          ? 'custom'
+          : 'inherit';
+      const explicitScope = provided.has('scope')
+        ? cmPatch?.contractScope
+        : isExplicitUnassigned
+          ? 'out'
+          : undefined;
       const wl = {
         id,
         date: wlDate,
@@ -1822,6 +3803,19 @@ function main() {
         recorderId: 'U-ME',
         projectId: effectiveProjId,
         itemId: flags.item || '',
+        ...(linkedMeetingForAdd ? { meetingId: linkedMeetingForAdd.id, meetingTitle: linkedMeetingForAdd.title } : {}),
+        ...(occurrence ? { meetingOccurrenceDate: occurrence } : {}),
+        ...(meetingActualDate ? { meetingActualDate } : {}),
+        attributionMode,
+        ...(isExplicitUnassigned
+          ? { contractId: '', contractModuleId: '' }
+          : attributionMode === 'inherit'
+            ? { ...(cmPatch?.contractId ? { contractId: cmPatch.contractId } : {}) }
+            : {
+                ...(cmPatch?.contractId ? { contractId: cmPatch.contractId } : {}),
+                ...(cmPatch?.contractModuleId ? { contractModuleId: cmPatch.contractModuleId } : {}),
+              }),
+        ...(explicitScope ? { contractScope: explicitScope } : {}),
         hours,
         ...(workCategory ? { workCategory } : {}),
         ...(rawEntryType ? { entryType: rawEntryType } : {}),
@@ -1838,6 +3832,8 @@ function main() {
       if (wl.itemId) {
         const linkedItem = data.workItems.find((w) => w.id === wl.itemId);
         if (linkedItem) {
+          migrateItemMentionParticipants(data, linkedItem);
+          addMentionParticipants(linkedItem, extractMentionedPersonIds(wl.note, data.people));
           if (!Array.isArray(linkedItem.activities)) linkedItem.activities = [];
           const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
           const isActualEffective = wl.date <= today && wl.entryType !== 'planned' && wl.entryType !== 'prefill';
@@ -1880,10 +3876,15 @@ function main() {
         provided.has('person') ||
         provided.has('project') ||
         provided.has('item') ||
+        provided.has('meeting') ||
+        provided.has('occurrence') ||
         provided.has('category') ||
-        provided.has('entry-type');
+        provided.has('entry-type') ||
+        provided.has('contract') ||
+        provided.has('module') ||
+        provided.has('scope');
       if (!hasUpdates) {
-        throw new Error('请至少提供一项待修改字段（--date / --note / --hours / --person / --project / --item / --category / --entry-type）');
+        throw new Error('请至少提供一项待修改字段（--date / --note / --hours / --person / --project / --item / --category / --entry-type / --contract / --module / --scope）');
       }
 
       const nextDate = provided.has('date') ? assertStrictYmd(flags.date, '日期') : wl.date;
@@ -1899,8 +3900,18 @@ function main() {
       const nextNote = provided.has('note') ? flags.note.trim() : wl.note;
       const nextHours = provided.has('hours') ? normalizeHoursInput(flags.hours) : wl.hours;
       const nextPersonId = provided.has('person') ? (flags.person || 'U-ME') : wl.personId;
-      const nextProjectId = provided.has('project') ? flags.project : wl.projectId;
-      const nextItemId = provided.has('item') ? flags.item : wl.itemId;
+      const nextItemId = provided.has('item') ? flags.item : (provided.has('meeting') && flags.meeting ? '' : wl.itemId || '');
+      const nextMeetingId = provided.has('meeting') ? flags.meeting : (provided.has('item') && flags.item ? '' : wl.meetingId || '');
+      const targetChanged = nextItemId !== (wl.itemId || '') || nextMeetingId !== (wl.meetingId || '');
+      const nextItem = data.workItems.find((item) => item.id === nextItemId);
+      const nextMeeting = data.meetings.find((meeting) => meeting.id === nextMeetingId);
+      if ((nextItemId && nextMeetingId) || (targetChanged && !nextItemId && !nextMeetingId && (wl.itemId || wl.meetingId)) ||
+          (targetChanged && ((nextItemId && !nextItem) || (nextMeetingId && !nextMeeting)))) throw new Error('请选择一个有效的需求、任务或会议');
+      const nextProjectId = provided.has('project') ? flags.project : (targetChanged ? nextItem?.projectId || nextMeeting?.projectId || '' : wl.projectId);
+      const nextTarget = nextItem || nextMeeting;
+      if ((targetChanged || nextProjectId !== wl.projectId) && nextTarget && nextProjectId && nextProjectId !== nextTarget.projectId && !(nextTarget.relatedProjectIds || []).includes(nextProjectId)) throw new Error('所选项目与关联对象不匹配');
+      const nextOccurrence = provided.has('occurrence') ? (nextMeeting ? assertMeetingOccurrence(nextMeeting, flags.occurrence) : (() => { throw new Error('--occurrence 需要 --meeting'); })()) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
+      if (targetChanged && nextMeeting?.recurrence && !nextOccurrence) throw new Error('周期会议须提供 --occurrence 场次原始日期');
 
       const oldProjId = wl.projectId;
       const oldItemId = wl.itemId;
@@ -1935,6 +3946,17 @@ function main() {
       wl.personId = nextPersonId;
       wl.projectId = nextProjectId;
       wl.itemId = nextItemId;
+      if (targetChanged) {
+        if (nextMeeting) { wl.meetingId = nextMeeting.id; wl.meetingTitle = nextMeeting.title; }
+        else { delete wl.meetingId; delete wl.meetingTitle; }
+      }
+      if (nextOccurrence) wl.meetingOccurrenceDate = nextOccurrence;
+      else delete wl.meetingOccurrenceDate;
+      if (targetChanged || provided.has('occurrence')) {
+        const meetingActualDate = nextMeeting ? meetingWorklogActualDate(data, nextMeeting, nextOccurrence) : undefined;
+        if (meetingActualDate) wl.meetingActualDate = meetingActualDate;
+        else delete wl.meetingActualDate;
+      }
       if (!wl.projectId && wl.itemId) {
         wl.projectId = data.workItems.find((w) => w.id === wl.itemId)?.projectId || '';
       }
@@ -1947,6 +3969,48 @@ function main() {
         const et = String(flags['entry-type'] ?? '').trim();
         if (et) wl.entryType = et;
         else delete wl.entryType;
+      }
+      const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
+      const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
+      const isExplicitUnassigned =
+        (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
+        (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
+      const cmPatch = (provided.has('contract') || provided.has('module') || provided.has('scope'))
+        ? resolveContractModulePatch(data, flags, provided, wl)
+        : null;
+      if (isExplicitUnassigned) {
+        wl.attributionMode = 'unassigned';
+        wl.contractId = '';
+        wl.contractModuleId = '';
+        wl.contractScope = provided.has('scope') ? cmPatch.contractScope : 'out';
+      } else if (cmPatch) {
+        if (provided.has('module')) {
+          wl.attributionMode = 'custom';
+          if (cmPatch.contractId) wl.contractId = cmPatch.contractId;
+          else delete wl.contractId;
+          if (cmPatch.contractModuleId) wl.contractModuleId = cmPatch.contractModuleId;
+          else delete wl.contractModuleId;
+          if (!provided.has('scope')) {
+            delete wl.contractScope;
+          }
+        } else if (provided.has('contract')) {
+          if (cmPatch.contractId) wl.contractId = cmPatch.contractId;
+          else delete wl.contractId;
+          if (cmPatch.contractModuleId) wl.contractModuleId = cmPatch.contractModuleId;
+          else delete wl.contractModuleId;
+          if (!wl.attributionMode || wl.attributionMode === 'unassigned') wl.attributionMode = 'inherit';
+          if (!provided.has('scope')) {
+            delete wl.contractScope;
+          }
+        }
+        if (provided.has('scope')) {
+          wl.contractScope = cmPatch.contractScope;
+        }
+      } else if (provided.has('item') && nextItemId !== oldItemId && wl.attributionMode !== 'unassigned') {
+        wl.attributionMode = 'inherit';
+        delete wl.contractId;
+        delete wl.contractModuleId;
+        delete wl.contractScope;
       }
       if (!wl.createdBy) wl.createdBy = actor;
       wl.updatedBy = actor;
@@ -2030,6 +4094,14 @@ function main() {
           }
         }
 
+        if (wl.itemId) {
+          const target = data.workItems.find((w) => w.id === wl.itemId);
+          if (target) {
+            migrateItemMentionParticipants(data, target);
+            addMentionParticipants(target, extractMentionedPersonIds(wl.note, data.people));
+            affectedItemsMap.set(target.id, target);
+          }
+        }
         const tableWrites = { worklogs: [wl], sequences: [] };
         if (affectedProjectsMap.size > 0) tableWrites.projects = [...affectedProjectsMap.values()];
         if (affectedItemsMap.size > 0) tableWrites.work_items = [...affectedItemsMap.values()];
@@ -2094,16 +4166,23 @@ function main() {
           console.log(`本地资料盘点 [${s.project}]：总计 ${s.totalFiles} · 正常 ${s.okFiles} · 失联 ${s.missingFiles} · 99-未归档 ${s.unsorted99}`);
         });
       } else if (cmd === 'reports preview') {
-        const weekLogs = data.worklogs.filter((l) => isDateInWeek(l.date, today));
+        const weekAllLogs = data.worklogs.filter((l) => isDateInWeek(l.date, today));
+        const weekLogs = weekAllLogs.filter((l) => l.entryType !== 'planned' && l.entryType !== 'prefill');
+        const weekPlannedLogs = weekAllLogs.filter((l) => l.entryType === 'planned' || l.entryType === 'prefill');
         const totalHours = Number(weekLogs.reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0).toFixed(1));
+        const plannedHours = Number(
+          weekPlannedLogs.reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0).toFixed(1)
+        );
         const payload = {
           period: week.label,
           weekStart: week.start,
           weekEnd: week.end,
           hoursPerDay: hpd,
           totalLogs: weekLogs.length,
-          historicalLogsExcluded: data.worklogs.length - weekLogs.length,
+          plannedLogs: weekPlannedLogs.length,
+          historicalLogsExcluded: data.worklogs.length - weekAllLogs.length,
           totalHours,
+          plannedHours,
           totalDays: Number((totalHours / hpd).toFixed(2)),
           projectCount: data.projects.filter((p) => !p.archived).length,
         };
@@ -2111,6 +4190,9 @@ function main() {
           console.log(`# PM Book 本周报草稿 (${p.period})`);
           console.log(`- 统计周期：${p.weekStart} ~ ${p.weekEnd}（已排除 ${p.historicalLogsExcluded} 条历史记录）`);
           console.log(`- 已登记工时：${p.totalHours.toFixed(1)}h（${p.totalDays.toFixed(2)} 人天，按 ${p.hoursPerDay}h/天）`);
+          if (p.plannedHours > 0 || p.plannedLogs > 0) {
+            console.log(`- 计划/预填工时（不计入实际工时）：${p.plannedHours.toFixed(1)}h（${p.plannedLogs} 条）`);
+          }
         });
       } else {
         throw new Error(`未知命令: ${cmd}（运行 pmbook help 查看可用命令）`);

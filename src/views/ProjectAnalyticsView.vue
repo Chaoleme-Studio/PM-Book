@@ -3,10 +3,16 @@ import { computed, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ArrowLeft, ExternalLink } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
+import {
+  findContractAndModule,
+  flattenHierarchyTree,
+  resolveItemAttribution,
+} from '@/utils/hierarchyRollup';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartPalette, getChartTokens, getStatusChartColor } from '@/utils/chartTheme';
-import type { WorkItem, WorkItemStatus, Worklog } from '@/types/pmbook';
+import type { Contract, ContractModule, WorkItem, WorkItemStatus, Worklog } from '@/types/pmbook';
 
 type Perspective = 'project' | 'person';
 type RangeKey = 'day' | 'week' | 'month' | 'year' | 'all';
@@ -41,6 +47,7 @@ const store = usePmBookStore();
 const today = computed(() => store.currentDate);
 
 const perspective = ref<Perspective>('project');
+const includeInactiveOrExternalPeople = ref<boolean>(false);
 const range = ref<RangeKey>('month');
 const areaMode = ref<AreaMode>('treemap');
 const treemapLevel = ref<TreemapLevel>('grouped');
@@ -85,7 +92,24 @@ function inRange(dateStr: string): boolean {
   return true;
 }
 
-const rangedWorklogs = computed<Worklog[]>(() => store.worklogs.filter((wl) => inRange(wl.date)));
+const rangedAllWorklogs = computed<Worklog[]>(() => {
+  const seen = new Set<string>();
+  const out: Worklog[] = [];
+  for (const wl of store.worklogs) {
+    if (!wl || seen.has(wl.id)) continue;
+    if (!inRange(wl.date)) continue;
+    seen.add(wl.id);
+    out.push(wl);
+  }
+  return out;
+});
+
+const rangedWorklogs = computed<Worklog[]>(() =>
+  rangedAllWorklogs.value.filter((wl) => !isPlannedWorklog(wl))
+);
+
+const globalRollup = computed(() => store.computeScopedRollup(rangedAllWorklogs.value));
+const contractScopeProjectFilter = ref<string>(store.scopedProject?.id ?? '');
 
 const rangedItems = computed<WorkItem[]>(() => {
   if (range.value === 'all') return store.workItems;
@@ -145,6 +169,8 @@ const summaryRows = computed(() => {
           id: pid,
           name: proj ? proj.name : '跨项目日常管理',
           sub: proj ? `${proj.code} · ${proj.phase}` : '日常协调',
+          archived: Boolean(proj?.archived),
+          external: false,
           hours,
           itemCount: items.length,
           blocked,
@@ -172,6 +198,8 @@ const summaryRows = computed(() => {
         id: person.id,
         name: person.name,
         sub: person.dept || person.title || '成员',
+        archived: Boolean(person.archived),
+        external: Boolean(person.external),
         hours,
         itemCount: items.length,
         blocked: items.filter((w) => w.status === '已阻塞').length,
@@ -184,7 +212,14 @@ const summaryRows = computed(() => {
         ).length,
       };
     })
-    .filter((r) => r.hours > 0 || r.itemCount > 0)
+    .filter((r) => {
+      if (r.hours <= 0 && r.itemCount <= 0) return false;
+      if (!includeInactiveOrExternalPeople.value) {
+        if (r.external) return false;
+        if (r.archived && r.hours <= 0) return false;
+      }
+      return true;
+    })
     .sort((a, b) => b.hours - a.hours || b.itemCount - a.itemCount);
 
   return rows.map((r, idx) => ({
@@ -196,6 +231,7 @@ const summaryRows = computed(() => {
 watch(
   () => store.scopedProject?.id,
   (pid, prevPid) => {
+    contractScopeProjectFilter.value = pid ?? '';
     if (pid) {
       perspective.value = 'project';
       drillId.value = pid;
@@ -214,7 +250,7 @@ watch([perspective, range, summaryRows], () => {
   }
 });
 
-const totalHours = computed(() => rangedWorklogs.value.reduce((s, l) => s + (l.hours ?? 0), 0));
+const totalHours = computed(() => globalRollup.value.totalHours);
 const blockedCount = computed(() => rangedItems.value.filter((w) => w.status === '已阻塞').length);
 const doneCount = computed(() => rangedItems.value.filter((w) => w.status === '已完成').length);
 const completedInRangeCount = computed(
@@ -228,7 +264,9 @@ const openRiskCount = computed(() => store.risks.filter((r) => r.status !== '已
 const activeEntityCount = computed(
   () => summaryRows.value.filter((r) => r.hours > 0 || r.itemCount > 0).length
 );
-const activePeopleLibraryCount = computed(() => store.people.filter((p) => !p.archived).length);
+const activePeopleLibraryCount = computed(() =>
+  includeInactiveOrExternalPeople.value ? store.people.length : store.internalActivePeople.length
+);
 
 // Consistent tonal treemap project color lookup (works in both project and person perspective)
 const treemapProjectColorMap = computed(() => {
@@ -538,9 +576,13 @@ const level1TreemapPoints = computed<Highcharts.PointOptionsObject[]>(() => {
   }
   const rowNameMap = new Map(summaryRows.value.map((r) => [r.id, r.name]));
 
+  const personById = new Map(store.people.map((p) => [p.id, p]));
   for (const wl of positiveLogs) {
     const pid = wl.projectId || 'COMMON';
     const gid = perspective.value === 'project' ? pid : wl.personId || 'U-ME';
+    if (perspective.value === 'person' && !includeInactiveOrExternalPeople.value) {
+      if (personById.get(gid)?.external) continue;
+    }
     const gName =
       rowNameMap.get(gid) ??
       (perspective.value === 'project' ? resolveProjectName(gid) : store.getPerson(gid).name);
@@ -1092,17 +1134,21 @@ const drillBreakdownRows = computed(() => {
   }
   return [...map.entries()]
     .sort((a, b) => b[1] - a[1])
-    .map(([k, h], idx) => ({
-      key: k,
-      label:
-        perspective.value === 'project'
-          ? store.getPerson(k).name
+    .map(([k, h], idx) => {
+      const person = perspective.value === 'project' ? store.getPerson(k) : null;
+      return {
+        key: k,
+        label: person
+          ? person.archived
+            ? `${person.name} (已停用)`
+            : person.name
           : k === 'COMMON'
             ? '跨项目日常管理'
             : store.getProject(k)?.name || k,
-      hours: h,
-      color: k === 'COMMON' ? tokens.value.neutral : pal[idx % pal.length],
-    }));
+        hours: h,
+        color: k === 'COMMON' ? tokens.value.neutral : pal[idx % pal.length],
+      };
+    });
 });
 
 const drillBreakdownBarOptions = computed<Highcharts.Options>(() => {
@@ -1313,9 +1359,132 @@ const drillDailyAreaOptions = computed<Highcharts.Options>(() => {
   };
 });
 
-function itemLoggedHours(itemId: string): number {
-  return drillWorklogs.value.filter((wl) => wl.itemId === itemId).reduce((s, l) => s + (l.hours ?? 0), 0);
+interface ContractModuleRowView {
+  module: ContractModule;
+  depth: number;
+  directHours: number;
+  descendantHours: number;
+  cumulativeHours: number;
+  sharePct: number;
 }
+
+interface ContractModuleGroupView {
+  contract: Contract;
+  projectName: string;
+  totalHours: number;
+  unassignedToModuleHours: number;
+  rows: ContractModuleRowView[];
+}
+
+function pctOf(part: number, total: number): number {
+  if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.min(100, Math.max(0, (part / total) * 100));
+}
+
+function buildContractModuleGroups(
+  contractsList: ReadonlyArray<Contract>,
+  rollup: ReturnType<typeof store.computeScopedRollup>
+): ContractModuleGroupView[] {
+  const denom = rollup.totalHours;
+  const groups: ContractModuleGroupView[] = [];
+  for (const c of contractsList) {
+    const sortedModules = [...(c.modules ?? [])].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.code.localeCompare(b.code)
+    );
+    const flat = flattenHierarchyTree(sortedModules, (m) => m.name);
+    const cStat = rollup.byContractId.get(c.id) ?? { totalHours: 0, unassignedToModuleHours: 0 };
+    const rows: ContractModuleRowView[] = flat.map(({ node, depth }) => {
+      const bucket = rollup.byModuleId.get(node.id) ?? {
+        directHours: 0,
+        descendantHours: 0,
+        cumulativeHours: 0,
+        directLogCount: 0,
+      };
+      return {
+        module: node,
+        depth,
+        directHours: bucket.directHours,
+        descendantHours: bucket.descendantHours,
+        cumulativeHours: bucket.cumulativeHours,
+        sharePct: pctOf(bucket.cumulativeHours, denom),
+      };
+    });
+    if (rows.length === 0 && cStat.totalHours <= 0) continue;
+    groups.push({
+      contract: c,
+      projectName: resolveProjectName(c.projectId),
+      totalHours: cStat.totalHours,
+      unassignedToModuleHours: cStat.unassignedToModuleHours,
+      rows,
+    });
+  }
+  return groups.sort((a, b) => b.totalHours - a.totalHours);
+}
+
+const level1ContractLogs = computed<Worklog[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  if (!pid) return rangedWorklogs.value;
+  return rangedWorklogs.value.filter((wl) => (wl.projectId || 'COMMON') === pid);
+});
+
+const level1ContractRollup = computed(() => store.computeScopedRollup(level1ContractLogs.value));
+
+const level1ContractGroups = computed<ContractModuleGroupView[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  const scopedContracts = pid
+    ? store.contracts.filter((c) => c.projectId === pid)
+    : store.contracts;
+  return buildContractModuleGroups(scopedContracts, level1ContractRollup.value);
+});
+
+const drillRollup = computed(() => store.computeScopedRollup(drillWorklogs.value));
+
+const drillContractGroups = computed<ContractModuleGroupView[]>(() => {
+  if (!drillId.value) return [];
+  if (perspective.value === 'project') {
+    if (drillId.value === 'COMMON') return [];
+    const scopedContracts = store.contracts.filter((c) => c.projectId === drillId.value);
+    return buildContractModuleGroups(scopedContracts, drillRollup.value);
+  }
+  const activeContractIds = new Set<string>();
+  for (const [cid, stat] of drillRollup.value.byContractId.entries()) {
+    if (stat.totalHours > 0) activeContractIds.add(cid);
+  }
+  const scopedContracts = store.contracts.filter(
+    (c) => activeContractIds.has(c.id) || (c.modules ?? []).some((m) => (drillRollup.value.byModuleId.get(m.id)?.cumulativeHours ?? 0) > 0)
+  );
+  return buildContractModuleGroups(scopedContracts, drillRollup.value);
+});
+
+const drillItemRankRows = computed(() => {
+  return [...drillItems.value]
+    .map((w) => {
+      const bucket = drillRollup.value.byItemId.get(w.id) ?? {
+        directHours: 0,
+        descendantHours: 0,
+        cumulativeHours: 0,
+        directLogCount: 0,
+      };
+      const attr = resolveItemAttribution(w, workItemMap.value, store.contracts);
+      const { contract, module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+      const moduleLabel = module
+        ? `${module.code ? `${module.code} ` : ''}${module.name}`
+        : contract
+          ? `${contract.name} · 未绑模块`
+          : '未关联合同模块';
+      return {
+        item: w,
+        typeLabel: w.type === '需求' ? '需求' : '任务',
+        moduleLabel,
+        contractScope: attr.contractScope,
+        hasModule: Boolean(module),
+        directHours: bucket.directHours,
+        descendantHours: bucket.descendantHours,
+        cumulativeHours: bucket.cumulativeHours,
+      };
+    })
+    .sort((a, b) => b.cumulativeHours - a.cumulativeHours || b.directHours - a.directHours);
+});
 </script>
 
 <template>
@@ -1340,6 +1509,14 @@ function itemLoggedHours(itemId: string): number {
             人员维度
           </button>
         </div>
+        <label
+          v-if="perspective === 'person'"
+          style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; padding: 0 4px"
+          title="开启后将纳入已停用人员及外部客户联系人供历史全量核查"
+        >
+          <input v-model="includeInactiveOrExternalPeople" type="checkbox" style="cursor: pointer" />
+          <span>含停用/外部人员</span>
+        </label>
         <div class="seg-group">
           <button
             v-for="r in RANGE_TABS"
@@ -1385,7 +1562,9 @@ function itemLoggedHours(itemId: string): number {
             {{
               perspective === 'project'
                 ? `共 ${store.activeProjects.length} 个未归档项目`
-                : `共 ${activePeopleLibraryCount} 名在库成员`
+                : includeInactiveOrExternalPeople
+                  ? `共 ${activePeopleLibraryCount} 名在库成员（含停用/外部）`
+                  : `共 ${activePeopleLibraryCount} 名内部活跃成员`
             }}
           </div>
         </div>
@@ -1395,6 +1574,40 @@ function itemLoggedHours(itemId: string): number {
             {{ openRiskCount }}
           </div>
           <div class="metric-sub">跨项目 RAID 实时同步</div>
+        </div>
+      </div>
+
+      <!-- Contract Scope & Functional Module Rollup Overview (Deduplicated by Worklog.id) -->
+      <div class="metric-strip">
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同内投入</span>
+            <span class="pill ok" style="font-size: 10px">{{ pctOf(globalRollup.inContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ globalRollup.inContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">
+            {{ store.hoursToManDays(globalRollup.inContractHours).toFixed(2) }} 人天 · 已去重核算
+          </div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同外投入</span>
+            <span class="pill warn" style="font-size: 10px">{{ pctOf(globalRollup.outContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ globalRollup.outContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">
+            {{ store.hoursToManDays(globalRollup.outContractHours).toFixed(2) }} 人天 · 含额外支撑/未归属
+          </div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>未关联合同模块的工作</span>
+            <span class="pill slate" style="font-size: 10px">{{ pctOf(globalRollup.unassignedModuleHours, globalRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ globalRollup.unassignedModuleHours.toFixed(1) }}h</div>
+          <div class="metric-sub">
+            {{ store.hoursToManDays(globalRollup.unassignedModuleHours).toFixed(2) }} 人天 · 与各顶层模块之和精确等于总投入
+          </div>
         </div>
       </div>
 
@@ -1460,6 +1673,33 @@ function itemLoggedHours(itemId: string): number {
       </div>
 
       <!-- Comparison Row -->
+      <div class="metric-strip">
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同内投入</span>
+            <span class="pill ok" style="font-size: 10px">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.inContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.inContractHours).toFixed(2) }} 人天</div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同外投入</span>
+            <span class="pill warn" style="font-size: 10px">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.outContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.outContractHours).toFixed(2) }} 人天</div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>未关联合同模块的工作</span>
+            <span class="pill slate" style="font-size: 10px">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }} 人天</div>
+        </div>
+      </div>
+
       <div class="analytics-2col">
         <div class="panel-card">
           <div class="panel-head">
@@ -1502,6 +1742,149 @@ function itemLoggedHours(itemId: string): number {
         </div>
       </div>
 
+      <!-- Contract & Multi-level Functional Module Tree Breakdown -->
+      <div class="panel-card">
+        <div class="panel-head" style="flex-wrap: wrap">
+          <div class="panel-title">
+            <span>按合同与多级功能模块统计</span>
+            <span class="pill slate mono">去重总投入 {{ level1ContractRollup.totalHours.toFixed(1) }}h</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <select v-model="contractScopeProjectFilter" class="mini-select" aria-label="筛选合同所属项目">
+              <option value="">全部项目合同</option>
+              <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+            </select>
+            <span style="font-size: 11px; color: var(--text-muted)">
+              各顶层模块累计 + 未关联模块 = 100% 总投入（绝不重复计算）
+            </span>
+          </div>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">合同 / 功能模块编码与名称</th>
+                <th>范围</th>
+                <th>本级直接投入</th>
+                <th>下级汇总投入</th>
+                <th>累计总投入</th>
+                <th style="min-width: 140px">占总工时比例</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="grp in level1ContractGroups" :key="grp.contract.id">
+                <tr class="group-row">
+                  <td colspan="4">
+                    {{ grp.contract.name }}
+                    <span class="mono" style="margin-left: 6px; font-weight: 400; color: var(--text-muted)">
+                      {{ grp.contract.code }} · {{ grp.projectName }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ grp.totalHours.toFixed(1) }}h</strong>
+                    <span style="font-weight: 400; color: var(--text-muted); margin-left: 4px">
+                      ({{ store.hoursToManDays(grp.totalHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td class="mono tabular" style="color: var(--text-muted)">
+                    {{ pctOf(grp.totalHours, level1ContractRollup.totalHours).toFixed(1) }}%
+                    <span v-if="grp.unassignedToModuleHours > 0" style="margin-left: 4px; font-size: 10.5px">
+                      (未分模块 {{ grp.unassignedToModuleHours.toFixed(1) }}h)
+                    </span>
+                  </td>
+                </tr>
+                <tr v-for="row in grp.rows" :key="row.module.id" style="cursor: default">
+                  <td class="cell-wrap">
+                    <div
+                      :style="{
+                        paddingLeft: `${row.depth * 18}px`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }"
+                    >
+                      <span v-if="row.depth > 0" style="color: var(--text-faint); font-size: 11px">└</span>
+                      <span v-if="row.module.code" class="mono" style="font-size: 11px; color: var(--text-muted)">
+                        {{ row.module.code }}
+                      </span>
+                      <span :style="{ fontWeight: row.depth === 0 ? 600 : 500 }">{{ row.module.name }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="pill" :class="row.module.scope === 'in' ? 'ok' : 'warn'" style="font-size: 10px">
+                      {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">
+                    {{ row.directHours.toFixed(1) }}h
+                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                      ({{ store.hoursToManDays(row.directHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td class="mono tabular" style="color: var(--text-secondary)">
+                    {{ row.descendantHours > 0 ? `${row.descendantHours.toFixed(1)}h` : '—' }}
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
+                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                      ({{ store.hoursToManDays(row.cumulativeHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td>
+                    <div class="progress-mini">
+                      <div class="progress-track" style="width: 72px">
+                        <div
+                          class="progress-fill"
+                          :class="row.module.scope === 'in' ? 'ok' : 'warn'"
+                          :style="{ width: `${row.sharePct}%` }"
+                        />
+                      </div>
+                      <span class="mono tabular" style="font-size: 11px">{{ row.sharePct.toFixed(1) }}%</span>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+              <tr style="cursor: default; background: var(--bg-surface-2)">
+                <td class="cell-wrap"><strong>未关联合同模块的工作</strong></td>
+                <td><span class="pill slate" style="font-size: 10px">未关联</span></td>
+                <td class="mono tabular">
+                  {{ level1ContractRollup.unassignedModuleHours.toFixed(1) }}h
+                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                    ({{ store.hoursToManDays(level1ContractRollup.unassignedModuleHours).toFixed(2) }}d)
+                  </span>
+                </td>
+                <td class="mono tabular" style="color: var(--text-muted)">—</td>
+                <td class="mono tabular">
+                  <strong>{{ level1ContractRollup.unassignedModuleHours.toFixed(1) }}h</strong>
+                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                    ({{ store.hoursToManDays(level1ContractRollup.unassignedModuleHours).toFixed(2) }}d)
+                  </span>
+                </td>
+                <td>
+                  <div class="progress-mini">
+                    <div class="progress-track" style="width: 72px">
+                      <div
+                        class="progress-fill"
+                        style="background: var(--slate)"
+                        :style="{ width: `${pctOf(level1ContractRollup.unassignedModuleHours, level1ContractRollup.totalHours)}%` }"
+                      />
+                    </div>
+                    <span class="mono tabular" style="font-size: 11px">
+                      {{ pctOf(level1ContractRollup.unassignedModuleHours, level1ContractRollup.totalHours).toFixed(1) }}%
+                    </span>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="level1ContractGroups.length === 0 && level1ContractRollup.totalHours === 0">
+                <td colspan="6" style="text-align: center; padding: 20px; color: var(--text-muted)">
+                  当前范围内暂无合同功能模块或已登记工时数据。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Detail Table -->
       <div class="panel-card">
         <div class="panel-head" style="flex-wrap: wrap">
@@ -1530,9 +1913,11 @@ function itemLoggedHours(itemId: string): number {
             <tbody>
               <tr v-for="r in summaryRows" :key="r.id" @click="drillId = r.id">
                 <td class="cell-wrap">
-                  <div style="display: flex; align-items: center; gap: 7px">
+                  <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
                     <span class="tab-proj-dot" :style="{ background: r.color }" />
                     <strong>{{ r.name }}</strong>
+                    <span v-if="r.archived" class="pill slate" style="font-size: 10px">已停用</span>
+                    <span v-if="r.external" class="pill violet pill-square" style="font-size: 10px">外部/客户</span>
                     <span style="font-size: 11px; color: var(--text-muted)">{{ r.sub }}</span>
                   </div>
                 </td>
@@ -1567,6 +1952,8 @@ function itemLoggedHours(itemId: string): number {
           <span style="color: var(--text-faint)">/</span>
           <span class="tab-proj-dot" :style="{ background: drillEntity.color }" />
           <strong>{{ drillEntity.name }}</strong>
+          <span v-if="drillEntity.archived" class="pill slate" style="font-size: 10px">已停用</span>
+          <span v-if="drillEntity.external" class="pill violet pill-square" style="font-size: 10px">外部/客户</span>
         </div>
 
         <button
@@ -1600,6 +1987,33 @@ function itemLoggedHours(itemId: string): number {
           <div class="metric-label"><span>开放风险</span></div>
           <div class="metric-value">{{ drillEntity.openRisks }}</div>
           <div class="metric-sub">关联风险/问题</div>
+        </div>
+      </div>
+
+      <div class="metric-strip">
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同内投入</span>
+            <span class="pill ok" style="font-size: 10px">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.inContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.inContractHours).toFixed(2) }} 人天</div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同外投入</span>
+            <span class="pill warn" style="font-size: 10px">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.outContractHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.outContractHours).toFixed(2) }} 人天</div>
+        </div>
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>未关联合同模块的工作</span>
+            <span class="pill slate" style="font-size: 10px">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</div>
+          <div class="metric-sub">{{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }} 人天</div>
         </div>
       </div>
 
@@ -1673,32 +2087,194 @@ function itemLoggedHours(itemId: string): number {
       </div>
 
       <div class="panel-card">
-        <div class="panel-head">
-          <div class="panel-title">关联事项明细（点击直接查看右侧详情）</div>
+        <div class="panel-head" style="flex-wrap: wrap">
+          <div class="panel-title">
+            <span>按合同与多级功能模块统计</span>
+            <span class="pill slate mono">去重总投入 {{ drillRollup.totalHours.toFixed(1) }}h</span>
+          </div>
+          <span style="font-size: 11px; color: var(--text-muted)">
+            各顶层模块累计 + 未关联模块 = 100% 总投入
+          </span>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">合同 / 功能模块编码与名称</th>
+                <th>范围</th>
+                <th>本级直接投入</th>
+                <th>下级汇总投入</th>
+                <th>累计总投入</th>
+                <th style="min-width: 140px">占总工时比例</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="grp in drillContractGroups" :key="grp.contract.id">
+                <tr class="group-row">
+                  <td colspan="4">
+                    {{ grp.contract.name }}
+                    <span class="mono" style="margin-left: 6px; font-weight: 400; color: var(--text-muted)">
+                      {{ grp.contract.code }} · {{ grp.projectName }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ grp.totalHours.toFixed(1) }}h</strong>
+                    <span style="font-weight: 400; color: var(--text-muted); margin-left: 4px">
+                      ({{ store.hoursToManDays(grp.totalHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td class="mono tabular" style="color: var(--text-muted)">
+                    {{ pctOf(grp.totalHours, drillRollup.totalHours).toFixed(1) }}%
+                  </td>
+                </tr>
+                <tr v-for="row in grp.rows" :key="row.module.id" style="cursor: default">
+                  <td class="cell-wrap">
+                    <div
+                      :style="{
+                        paddingLeft: `${row.depth * 18}px`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }"
+                    >
+                      <span v-if="row.depth > 0" style="color: var(--text-faint); font-size: 11px">└</span>
+                      <span v-if="row.module.code" class="mono" style="font-size: 11px; color: var(--text-muted)">
+                        {{ row.module.code }}
+                      </span>
+                      <span :style="{ fontWeight: row.depth === 0 ? 600 : 500 }">{{ row.module.name }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="pill" :class="row.module.scope === 'in' ? 'ok' : 'warn'" style="font-size: 10px">
+                      {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">
+                    {{ row.directHours.toFixed(1) }}h
+                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                      ({{ store.hoursToManDays(row.directHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td class="mono tabular" style="color: var(--text-secondary)">
+                    {{ row.descendantHours > 0 ? `${row.descendantHours.toFixed(1)}h` : '—' }}
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
+                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                      ({{ store.hoursToManDays(row.cumulativeHours).toFixed(2) }}d)
+                    </span>
+                  </td>
+                  <td>
+                    <div class="progress-mini">
+                      <div class="progress-track" style="width: 72px">
+                        <div
+                          class="progress-fill"
+                          :class="row.module.scope === 'in' ? 'ok' : 'warn'"
+                          :style="{ width: `${row.sharePct}%` }"
+                        />
+                      </div>
+                      <span class="mono tabular" style="font-size: 11px">{{ row.sharePct.toFixed(1) }}%</span>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+              <tr style="cursor: default; background: var(--bg-surface-2)">
+                <td class="cell-wrap"><strong>未关联合同模块的工作</strong></td>
+                <td><span class="pill slate" style="font-size: 10px">未关联</span></td>
+                <td class="mono tabular">
+                  {{ drillRollup.unassignedModuleHours.toFixed(1) }}h
+                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                    ({{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }}d)
+                  </span>
+                </td>
+                <td class="mono tabular" style="color: var(--text-muted)">—</td>
+                <td class="mono tabular">
+                  <strong>{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</strong>
+                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                    ({{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }}d)
+                  </span>
+                </td>
+                <td>
+                  <div class="progress-mini">
+                    <div class="progress-track" style="width: 72px">
+                      <div
+                        class="progress-fill"
+                        style="background: var(--slate)"
+                        :style="{ width: `${pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours)}%` }"
+                      />
+                    </div>
+                    <span class="mono tabular" style="font-size: 11px">
+                      {{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%
+                    </span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head" style="flex-wrap: wrap">
+          <div class="panel-title">需求与任务工时排行及明细（点击直接查看右侧详情）</div>
+          <span style="font-size: 11px; color: var(--text-muted)">
+            含下级累计工时仅用于查看父需求全量体量；各行累计值不直接相加，总工时严格按原始记录去重
+          </span>
         </div>
         <div class="dense-table-wrap">
           <table class="dense-table">
             <thead>
               <tr>
                 <th>编号</th>
+                <th>类型</th>
                 <th class="cell-wrap">事项标题</th>
+                <th class="cell-wrap-sm">所属功能模块</th>
                 <th>状态</th>
                 <th>负责人</th>
-                <th>最近推进</th>
-                <th>范围工时</th>
+                <th>本级直接工时</th>
+                <th>含下级累计工时</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="w in drillItems" :key="w.id" @click="store.openInspector('item', w.id)">
-                <td class="mono" style="color: var(--text-muted)">{{ w.id }}</td>
-                <td class="cell-wrap"><strong>{{ w.title }}</strong></td>
-                <td><span class="pill slate">{{ w.status }}</span></td>
-                <td>{{ store.getPerson(w.ownerId).name }}</td>
-                <td class="mono">{{ store.getItemEffectiveLastMovedAt(w, today) || '—' }}</td>
-                <td class="mono tabular">{{ itemLoggedHours(w.id).toFixed(1) }}h</td>
+              <tr v-for="row in drillItemRankRows" :key="row.item.id" @click="store.openInspector('item', row.item.id)">
+                <td class="mono" style="color: var(--text-muted)">{{ row.item.id }}</td>
+                <td>
+                  <span class="pill pill-square" :class="row.typeLabel === '需求' ? 'accent' : 'slate'" style="font-size: 10.5px">
+                    {{ row.typeLabel }}
+                  </span>
+                </td>
+                <td class="cell-wrap"><strong>{{ row.item.title }}</strong></td>
+                <td class="cell-wrap-sm">
+                  <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+                    <span
+                      class="pill pill-square"
+                      :class="row.hasModule ? (row.contractScope === 'in' ? 'ok' : 'warn') : 'slate'"
+                      style="font-size: 10px"
+                    >
+                      {{ row.hasModule ? (row.contractScope === 'in' ? '合同内' : '合同外') : '未关联' }}
+                    </span>
+                    <span style="font-size: 11.5px; color: var(--text-secondary)">{{ row.moduleLabel }}</span>
+                  </div>
+                </td>
+                <td><span class="pill slate">{{ row.item.status }}</span></td>
+                <td>{{ store.getPerson(row.item.ownerId).name }}</td>
+                <td class="mono tabular">{{ row.directHours.toFixed(1) }}h</td>
+                <td class="mono tabular">
+                  <div style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                    <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
+                    <span
+                      v-if="row.descendantHours > 0"
+                      class="pill accent"
+                      style="font-size: 10px"
+                      title="已包含全部子需求/子任务的去重汇总工时"
+                    >
+                      含子项 +{{ row.descendantHours.toFixed(1) }}h
+                    </span>
+                  </div>
+                </td>
               </tr>
-              <tr v-if="drillItems.length === 0">
-                <td colspan="6" style="text-align: center; padding: 22px; color: var(--text-muted)">暂无关联事项。</td>
+              <tr v-if="drillItemRankRows.length === 0">
+                <td colspan="8" style="text-align: center; padding: 22px; color: var(--text-muted)">暂无关联事项。</td>
               </tr>
             </tbody>
           </table>

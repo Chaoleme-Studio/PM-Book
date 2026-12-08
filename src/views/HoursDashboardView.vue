@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
 import { formatLocalDate, getWeekRange, parseLocalDate } from '@/utils/week';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartTokens } from '@/utils/chartTheme';
@@ -84,12 +85,25 @@ const scopedPersonLogs = computed<Worklog[]>(() =>
   store.worklogs.filter((wl) => personId.value === 'ALL' || wl.personId === personId.value)
 );
 
-const rangedLogs = computed<Worklog[]>(() =>
+const rangedAllLogs = computed<Worklog[]>(() =>
   scopedPersonLogs.value.filter((wl) => {
     const d = wl.date.slice(0, 10);
     return d >= bounds.value.start && d <= bounds.value.end;
   })
 );
+
+const rangedLogs = computed<Worklog[]>(() =>
+  rangedAllLogs.value.filter((wl) => !isPlannedWorklog(wl))
+);
+
+const contractRollup = computed(() => store.computeScopedRollup(rangedAllLogs.value));
+
+const externalActivePeople = computed(() => store.activePeople.filter((p) => Boolean(p.external)));
+
+function scopePct(val: number, total: number): number {
+  if (!Number.isFinite(val) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.min(100, Math.max(0, (val / total) * 100));
+}
 
 // Detect future/planned entries later in the same calendar month/year when viewing an up-to-today window
 const futureOutsideRangeInfo = computed<{ count: number; hours: number }>(() => {
@@ -243,6 +257,7 @@ const kpi = computed(() => {
   let prevHours = 0;
   const prevPersonDaysSet = new Set<string>();
   for (const wl of scopedPersonLogs.value) {
+    if (isPlannedWorklog(wl)) continue;
     const d = wl.date.slice(0, 10);
     if (d >= prevStart && d <= prevEnd && wl.hours !== null && wl.hours > 0) {
       prevHours += wl.hours;
@@ -298,6 +313,7 @@ const heatmapCells = computed(() => {
 
   const monthLogsMap = new Map<string, { hours: number; pending: number }>();
   for (const wl of scopedPersonLogs.value) {
+    if (isPlannedWorklog(wl)) continue;
     const d = wl.date.slice(0, 10);
     if (!d.startsWith(heatmapMonth.value)) continue;
     const cur = monthLogsMap.get(d) ?? { hours: 0, pending: 0 };
@@ -337,7 +353,9 @@ const heatmapCells = computed(() => {
 
 const selectedHmLogs = computed(() => {
   if (!selectedHmDate.value) return [];
-  return scopedPersonLogs.value.filter((wl) => wl.date.slice(0, 10) === selectedHmDate.value);
+  return scopedPersonLogs.value.filter(
+    (wl) => !isPlannedWorklog(wl) && wl.date.slice(0, 10) === selectedHmDate.value
+  );
 });
 
 const chartTokens = computed(() => getChartTokens(store.theme));
@@ -634,7 +652,21 @@ const searchedLogs = computed(() => {
       <div class="view-toolbar">
         <select v-model="personId" class="mini-select" aria-label="人员视角">
           <option value="ALL">全部成员汇总</option>
-          <option v-for="p in store.people" :key="p.id" :value="p.id">{{ p.name }}</option>
+          <optgroup v-if="store.internalActivePeople.length > 0" label="活跃内部成员">
+            <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+          </optgroup>
+          <optgroup v-if="externalActivePeople.length > 0" label="外部对接成员">
+            <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
+              {{ p.name }} (外部)
+            </option>
+          </optgroup>
+          <optgroup v-if="store.archivedPeople.length > 0" label="已停用成员（历史回溯）">
+            <option v-for="p in store.archivedPeople" :key="p.id" :value="p.id">
+              {{ p.name }} (已停用)
+            </option>
+          </optgroup>
         </select>
         <div class="seg-group">
           <button
@@ -693,6 +725,36 @@ const searchedLogs = computed(() => {
           {{ kpi.extraHours.toFixed(1) }}h
         </div>
         <div class="metric-sub">约 {{ kpi.extraWorkdays.toFixed(2) }} 个工作日（超{{ stdH }}h {{ kpi.workdayExtraHours.toFixed(1) }}h · 休息日 {{ kpi.restDayHours.toFixed(1) }}h）</div>
+      </div>
+    </div>
+
+    <!-- Contract Scope & Functional Module Attribution Overview -->
+    <div class="metric-strip">
+      <div class="metric-tile">
+        <div class="metric-label">
+          <span>合同内工时</span>
+          <span class="pill ok" style="font-size: 10px">{{ scopePct(contractRollup.inContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
+        </div>
+        <div class="metric-value">{{ contractRollup.inContractHours.toFixed(1) }}h</div>
+        <div class="metric-sub">{{ store.hoursToManDays(contractRollup.inContractHours).toFixed(2) }} 人天 · 合同内模块投入</div>
+      </div>
+
+      <div class="metric-tile">
+        <div class="metric-label">
+          <span>合同外工时</span>
+          <span class="pill warn" style="font-size: 10px">{{ scopePct(contractRollup.outContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
+        </div>
+        <div class="metric-value">{{ contractRollup.outContractHours.toFixed(1) }}h</div>
+        <div class="metric-sub">{{ store.hoursToManDays(contractRollup.outContractHours).toFixed(2) }} 人天 · 合同外及未归属</div>
+      </div>
+
+      <div class="metric-tile">
+        <div class="metric-label">
+          <span>未关联合同模块工时</span>
+          <span class="pill slate" style="font-size: 10px">{{ scopePct(contractRollup.unassignedModuleHours, contractRollup.totalHours).toFixed(1) }}%</span>
+        </div>
+        <div class="metric-value">{{ contractRollup.unassignedModuleHours.toFixed(1) }}h</div>
+        <div class="metric-sub">{{ store.hoursToManDays(contractRollup.unassignedModuleHours).toFixed(2) }} 人天 · 无合同模块映射记录</div>
       </div>
     </div>
 

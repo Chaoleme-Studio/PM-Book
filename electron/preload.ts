@@ -1,8 +1,9 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { BackupInfo } from './db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
+  RelocateWorkDirResult,
   ScanDirectoryResult,
   ScannedDiskFile,
   TrackedFileInput,
@@ -26,31 +27,55 @@ if (process.isMainFrame) {
     platform: process.platform,
     getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
     setSetting: (key: SettingKey, value: boolean): Promise<Settings> => ipcRenderer.invoke('settings:set', key, value),
-    loadWorkspace: (options?: { sampleMode?: boolean }): Promise<{
+    loadWorkspace: (options?: { sampleMode?: boolean; background?: boolean }): Promise<{
       data: unknown | null;
       storagePath: string;
       sampleMode: boolean;
       backups: BackupInfo[];
+      migrationError?: string;
+      migrationCandidates?: string[];
     }> => ipcRenderer.invoke('workspace:load', options),
     saveWorkspace: (
       data: unknown,
-      options?: { sampleMode?: boolean; baseRevision?: number; baseSnapshot?: unknown }
+      options?: {
+        sampleMode?: boolean;
+        background?: boolean;
+        baseRevision?: number;
+        baseSnapshot?: unknown;
+        expectedWorkspaceUid?: string;
+      }
     ): Promise<{
       ok: boolean;
       savedAt: string;
       revision?: number;
+      workspaceUid?: string;
       merged?: boolean;
       conflicts?: Array<{ collection: string; id: string; field: string; cliValue?: unknown; desktopValue?: unknown }>;
       idRemaps?: Record<string, Record<string, string>>;
       data?: unknown;
     }> => ipcRenderer.invoke('workspace:save', data, options),
-    resetWorkspace: (options?: { sampleMode?: boolean }): Promise<{ ok: boolean }> =>
+    resetWorkspace: (options?: {
+      sampleMode?: boolean;
+      emptyWorkspace?: unknown;
+    }): Promise<{ ok: boolean; revision?: number; workspaceUid?: string }> =>
       ipcRenderer.invoke('workspace:reset', options),
     exportDatabaseBackup: (): Promise<{ filePath: string; backups: BackupInfo[] } | null> =>
       ipcRenderer.invoke('workspace:export-backup'),
     listBackups: (): Promise<BackupInfo[]> => ipcRenderer.invoke('workspace:list-backups'),
     migrateDbDir: (): Promise<{ dbPath: string; migrated: boolean } | null> =>
       ipcRenderer.invoke('workspace:migrate-db-dir'),
+    importLegacyDatabase: (
+      explicitPath?: string,
+      options?: { allowRestoreMissingCustomDb?: boolean }
+    ): Promise<{ ok: boolean; dbPath: string } | null> =>
+      ipcRenderer.invoke('workspace:import-legacy-db', explicitPath, options),
+    getPathForFile: (file: File): string => {
+      try {
+        return webUtils.getPathForFile(file) || '';
+      } catch {
+        return '';
+      }
+    },
     selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('fs:select-directory'),
     selectFiles: (): Promise<SelectedDiskFile[]> => ipcRenderer.invoke('fs:select-files'),
     scanDirectory: (rootPath: string): Promise<ScannedDiskFile[]> => ipcRenderer.invoke('fs:scan-directory', rootPath),
@@ -75,12 +100,48 @@ if (process.isMainFrame) {
     checkPathsExist: (paths: string[]): Promise<Record<string, boolean>> => ipcRenderer.invoke('fs:check-paths', paths),
     openLocalPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('fs:open-path', targetPath),
     revealLocalPath: (targetPath: string): Promise<void> => ipcRenderer.invoke('fs:reveal-path', targetPath),
+    savePastedImage: (
+      projectRootPath: string,
+      targetDirPath: string,
+      dataUrl: string,
+      suggestedName?: string
+    ): Promise<ScannedDiskFile> =>
+      ipcRenderer.invoke('fs:save-pasted-image', projectRootPath, targetDirPath, dataUrl, suggestedName),
+    saveDroppedFileBuffer: (
+      projectRootPath: string,
+      targetDirPath: string,
+      fileName: string,
+      bytes: Uint8Array
+    ): Promise<ScannedDiskFile> =>
+      ipcRenderer.invoke('fs:save-file-buffer', projectRootPath, targetDirPath, fileName, bytes),
+    importFileToWorkDir: (
+      projectRootPath: string,
+      targetDirPath: string,
+      sourceAbsPath: string,
+      mode: 'copy' | 'reference'
+    ): Promise<ScannedDiskFile> =>
+      ipcRenderer.invoke('fs:import-work-file', projectRootPath, targetDirPath, sourceAbsPath, mode),
+    relocateWorkSubdirectory: (
+      projectRootPath: string,
+      oldDir: string,
+      newRelDir: string
+    ): Promise<RelocateWorkDirResult> =>
+      ipcRenderer.invoke('fs:relocate-work-dir', projectRootPath, oldDir, newRelDir),
+    loadAllDraftFiles: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('draft:load-all'),
+    saveDraftFile: (
+      draftKey: string,
+      payload: unknown,
+      updatedAtMs?: number
+    ): Promise<{ ok: boolean; filePath: string; skippedStale?: boolean }> =>
+      ipcRenderer.invoke('draft:save', draftKey, payload, updatedAtMs),
+    clearDraftFile: (draftKey: string, updatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }> =>
+      ipcRenderer.invoke('draft:clear', draftKey, updatedAtMs),
     getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
     checkForUpdates: (options?: { includePrerelease?: boolean; token?: string }): Promise<UpdateCheckResult> =>
       ipcRenderer.invoke('app:check-update', options),
     openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke('app:open-external', url),
-    onExternalWorkspaceChange: (callback: (info: { dbPath: string; sampleMode: boolean }) => void): (() => void) => {
-      const listener = (_e: Electron.IpcRendererEvent, info: { dbPath: string; sampleMode: boolean }): void =>
+    onExternalWorkspaceChange: (callback: (info: { dbPath: string; sampleMode: boolean; revision?: number; workspaceUid?: string }) => void): (() => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, info: { dbPath: string; sampleMode: boolean; revision?: number; workspaceUid?: string }): void =>
         callback(info);
       ipcRenderer.on('workspace:external-change', listener);
       return () => ipcRenderer.removeListener('workspace:external-change', listener);

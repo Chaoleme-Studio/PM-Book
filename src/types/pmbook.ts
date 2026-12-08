@@ -11,7 +11,11 @@ export type WorkItemStatus =
 
 export type AssignmentStatus = '未开始' | '进行中' | '待反馈' | '已阻塞' | '已完成';
 
-export type WorkItemType = '专项' | '需求' | '任务' | '问题' | '风险' | '行动项';
+export type CanonicalWorkItemType = '需求' | '任务';
+/** Canonical V2 types are '需求' | '任务'; legacy union members remain only for lossless migration input typing. */
+export type WorkItemType = CanonicalWorkItemType | '专项' | '问题' | '风险' | '行动项';
+export type ContractScope = 'in' | 'out';
+export type WorkAttributionMode = 'inherit' | 'unassigned' | 'custom';
 export type PriorityLevel = '高' | '中' | '低';
 export type ProjectHealth = '正常' | '关注' | '风险';
 export type ProjectRole = string;
@@ -63,6 +67,12 @@ export interface Person {
   title: string;
   dept: string;
   capacityHours: number;
+  /** Temporary contacts retain their identity in references without joining the shared pool. */
+  temporary?: boolean;
+  phone?: string;
+  email?: string;
+  company?: string;
+  notes?: string;
   external?: boolean;
   archived?: boolean;
   archivedAt?: string;
@@ -131,22 +141,33 @@ export interface ActivityEntry {
   kind: 'created' | 'progress' | 'meeting' | 'status' | 'terminated';
   text: string;
   worklogId?: string;
+  attachmentFileIds?: string[];
+  mentions?: string[];
 }
 
 export interface WorkItem {
   id: string;
+  /** Identifies an optional, repeatably supplementable example in the sample workspace. */
+  sampleFixtureKey?: string;
   projectId: string;
   relatedProjectIds: string[];
   type: WorkItemType;
+  legacyType?: string;
+  parentId?: string | null;
   title: string;
+  /** Canonical title with selected @ identities; title itself remains human-readable. */
+  titleMentionText?: string;
   status: WorkItemStatus;
   priority: PriorityLevel;
   ownerId: string;
   participantIds?: string[];
+  /** One-time migration marker so a later manual removal is not undone on reload. */
+  mentionParticipantsMigrated?: boolean;
   assignments?: WorkItemAssignment[];
   devStage?: string;
   raisedAt: string;
   raisedPrecision: 'day' | 'month' | 'unknown';
+  dueDate?: string;
   plannedAt: string;
   startDate?: string;
   endDate?: string;
@@ -160,7 +181,15 @@ export interface WorkItem {
   reviewAt?: string;
   estimatedHours?: number | null;
   linkedItemIds?: string[];
+  attributionMode?: WorkAttributionMode;
+  contractId?: string;
+  contractModuleId?: string;
+  contractScope?: ContractScope;
   contractRef: ContractRef | null;
+  riskFlag?: boolean;
+  riskNote?: string;
+  boundFolderPath?: string;
+  expectedFolderPath?: string;
   summary: string;
   terminationReason?: string;
   sources: SourceRef[];
@@ -183,10 +212,15 @@ export interface SignalCapture {
 
 export interface MeetingCandidate {
   id: string;
+  projectId?: string;
   ownerId: string;
   text: string;
   targetItemId: string;
   mode: 'new' | 'append';
+  itemType?: CanonicalWorkItemType;
+  dueDate?: string;
+  parentId?: string | null;
+  contractModuleId?: string;
   confirmed: boolean;
 }
 
@@ -204,6 +238,18 @@ export interface Meeting {
   relatedProjectIds: string[];
   title: string;
   date: string;
+  /** Recurring occurrences are identified by their original local calendar date. */
+  recurrence?: {
+    frequency: 'daily' | 'weekly' | 'monthly';
+    until?: string;
+    exceptions?: Record<string, string | null>;
+  };
+  seriesId?: string;
+  occurrenceDate?: string;
+  /** Cancelled instances retain their notes and worklogs in meeting history. */
+  cancelledOccurrence?: boolean;
+  /** A stopped series remains available as historical meeting evidence. */
+  cancelledSeries?: boolean;
   createdAt?: string;
   location: string;
   attendees: string[];
@@ -228,10 +274,25 @@ export interface LocalFileRef {
   status: 'ok' | 'missing';
   acceptanceCode: string;
   linkedItems: string[];
+  activityId?: string;
+  workItemDir?: string;
+  isImage?: boolean;
   absolutePath?: string;
   expectedPath?: string;
   detectedCandidate?: string;
   preview: string;
+}
+
+export interface ContractModule {
+  id: string;
+  contractId: string;
+  parentId: string | null;
+  code: string;
+  codeSource?: 'explicit' | 'auto';
+  name: string;
+  scope: ContractScope;
+  description?: string;
+  sortOrder?: number;
 }
 
 export interface ContractClause {
@@ -289,6 +350,7 @@ export interface Contract {
   signDate: string;
   teams?: ContractTeam[];
   attachments?: BatchAttachment[];
+  modules?: ContractModule[];
   clauses: ContractClause[];
   installments: PaymentInstallment[];
 }
@@ -306,6 +368,8 @@ export interface FreeNote {
 
 export type WorklogEntryType = 'actual' | 'planned' | 'prefill';
 
+export type WorklogAttributionMode = WorkAttributionMode;
+
 export interface Worklog {
   id: string;
   date: string;
@@ -313,6 +377,15 @@ export interface Worklog {
   recorderId?: string;
   projectId: string;
   itemId: string;
+  meetingId?: string;
+  meetingOccurrenceDate?: string;
+  /** Last known displayed date of the meeting, retained if it is deleted. */
+  meetingActualDate?: string;
+  meetingTitle?: string;
+  attributionMode?: WorklogAttributionMode;
+  contractId?: string;
+  contractModuleId?: string;
+  contractScope?: ContractScope;
   hours: number | null;
   workCategory?: string;
   entryType?: WorklogEntryType;
@@ -322,9 +395,30 @@ export interface Worklog {
   source?: RecordSource;
 }
 
+export type MentionSourceKind = 'item_body' | 'activity' | 'meeting' | 'note' | 'risk' | 'signal';
+
+export interface MentionTodo {
+  id: string;
+  personId: string;
+  projectId: string;
+  sourceKind: MentionSourceKind;
+  sourceRefId: string;
+  targetItemId?: string;
+  activityId?: string;
+  meetingId?: string;
+  text: string;
+  dueDate?: string;
+  status: 'pending' | 'done';
+  createdAt: string;
+  completedAt?: string;
+}
+
 export interface Milestone {
   id: string;
+  sampleFixtureKey?: string;
   projectId: string;
+  contractId?: string;
+  contractModuleId?: string;
   phase: string;
   title: string;
   targetDate: string;
@@ -371,6 +465,11 @@ export interface SavedItemView {
   timeFilter?: string;
   customStart?: string;
   customEnd?: string;
+  contractId?: string;
+  contractModuleId?: string;
+  contractScope?: string;
+  riskOnly?: boolean;
+  viewMode?: 'items' | 'mentions';
   onlyMine?: boolean;
   stagnantDays?: number;
   hasWaitingOn?: boolean;
@@ -397,6 +496,11 @@ export interface ConfirmDialogState {
 }
 
 export interface ReportSnapshotEntry {
+  worklogId?: string;
+  meetingId?: string;
+  meetingTitle?: string;
+  meetingOccurrenceDate?: string;
+  meetingActualDate?: string;
   date: string;
   personId: string;
   personName?: string;
@@ -430,6 +534,15 @@ export interface ReportSnapshot {
   entries?: ReportSnapshotEntry[];
   referenceIds?: ReportSnapshotReferences;
   referenceRemapWarning?: boolean;
+  /** Editable report fields are separate from the original snapshot and its references. */
+  reportKind?: 'daily' | 'weekly' | 'monthly' | 'other';
+  reportTitle?: string;
+  reportProjectId?: string;
+  reportTags?: string[];
+  reportContentHtml?: string;
+  reportPinned?: boolean;
+  reportUpdatedAt?: string;
+  isFreeReport?: boolean;
 }
 
 export interface WorkspaceTab {
@@ -473,6 +586,7 @@ export interface AppNotification {
 }
 
 export interface PersistedWorkspaceData {
+  workspaceUid?: string;
   projects: Project[];
   people: Person[];
   workItems: WorkItem[];
@@ -486,6 +600,7 @@ export interface PersistedWorkspaceData {
   notes?: FreeNote[];
   milestones?: Milestone[];
   risks?: RiskItem[];
+  mentionTodos?: MentionTodo[];
   workspaceConfig?: WorkspaceConfig;
   hoursPerDay?: number;
   idSequences?: Record<string, number>;

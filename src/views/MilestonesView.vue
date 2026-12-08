@@ -13,8 +13,9 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
 import { parseLocalDate } from '@/utils/week';
-import type { Milestone, MilestoneStatus } from '@/types/pmbook';
+import type { Milestone, MilestoneStatus, WorkItem } from '@/types/pmbook';
 
 type StatusFilter = '全部' | MilestoneStatus;
 
@@ -26,9 +27,14 @@ const store = usePmBookStore();
 const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
 const statusFilter = ref<StatusFilter>('全部');
 const searchQuery = ref('');
+const viewMode = ref<'project' | 'contract'>('project');
+const selectedContractFilter = ref('ALL');
+const selectedModuleFilter = ref('ALL');
 
 // Quick create form state
 const newProjectId = ref<string>(store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
+const newContractId = ref('');
+const newModuleId = ref('');
 const newPhase = ref<string>('需求评审');
 const newTitle = ref<string>('');
 const newTargetDate = ref<string>(store.currentDate);
@@ -39,6 +45,8 @@ const newNote = ref<string>('');
 // Inline edit state
 const editingId = ref<string | null>(null);
 const editProjectId = ref<string>('');
+const editContractId = ref('');
+const editModuleId = ref('');
 const editPhase = ref<string>('');
 const editTitle = ref<string>('');
 const editTargetDate = ref<string>('');
@@ -98,6 +106,60 @@ function removeEditFile(fileId: string): void {
 
 const scopedProj = computed(() => store.scopedProject);
 const today = computed(() => store.currentDate);
+
+function contractsForProject(projectId: string) {
+  return store.contracts.filter((contract) => !projectId || contract.projectId === projectId);
+}
+
+function modulesForContract(contractId: string) {
+  const contract = store.contracts.find((entry) => entry.id === contractId);
+  return flattenHierarchyTree(contract?.modules ?? [], (module) => module.name).map((entry) => ({
+    id: entry.node.id,
+    name: entry.node.name,
+    ancestorPath: entry.pathNames.slice(0, -1).join(' / '),
+    label: entry.pathNames.join(' / '),
+  }));
+}
+
+function moduleIsWithin(contractId: string, moduleId: string, ancestorId: string): boolean {
+  const modules = store.contracts.find((contract) => contract.id === contractId)?.modules ?? [];
+  const byId = new Map(modules.map((module) => [module.id, module]));
+  const seen = new Set<string>();
+  let current: string | null | undefined = moduleId;
+  while (current && !seen.has(current)) {
+    if (current === ancestorId) return true;
+    seen.add(current);
+    current = byId.get(current)?.parentId;
+  }
+  return false;
+}
+
+function milestoneModuleLabel(ms: Milestone): string {
+  const contract = store.contracts.find((entry) => entry.id === ms.contractId);
+  if (!contract) return ms.contractId ? '合同已移除' : '';
+  const module = modulesForContract(contract.id).find((entry) => entry.id === ms.contractModuleId);
+  return module ? `${contract.name} / ${module.label}` : contract.name;
+}
+
+watch(newProjectId, (projectId) => {
+  if (!contractsForProject(projectId).some((contract) => contract.id === newContractId.value)) {
+    newContractId.value = '';
+    newModuleId.value = '';
+  }
+});
+watch(newContractId, () => { newModuleId.value = ''; });
+watch(editProjectId, (projectId) => {
+  if (!contractsForProject(projectId).some((contract) => contract.id === editContractId.value)) {
+    editContractId.value = '';
+    editModuleId.value = '';
+  }
+});
+watch(selectedContractFilter, () => { selectedModuleFilter.value = 'ALL'; });
+watch(selectedProjectFilter, (projectId) => {
+  if (selectedContractFilter.value !== 'ALL' && !contractsForProject(projectId === 'ALL' ? '' : projectId).some((ct) => ct.id === selectedContractFilter.value)) {
+    selectedContractFilter.value = 'ALL';
+  }
+});
 
 const newProjectOptions = computed(() => {
   const active = store.activeProjects;
@@ -206,7 +268,13 @@ const projectScopedMilestones = computed<Milestone[]>(() => {
     selectedProjectFilter.value === 'ALL'
       ? store.milestones
       : store.milestones.filter((m) => m.projectId === selectedProjectFilter.value);
-  return [...list].sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+  const scoped = list.filter((ms) => {
+    if (viewMode.value === 'project') return !ms.contractModuleId && (selectedContractFilter.value === 'ALL' || ms.contractId === selectedContractFilter.value);
+    if (!ms.contractId || !ms.contractModuleId) return false;
+    if (selectedContractFilter.value !== 'ALL' && ms.contractId !== selectedContractFilter.value) return false;
+    return selectedModuleFilter.value === 'ALL' || moduleIsWithin(ms.contractId, ms.contractModuleId, selectedModuleFilter.value);
+  });
+  return [...scoped].sort((a, b) => a.targetDate.localeCompare(b.targetDate));
 });
 
 const statusCounts = computed(() => {
@@ -271,6 +339,86 @@ const timelineGroups = computed<TimelineGroup[]>(() => {
   return groups;
 });
 
+const ganttRows = computed(() => {
+  const rows = new Map<string, {
+    key: string;
+    label: string;
+    moduleName: string;
+    ancestorPath: string;
+    contractName: string;
+    contractCode: string;
+    milestones: Milestone[];
+    ranges: WorkItem[];
+  }>();
+  for (const contract of contractsForProject(selectedProjectFilter.value === 'ALL' ? '' : selectedProjectFilter.value)) {
+    if (selectedContractFilter.value !== 'ALL' && contract.id !== selectedContractFilter.value) continue;
+    for (const module of modulesForContract(contract.id)) {
+      if (selectedModuleFilter.value !== 'ALL' && !moduleIsWithin(contract.id, module.id, selectedModuleFilter.value)) continue;
+      const key = `${contract.id}:${module.id}`;
+      rows.set(key, {
+        key,
+        label: `${contract.name} / ${module.label}`,
+        moduleName: module.name,
+        ancestorPath: module.ancestorPath,
+        contractName: contract.name,
+        contractCode: contract.code || contract.id,
+        milestones: [],
+        ranges: [],
+      });
+    }
+  }
+  for (const ms of filteredMilestones.value) {
+    if (ms.contractId && ms.contractModuleId) rows.get(`${ms.contractId}:${ms.contractModuleId}`)?.milestones.push(ms);
+  }
+  const itemById = new Map(store.workItems.map((item) => [item.id, item]));
+  for (const item of store.workItems) {
+    if (selectedProjectFilter.value !== 'ALL' && item.projectId !== selectedProjectFilter.value) continue;
+    if (!item.startDate || !item.endDate || item.startDate > item.endDate) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(item.endDate)) continue;
+    if (!Number.isFinite(Date.parse(`${item.startDate}T00:00:00Z`)) || !Number.isFinite(Date.parse(`${item.endDate}T00:00:00Z`))) continue;
+    const attr = resolveItemAttribution(item, itemById, store.contracts);
+    rows.get(`${attr.contractId}:${attr.contractModuleId}`)?.ranges.push(item);
+  }
+  return [...rows.values()].map((row) => {
+    const grouped = new Map<string, Milestone[]>();
+    for (const ms of row.milestones) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ms.targetDate) || !Number.isFinite(Date.parse(`${ms.targetDate}T00:00:00Z`))) continue;
+      const items = grouped.get(ms.targetDate) ?? [];
+      items.push(ms);
+      grouped.set(ms.targetDate, items);
+    }
+    return { ...row, points: [...grouped].map(([date, items]) => ({ date, items })) };
+  });
+});
+
+const ganttScale = computed(() => {
+  const allDates = ganttRows.value.flatMap((row) => [
+    ...row.points.map((point) => point.date),
+    ...row.ranges.flatMap((item) => [item.startDate!, item.endDate!]),
+  ]);
+  const dates = allDates.map((date) => Date.parse(`${date}T00:00:00Z`)).filter(Number.isFinite);
+  if (!dates.length) return null;
+  const first = new Date(Math.min(...dates));
+  const last = new Date(Math.max(...dates));
+  const start = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1);
+  const end = Date.UTC(last.getUTCFullYear(), last.getUTCMonth() + 1, 1);
+  const monthCount = (last.getUTCFullYear() - first.getUTCFullYear()) * 12 + last.getUTCMonth() - first.getUTCMonth() + 1;
+  const step = Math.max(1, Math.ceil(monthCount / 24));
+  const ticks: Array<{ label: string; left: number }> = [];
+  for (let index = 0; index < monthCount; index += step) {
+    const point = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + index, 1));
+    ticks.push({ label: `${point.getUTCFullYear()}-${String(point.getUTCMonth() + 1).padStart(2, '0')}`, left: ((point.getTime() - start) / (end - start)) * 100 });
+  }
+  return { start, end, ticks, width: Math.max(720, Math.min(2600, monthCount * 105)) };
+});
+
+function ganttLeft(date: string): number {
+  if (!ganttScale.value) return 0;
+  const value = Date.parse(`${date}T00:00:00Z`);
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, ((value - ganttScale.value.start) / (ganttScale.value.end - ganttScale.value.start)) * 100));
+}
+
 const canCreate = computed(
   () => newTitle.value.trim().length > 0 && (newProjectId.value.length > 0 || store.activeProjects.length === 0)
 );
@@ -280,6 +428,8 @@ function submitCreate(): void {
   if (!title) return;
   store.createMilestone({
     projectId: newProjectId.value,
+    contractId: newContractId.value || undefined,
+    contractModuleId: newModuleId.value || undefined,
     phase: newPhase.value.trim() || '阶段交付',
     title,
     targetDate: newTargetDate.value || today.value,
@@ -311,6 +461,8 @@ function quickComplete(ms: Milestone): void {
 function startEdit(ms: Milestone): void {
   editingId.value = ms.id;
   editProjectId.value = ms.projectId;
+  editContractId.value = ms.contractId ?? '';
+  editModuleId.value = ms.contractModuleId ?? '';
   editPhase.value = ms.phase;
   editTitle.value = ms.title;
   editTargetDate.value = ms.targetDate;
@@ -335,6 +487,8 @@ function saveEdit(msId: string): void {
   }
   store.updateMilestone(msId, {
     projectId: editProjectId.value,
+    contractId: editContractId.value,
+    contractModuleId: editModuleId.value,
     phase: editPhase.value.trim() || '阶段交付',
     title,
     targetDate: editTargetDate.value || today.value,
@@ -403,6 +557,10 @@ async function copyCliCommand(): Promise<void> {
       </div>
 
       <div class="view-toolbar">
+        <div class="seg-group" aria-label="里程碑视图">
+          <button type="button" class="seg-btn" :class="{ active: viewMode === 'project' }" @click="viewMode = 'project'">项目里程碑</button>
+          <button type="button" class="seg-btn" :class="{ active: viewMode === 'contract' }" @click="viewMode = 'contract'">合同功能时间轴</button>
+        </div>
         <div style="position: relative; display: inline-flex; align-items: center">
           <Search :size="13" style="position: absolute; left: 8px; color: var(--text-muted); pointer-events: none" />
           <input
@@ -418,6 +576,14 @@ async function copyCliCommand(): Promise<void> {
           <option v-for="p in store.projects" :key="p.id" :value="p.id">
             {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
           </option>
+        </select>
+        <select v-model="selectedContractFilter" class="mini-select" aria-label="按合同筛选">
+          <option value="ALL">全部合同</option>
+          <option v-for="contract in contractsForProject(selectedProjectFilter === 'ALL' ? '' : selectedProjectFilter)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
+        </select>
+        <select v-if="viewMode === 'contract' && selectedContractFilter !== 'ALL'" v-model="selectedModuleFilter" class="mini-select" aria-label="按功能模块筛选">
+          <option value="ALL">全部功能模块</option>
+          <option v-for="module in modulesForContract(selectedContractFilter)" :key="module.id" :value="module.id">{{ module.label }}</option>
         </select>
       </div>
     </div>
@@ -500,6 +666,14 @@ async function copyCliCommand(): Promise<void> {
             {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
           </option>
         </select>
+        <select v-model="newContractId" class="mini-select" aria-label="关联合同（可选）">
+          <option value="">项目级里程碑</option>
+          <option v-for="contract in contractsForProject(newProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
+        </select>
+        <select v-if="newContractId" v-model="newModuleId" class="mini-select" aria-label="关联功能模块（可选）">
+          <option value="">合同整体</option>
+          <option v-for="module in modulesForContract(newContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
+        </select>
 
         <input
           v-model="newPhase"
@@ -563,7 +737,7 @@ async function copyCliCommand(): Promise<void> {
     </form>
 
     <!-- PPT-Style Executive Horizontal Milestone Roadmap (No Repetitive Boxes) -->
-    <div v-if="timelineGroups.length > 0" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px">
+    <div v-if="viewMode === 'project' && timelineGroups.length > 0" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px">
       <div v-for="grp in timelineGroups" :key="grp.projectId" class="panel-card" style="margin-bottom: 0">
         <div class="panel-head">
           <div class="panel-title">
@@ -678,6 +852,46 @@ async function copyCliCommand(): Promise<void> {
       </div>
     </div>
 
+    <div v-if="viewMode === 'contract'" class="panel-card module-gantt">
+      <div class="panel-head">
+        <div class="panel-title"><Flag :size="14" /><span>合同功能时间轴</span></div>
+        <span class="module-gantt__hint">菱形是里程碑目标日；横条仅使用事项已填写的开始、结束日期；事项区间不受节点状态筛选影响</span>
+      </div>
+      <div v-if="ganttScale && ganttRows.length" class="module-gantt__scroll">
+        <div class="module-gantt__grid" :style="{ minWidth: `${ganttScale.width + 240}px` }">
+          <div class="module-gantt__heading"><strong>合同 / 功能模块</strong><div class="module-gantt__axis">
+            <span v-for="tick in ganttScale.ticks" :key="tick.label" :style="{ left: `${tick.left}%` }">{{ tick.label }}</span>
+          </div></div>
+          <div v-for="row in ganttRows" :key="row.key" class="module-gantt__row" :style="{ minHeight: `${Math.max(44, 30 + row.ranges.length * 22)}px` }">
+            <div class="module-gantt__name" :title="row.label">
+              <div class="module-gantt__path">
+                <span v-if="row.ancestorPath" class="module-gantt__ancestors">{{ row.ancestorPath }} /&nbsp;</span>
+                <strong class="module-gantt__module">{{ row.moduleName }}</strong>
+              </div>
+              <small v-if="selectedContractFilter === 'ALL'" class="module-gantt__contract">{{ row.contractCode }} · {{ row.contractName }}</small>
+              <small v-else>{{ row.milestones.length }} 个节点</small>
+            </div>
+            <div class="module-gantt__track">
+              <i v-for="tick in ganttScale.ticks" :key="tick.label" class="module-gantt__line" :style="{ left: `${tick.left}%` }" />
+              <button v-for="point in row.points" :key="point.date" type="button" class="module-gantt__point"
+                :style="{ left: `${ganttLeft(point.date)}%` }"
+                :title="`${point.date}：${point.items.map((ms) => `${ms.title}（${ms.status}）`).join('；')}`"
+                :aria-label="`${point.date}：${point.items.map((ms) => ms.title).join('、')}`"
+                @click="focusMilestoneRow(point.items[0].id)">
+                <span class="module-gantt__diamond" /> <small v-if="point.items.length > 1">{{ point.items.length }}</small>
+              </button>
+              <button v-for="(item, index) in row.ranges" :key="item.id" type="button" class="module-gantt__range"
+                :style="{ left: `${ganttLeft(item.startDate!)}%`, width: `${Math.max(0.5, ganttLeft(item.endDate!) - ganttLeft(item.startDate!))}%`, top: `${28 + index * 22}px` }"
+                :title="`${item.id} ${item.title}：${item.startDate} 至 ${item.endDate}`"
+                :aria-label="`${item.id} ${item.title}：${item.startDate} 至 ${item.endDate}`"
+                @click="store.openInspector('item', item.id)">{{ item.title }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="module-gantt__empty">当前模块暂无时间点或明确的开始、结束区间。</div>
+    </div>
+
     <!-- Full Adaptive Table -->
     <div class="panel-card">
       <div class="panel-head">
@@ -742,6 +956,14 @@ async function copyCliCommand(): Promise<void> {
                       class="mini-input"
                       style="width: 100%; height: 26px; font-size: 12px"
                     />
+                    <select v-model="editContractId" class="mini-select" aria-label="修改关联合同" @change="editModuleId = ''">
+                      <option value="">项目级里程碑</option>
+                      <option v-for="contract in contractsForProject(editProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
+                    </select>
+                    <select v-if="editContractId" v-model="editModuleId" class="mini-select" aria-label="修改关联功能模块">
+                      <option value="">合同整体</option>
+                      <option v-for="module in modulesForContract(editContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
+                    </select>
                   </td>
                   <td>
                     <div style="display: flex; flex-direction: column; gap: 4px">
@@ -884,6 +1106,7 @@ async function copyCliCommand(): Promise<void> {
                   </td>
                   <td class="cell-wrap">
                     <div style="font-weight: 600">{{ ms.title }}</div>
+                    <div v-if="milestoneModuleLabel(ms)" style="font-size: 11px; color: var(--text-muted)">{{ milestoneModuleLabel(ms) }}</div>
                   </td>
                   <td class="tabular">
                     <div class="mono" style="font-size: 12px">{{ ms.targetDate }}</div>
@@ -974,6 +1197,27 @@ async function copyCliCommand(): Promise<void> {
 </template>
 
 <style scoped>
+.module-gantt { margin-bottom: 14px; }
+.module-gantt__hint { font-size: 11px; color: var(--text-muted); }
+.module-gantt__scroll { overflow-x: auto; }
+.module-gantt__heading, .module-gantt__row { display: grid; grid-template-columns: 240px minmax(0, 1fr); }
+.module-gantt__heading { height: 34px; align-items: center; background: var(--bg-surface-2); color: var(--text-secondary); font-size: 11px; }
+.module-gantt__heading strong, .module-gantt__name { padding: 8px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.module-gantt__axis, .module-gantt__track { position: relative; height: 100%; }
+.module-gantt__axis span { position: absolute; top: 8px; padding-left: 4px; white-space: nowrap; }
+.module-gantt__row { min-height: 44px; border-top: 1px solid var(--border-hairline); }
+.module-gantt__name { font-size: 12px; align-self: center; }
+.module-gantt__name small { display: block; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.module-gantt__path { display: flex; min-width: 0; overflow: hidden; }
+.module-gantt__ancestors { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.module-gantt__module { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.module-gantt__track::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border-hairline); }
+.module-gantt__line { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border-hairline); }
+.module-gantt__point { position: absolute; z-index: 1; top: 15px; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 3px; border: 0; background: var(--bg-surface); color: var(--accent); cursor: pointer; padding: 5px; }
+.module-gantt__point:hover, .module-gantt__point:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.module-gantt__range { position: absolute; height: 16px; min-width: 7px; overflow: hidden; border: 0; border-radius: 3px; background: var(--accent-soft); color: var(--accent); font-size: 10px; text-align: left; white-space: nowrap; cursor: pointer; }
+.module-gantt__diamond { width: 10px; height: 10px; background: var(--accent); transform: rotate(45deg); }
+.module-gantt__empty { padding: 20px; color: var(--text-muted); font-size: 12px; }
 .ppt-progress-wrap {
   display: inline-flex;
   align-items: center;

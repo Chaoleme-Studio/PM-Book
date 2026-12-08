@@ -84,7 +84,7 @@ const routeEntries: { route: RouteKey; title: string; meta: string; badge: strin
   { route: 'projects', title: '项目矩阵', meta: '项目组合', badge: '全局' },
   { route: 'inbox', title: '信息收件箱', meta: '待梳理线索', badge: '全局' },
   { route: 'notes', title: '自由笔记', meta: '富文本草稿', badge: '全局' },
-  { route: 'items', title: '事项台账', meta: '滚动事项', badge: '台账' },
+  { route: 'items', title: '需求与任务', meta: '滚动需求与任务', badge: '台账' },
   { route: 'milestones', title: '里程碑与阶段', meta: '阶段时间轴', badge: '台账' },
   { route: 'risks', title: '风险与问题', meta: 'RAID 台账', badge: '台账' },
   { route: 'meetings', title: '会议与纪要', meta: '行动项提取', badge: '台账' },
@@ -92,7 +92,7 @@ const routeEntries: { route: RouteKey; title: string; meta: string; badge: strin
   { route: 'calendar', title: '个人日历视图', meta: '排期与节假日', badge: '分析' },
   { route: 'hours-dashboard', title: '工时数据看板', meta: '负荷与趋势', badge: '分析' },
   { route: 'project-analytics', title: '项目多维分析', meta: '投入与健康度', badge: '分析' },
-  { route: 'reports', title: '周报与月报', meta: '汇报与快照', badge: '分析' },
+  { route: 'reports', title: '工作报告', meta: '报告与历史来源', badge: '分析' },
   { route: 'files', title: '本地资料映射', meta: '目录与验收', badge: '履约' },
   { route: 'contracts', title: '合同与付款', meta: '条款与节点', badge: '履约' },
   { route: 'worklogs', title: '工作与工时', meta: '工时录入', badge: '履约' },
@@ -188,7 +188,7 @@ const results = computed<CmdRowEntry[]>(() => {
     const projName = store.getProject(w.projectId)?.name;
     rows.push({
       key: `item-${w.id}`,
-      group: '事项台账',
+      group: '需求与任务',
       badge: w.id,
       tone: normalizeTone(store.getStatusMeta(w.status).tone),
       title: w.title,
@@ -335,6 +335,68 @@ const results = computed<CmdRowEntry[]>(() => {
       action: () => {
         store.selectedContractId = c.id;
         navigateSafely('contracts', c.projectId);
+      },
+    });
+
+    (c.modules ?? []).forEach((mod) => {
+      const modSnippet = findSnippet(
+        [
+          { text: mod.name },
+          { label: '编码', text: mod.code },
+          { label: '说明', text: mod.description ?? '' },
+          { label: '归属合同', text: `${c.name} ${c.code}` },
+        ],
+        q
+      );
+      if (!modSnippet) return;
+      const projName = store.getProject(c.projectId)?.name;
+      rows.push({
+        key: `ct-mod-${c.id}-${mod.id}`,
+        group: '合同功能模块',
+        badge: mod.scope === 'out' ? '合同外' : '模块',
+        tone: mod.scope === 'out' ? 'warn' : 'ok',
+        title: mod.code ? `${mod.code} ${mod.name}` : mod.name,
+        snippet: modSnippet,
+        meta: `${c.name}${projName ? ` · ${projName}` : ''}`,
+        action: () => {
+          store.selectedContractId = c.id;
+          navigateSafely('contracts', c.projectId);
+        },
+      });
+    });
+  });
+
+  // 7.5 Personal @Todos (mentionTodos)
+  store.mentionTodos.forEach((todo) => {
+    const person = store.getPerson(todo.personId);
+    const targetItem = todo.targetItemId
+      ? store.workItems.find((w) => w.id === todo.targetItemId)
+      : undefined;
+    const snippet = findSnippet(
+      [
+        { text: todo.text },
+        { label: '@成员', text: person.name },
+        { label: '编号', text: `${todo.id} ${todo.targetItemId ?? ''}` },
+        { label: '截止', text: todo.dueDate ?? '' },
+      ],
+      q
+    );
+    if (!snippet) return;
+    const projName = store.getProject(todo.projectId)?.name;
+    rows.push({
+      key: `todo-${todo.id}`,
+      group: '历史 @待办',
+      badge: todo.status === 'done' ? '已办' : '历史 @待办',
+      tone: todo.status === 'done' ? 'ok' : 'accent',
+      title: `@${person.name} · ${todo.text}`,
+      snippet,
+      meta: `${projName ? `${projName} · ` : ''}${todo.status === 'done' ? '已完成' : '待办'}`,
+      action: () => {
+        if (targetItem) {
+          store.openInspector('item', targetItem.id);
+        } else {
+          navigateSafely('items', todo.projectId);
+        }
       },
     });
   });
@@ -505,7 +567,7 @@ function moveSelection(delta: number): void {
           v-model="query"
           type="text"
           autocomplete="off"
-          placeholder="检索项目、事项、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）..."
+          placeholder="检索项目、需求与任务、合同模块、@待办、笔记、会议、里程碑、风险、文件名与路径..."
           @keydown.down.prevent="moveSelection(1)"
           @keydown.up.prevent="moveSelection(-1)"
           @keydown.enter.prevent="runEntry(results[selectedIndex])"
@@ -525,7 +587,7 @@ function moveSelection(delta: number): void {
           v-if="results.length === 0"
           style="padding: 28px 12px; text-align: center; font-size: 12px; color: var(--text-muted)"
         >
-          未在 9 个业务域中找到匹配「{{ query }}」的内容
+          未找到匹配「{{ query }}」的内容
         </div>
 
         <template v-for="grp in groupedResults" :key="grp.label">
@@ -605,7 +667,7 @@ function moveSelection(delta: number): void {
           color: var(--text-muted);
         "
       >
-        <span>检索项目、事项、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）</span>
+        <span>检索项目、需求与任务、合同模块、@待办、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）</span>
         <span style="white-space: nowrap; flex-shrink: 0">↑↓ 选择 · Enter 打开</span>
       </div>
     </div>

@@ -1,16 +1,55 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Archive, Pencil, RotateCcw, UserPlus } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { isDateInWeek } from '@/utils/week';
-import type { Person, Project, WorkItem } from '@/types/pmbook';
+import { isPlannedWorklog } from '@/utils/itemActivity';
+import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import type { Person, WorkItem } from '@/types/pmbook';
 
-type PersonScopeFilter = 'all' | 'internal' | 'external';
+type PersonScopeFilter = 'internal' | 'external' | 'all';
+
+interface NewPersonDraft {
+  name: string;
+  title: string;
+  dept: string;
+  external: boolean;
+  capacityHours: number;
+  tagsText: string;
+  phone?: string;
+  email?: string;
+  company?: string;
+  notes?: string;
+}
+
+interface EditPersonDraft {
+  name: string;
+  title: string;
+  dept: string;
+  external: boolean;
+  capacityHours: string;
+  tagsText: string;
+  phone?: string;
+  email?: string;
+  company?: string;
+  notes?: string;
+}
+
+interface PersonSummaryStats {
+  items: WorkItem[];
+  reqCount: number;
+  taskCount: number;
+  pendingMentions: number;
+  hours: number;
+}
+
+const NEW_PERSON_DRAFT_KEY = 'new-person';
+const editPersonDraftKey = (personId: string): string => `edit-person:${personId}`;
 
 const store = usePmBookStore();
 
 const archiveTab = ref<'active' | 'archived'>('active');
-const scopeFilter = ref<PersonScopeFilter>('all');
+const scopeFilter = ref<PersonScopeFilter>('internal');
 const searchQuery = ref('');
 const showCreateCard = ref(false);
 
@@ -20,14 +59,22 @@ const newDept = ref('');
 const newExternal = ref(false);
 const newCapacityHours = ref(40);
 const newTagsText = ref('');
+const newPhone = ref('');
+const newEmail = ref('');
+const newCompany = ref('');
+const newNotes = ref('');
 
 const editingPerson = ref<Person | null>(null);
 const editName = ref('');
 const editTitle = ref('');
 const editDept = ref('');
 const editExternal = ref(false);
-const editCapacityHours = ref<string | number>('40');
+const editCapacityHours = ref<string>('40');
 const editTagsText = ref('');
+const editPhone = ref('');
+const editEmail = ref('');
+const editCompany = ref('');
+const editNotes = ref('');
 
 const selectedPersonId = computed(() =>
   store.inspector?.type === 'person' ? store.inspector.id : null
@@ -37,61 +84,73 @@ function isActiveItem(w: WorkItem): boolean {
   return w.status !== '已完成' && w.status !== '已终止';
 }
 
-function getPersonStats(personId: string): {
-  projects: Project[];
-  items: WorkItem[];
-  ownedCount: number;
-  participantCount: number;
-  assignmentCount: number;
-  waitingItems: WorkItem[];
-  hours: number;
-  totalHours: number;
-} {
+const personStatsMap = computed<Map<string, PersonSummaryStats>>(() => {
   const today = store.currentDate;
-  const projects = store.projects.filter((p) => p.members.some((m) => m.personId === personId));
   const activeItems = store.workItems.filter(isActiveItem);
-  let ownedCount = 0;
-  let participantCount = 0;
-  let assignmentCount = 0;
-  const items: WorkItem[] = [];
-  const waitingItems: WorkItem[] = [];
-
-  for (const w of activeItems) {
-    const isOwner = w.ownerId === personId;
-    const isParticipant = Boolean(w.participantIds?.includes(personId));
-    const myAsgs = (w.assignments ?? []).filter((a) => a.personId === personId);
-    const hasOpenAsg = myAsgs.some((a) => a.status !== '已完成');
-    const isActionOwner = w.actions.some((a) => a.ownerId === personId && !a.done);
-
-    if (isOwner) ownedCount += 1;
-    else if (isParticipant) participantCount += 1;
-    assignmentCount += myAsgs.filter((a) => a.status !== '已完成').length;
-
-    // Deduplicate: same item counts once in total active items for this person
-    if (isOwner || isParticipant || myAsgs.length > 0 || isActionOwner) {
-      items.push(w);
-      const hasBlockedAsg = myAsgs.some((a) => a.status === '已阻塞');
-      if (w.status === '待反馈' || w.status === '已阻塞' || (hasOpenAsg && hasBlockedAsg)) {
-        waitingItems.push(w);
-      }
+  const pendingByPerson = new Map<string, number>();
+  for (const todo of store.mentionTodos) {
+    if (todo.status === 'pending') {
+      pendingByPerson.set(todo.personId, (pendingByPerson.get(todo.personId) ?? 0) + 1);
     }
   }
 
-  const personLogs = store.worklogs.filter((wl) => wl.personId === personId);
-  const hours = personLogs
-    .filter((wl) => isDateInWeek(wl.date, today))
-    .reduce((sum, wl) => sum + (wl.hours ?? 0), 0);
-  const totalHours = personLogs.reduce((sum, wl) => sum + (wl.hours ?? 0), 0);
-  return { projects, items, ownedCount, participantCount, assignmentCount, waitingItems, hours, totalHours };
-}
+  const weekHoursByPerson = new Map<string, number>();
+  for (const wl of store.worklogs) {
+    if (isPlannedWorklog(wl)) continue;
+    if (isDateInWeek(wl.date, today)) {
+      weekHoursByPerson.set(wl.personId, (weekHoursByPerson.get(wl.personId) ?? 0) + (wl.hours ?? 0));
+    }
+  }
 
-function getMemberRole(project: Project, personId: string): string {
-  return project.members.find((m) => m.personId === personId)?.role ?? '';
+  const map = new Map<string, PersonSummaryStats>();
+  for (const p of store.people) {
+    const items: WorkItem[] = [];
+    let reqCount = 0;
+    let taskCount = 0;
+
+    for (const w of activeItems) {
+      const involved =
+        w.ownerId === p.id ||
+        Boolean(w.participantIds?.includes(p.id)) ||
+        Boolean(w.assignments?.some((a) => a.personId === p.id && a.status !== '已完成')) ||
+        w.actions.some((a) => a.ownerId === p.id && !a.done);
+
+      if (involved) {
+        items.push(w);
+        if (w.type === '需求') reqCount += 1;
+        else taskCount += 1;
+      }
+    }
+
+    map.set(p.id, {
+      items,
+      reqCount,
+      taskCount,
+      pendingMentions: pendingByPerson.get(p.id) ?? 0,
+      hours: weekHoursByPerson.get(p.id) ?? 0,
+    });
+  }
+  return map;
+});
+
+function getStats(personId: string): PersonSummaryStats {
+  return (
+    personStatsMap.value.get(personId) ?? {
+      items: [],
+      reqCount: 0,
+      taskCount: 0,
+      pendingMentions: 0,
+      hours: 0,
+    }
+  );
 }
 
 const basePeople = computed(() =>
-  archiveTab.value === 'active' ? store.activePeople : store.archivedPeople
+  (archiveTab.value === 'active' ? store.activePeople : store.archivedPeople).filter((person) => !person.temporary)
 );
+
+const internalCount = computed(() => basePeople.value.filter((p) => !p.external).length);
+const externalCount = computed(() => basePeople.value.filter((p) => p.external).length);
 
 const filteredPeople = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -103,6 +162,9 @@ const filteredPeople = computed(() => {
       p.name.toLowerCase().includes(q) ||
       p.title.toLowerCase().includes(q) ||
       p.dept.toLowerCase().includes(q) ||
+      (p.phone ?? '').toLowerCase().includes(q) ||
+      (p.email ?? '').toLowerCase().includes(q) ||
+      (p.company ?? '').toLowerCase().includes(q) ||
       p.tags.some((t) => t.toLowerCase().includes(q))
     );
   });
@@ -115,7 +177,80 @@ function resetForm(): void {
   newExternal.value = false;
   newCapacityHours.value = 40;
   newTagsText.value = '';
+  newPhone.value = '';
+  newEmail.value = '';
+  newCompany.value = '';
+  newNotes.value = '';
 }
+
+const isCreateDirty = computed<boolean>(() =>
+  Boolean(
+    newName.value.trim() ||
+      newTitle.value.trim() ||
+      newDept.value.trim() ||
+      newExternal.value ||
+      newCapacityHours.value !== 40 ||
+      newTagsText.value.trim() || newPhone.value.trim() || newEmail.value.trim() ||
+      newCompany.value.trim() || newNotes.value.trim()
+  )
+);
+
+function openCreateCard(): void {
+  const draft = loadFormDraft<NewPersonDraft>(NEW_PERSON_DRAFT_KEY);
+  if (draft) {
+    newName.value = draft.name ?? '';
+    newTitle.value = draft.title ?? '';
+    newDept.value = draft.dept ?? '';
+    newExternal.value = Boolean(draft.external);
+    newCapacityHours.value = typeof draft.capacityHours === 'number' ? draft.capacityHours : 40;
+    newTagsText.value = draft.tagsText ?? '';
+    newPhone.value = draft.phone ?? '';
+    newEmail.value = draft.email ?? '';
+    newCompany.value = draft.company ?? '';
+    newNotes.value = draft.notes ?? '';
+  } else {
+    resetForm();
+  }
+  showCreateCard.value = true;
+}
+
+function requestCloseCreateCard(): void {
+  guardDirtyFormClose({
+    isDirty: isCreateDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: () => {
+      showCreateCard.value = false;
+    },
+  });
+}
+
+function toggleCreateCard(): void {
+  if (showCreateCard.value) {
+    requestCloseCreateCard();
+  } else {
+    openCreateCard();
+  }
+}
+
+watch(
+  [showCreateCard, newName, newTitle, newDept, newExternal, newCapacityHours, newTagsText, newPhone, newEmail, newCompany, newNotes],
+  ([open]) => {
+    if (!open) return;
+    if (isCreateDirty.value) {
+      saveFormDraft<NewPersonDraft>(NEW_PERSON_DRAFT_KEY, {
+        name: newName.value,
+        title: newTitle.value,
+        dept: newDept.value,
+        external: newExternal.value,
+        capacityHours: newCapacityHours.value,
+        tagsText: newTagsText.value,
+        phone: newPhone.value, email: newEmail.value, company: newCompany.value, notes: newNotes.value,
+      });
+    } else {
+      clearFormDraft(NEW_PERSON_DRAFT_KEY);
+    }
+  }
+);
 
 function submitNewPerson(): void {
   const name = newName.value.trim();
@@ -131,9 +266,11 @@ function submitNewPerson(): void {
     dept: newDept.value,
     external: newExternal.value,
     capacityHours: newExternal.value ? 0 : newCapacityHours.value,
+    phone: newPhone.value, email: newEmail.value, company: newCompany.value, notes: newNotes.value,
     tags,
   });
 
+  clearFormDraft(NEW_PERSON_DRAFT_KEY);
   resetForm();
   showCreateCard.value = false;
 }
@@ -143,7 +280,7 @@ function handleArchivePerson(person: Person): void {
   store.openConfirmDialog({
     title: `停用/归档成员「${person.name}」`,
     message:
-      '停用归档后，该成员不再出现在常规活跃成员名单中；但其全部历史工时、已关联事项与项目协作记录仍保持完整可读，并可在工作记录与周月报中继续按成员筛选，随时可恢复启用。',
+      '停用归档后，该成员不再出现在常规活跃成员名单与默认日历中；但其全部历史工时、已关联事项与项目协作记录仍保持完整可读，随时可恢复启用。',
     confirmText: '确认停用/归档',
     danger: false,
     onConfirm: () => {
@@ -156,18 +293,78 @@ function handleRestorePerson(personId: string): void {
   store.restorePerson(personId);
 }
 
+const isEditDirty = computed<boolean>(() => {
+  const target = editingPerson.value;
+  if (!target) return false;
+  return (
+    editName.value !== target.name ||
+    editTitle.value !== target.title ||
+    editDept.value !== target.dept ||
+    editExternal.value !== Boolean(target.external) ||
+    String(editCapacityHours.value ?? '') !== String(target.capacityHours ?? 40) ||
+    editTagsText.value !== (target.tags ?? []).join(', ') ||
+    editPhone.value !== (target.phone ?? '') || editEmail.value !== (target.email ?? '') ||
+    editCompany.value !== (target.company ?? '') || editNotes.value !== (target.notes ?? '')
+  );
+});
+
 function openEditModal(person: Person): void {
   editingPerson.value = person;
-  editName.value = person.name;
-  editTitle.value = person.title;
-  editDept.value = person.dept;
-  editExternal.value = Boolean(person.external);
-  editCapacityHours.value = String(person.capacityHours ?? 40);
-  editTagsText.value = (person.tags ?? []).join(', ');
+  const draft = loadFormDraft<EditPersonDraft>(editPersonDraftKey(person.id));
+  if (draft) {
+    editName.value = draft.name ?? person.name;
+    editTitle.value = draft.title ?? person.title;
+    editDept.value = draft.dept ?? person.dept;
+    editExternal.value = Boolean(draft.external);
+    editCapacityHours.value = String(draft.capacityHours ?? person.capacityHours ?? 40);
+    editTagsText.value = draft.tagsText ?? (person.tags ?? []).join(', ');
+    editPhone.value = draft.phone ?? person.phone ?? '';
+    editEmail.value = draft.email ?? person.email ?? '';
+    editCompany.value = draft.company ?? person.company ?? '';
+    editNotes.value = draft.notes ?? person.notes ?? '';
+  } else {
+    editName.value = person.name;
+    editTitle.value = person.title;
+    editDept.value = person.dept;
+    editExternal.value = Boolean(person.external);
+    editCapacityHours.value = String(person.capacityHours ?? 40);
+    editTagsText.value = (person.tags ?? []).join(', ');
+    editPhone.value = person.phone ?? '';
+    editEmail.value = person.email ?? '';
+    editCompany.value = person.company ?? '';
+    editNotes.value = person.notes ?? '';
+  }
 }
 
-function closeEditModal(): void {
-  editingPerson.value = null;
+watch(
+  [editingPerson, editName, editTitle, editDept, editExternal, editCapacityHours, editTagsText, editPhone, editEmail, editCompany, editNotes],
+  ([target]) => {
+    if (!target) return;
+    const key = editPersonDraftKey(target.id);
+    if (isEditDirty.value) {
+      saveFormDraft<EditPersonDraft>(key, {
+        name: editName.value,
+        title: editTitle.value,
+        dept: editDept.value,
+        external: editExternal.value,
+        capacityHours: String(editCapacityHours.value ?? ''),
+        tagsText: editTagsText.value,
+        phone: editPhone.value, email: editEmail.value, company: editCompany.value, notes: editNotes.value,
+      });
+    } else {
+      clearFormDraft(key);
+    }
+  }
+);
+
+function requestCloseEditModal(): void {
+  guardDirtyFormClose({
+    isDirty: isEditDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    onDiscardAndClose: () => {
+      editingPerson.value = null;
+    },
+  });
 }
 
 function submitEditPerson(): void {
@@ -195,9 +392,11 @@ function submitEditPerson(): void {
     dept: editDept.value.trim(),
     external: editExternal.value,
     capacityHours: editExternal.value ? 0 : parsedCap,
+    phone: editPhone.value, email: editEmail.value, company: editCompany.value, notes: editNotes.value,
     tags,
   });
-  closeEditModal();
+  clearFormDraft(editPersonDraftKey(target.id));
+  editingPerson.value = null;
 }
 </script>
 
@@ -208,14 +407,40 @@ function submitEditPerson(): void {
         <div class="view-title-row">
           <h1 class="view-title">全局共享人员资源池</h1>
           <span class="pill accent tabular">
-            活跃 {{ store.activePeople.length }} 人 · 已停用 {{ store.archivedPeople.length }} 人（跨 {{ store.projects.length }} 个项目共用）
+            内部 {{ store.internalActivePeople.length }} 人 · 活跃总计 {{ store.activePeople.filter((p) => !p.temporary).length }} 人 · 已停用 {{ store.archivedPeople.filter((p) => !p.temporary).length }} 人
           </span>
         </div>
         <p class="view-subtitle">
-          人员池全局共用、不等同于登录账号；一个人同时支撑多个项目时，点开即看他在各项目的分工、在手事项与工时投入，支持非破坏式停用归档与恢复。
+          外部/客户人员默认隐藏，但在人员提及、会议与协作中仍可引用；点击成员可查看联系信息与工作明细。
         </p>
       </div>
       <div class="view-toolbar">
+        <div class="seg-group" role="tablist" aria-label="成员范围筛选">
+          <button
+            type="button"
+            class="seg-btn tabular"
+            :class="{ active: scopeFilter === 'internal' }"
+            @click="scopeFilter = 'internal'"
+          >
+            内部成员 ({{ internalCount }})
+          </button>
+          <button
+            type="button"
+            class="seg-btn tabular"
+            :class="{ active: scopeFilter === 'external' }"
+            @click="scopeFilter = 'external'"
+          >
+            外部/客户 ({{ externalCount }})
+          </button>
+          <button
+            type="button"
+            class="seg-btn tabular"
+            :class="{ active: scopeFilter === 'all' }"
+            @click="scopeFilter = 'all'"
+          >
+            全部 ({{ basePeople.length }})
+          </button>
+        </div>
         <div class="seg-group" role="tablist" aria-label="成员启用状态切换">
           <button
             type="button"
@@ -223,7 +448,7 @@ function submitEditPerson(): void {
             :class="{ active: archiveTab === 'active' }"
             @click="archiveTab = 'active'"
           >
-            活跃成员 ({{ store.activePeople.length }})
+            活跃 ({{ store.activePeople.filter((p) => !p.temporary).length }})
           </button>
           <button
             type="button"
@@ -231,43 +456,17 @@ function submitEditPerson(): void {
             :class="{ active: archiveTab === 'archived' }"
             @click="archiveTab = 'archived'"
           >
-            已停用/归档 ({{ store.archivedPeople.length }})
-          </button>
-        </div>
-        <div class="seg-group">
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: scopeFilter === 'all' }"
-            @click="scopeFilter = 'all'"
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: scopeFilter === 'internal' }"
-            @click="scopeFilter = 'internal'"
-          >
-            内部团队
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: scopeFilter === 'external' }"
-            @click="scopeFilter = 'external'"
-          >
-            甲方/外部
+            已停用 ({{ store.archivedPeople.filter((p) => !p.temporary).length }})
           </button>
         </div>
         <input
           v-model="searchQuery"
           type="text"
           class="mini-input"
-          style="width: 170px"
+          style="width: 168px"
           placeholder="搜索姓名 / 岗位 / 部门..."
         />
-        <button type="button" class="btn-primary" @click="showCreateCard = !showCreateCard">
+        <button type="button" class="btn-primary" @click="toggleCreateCard">
           <UserPlus v-if="!showCreateCard" :size="13" />
           <span>{{ showCreateCard ? '收起表单' : '添加成员' }}</span>
         </button>
@@ -279,10 +478,10 @@ function submitEditPerson(): void {
       <div class="panel-head">
         <div class="panel-title">
           <span>录入新成员至共享人员池</span>
-          <span class="pill slate">Person ≠ Login User</span>
+          <span class="pill slate">支持内部成员与外部客户联系人</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px">
-          <span style="font-size: 11.5px; color: var(--text-secondary)">甲方 / 外部联系人</span>
+          <span style="font-size: 11.5px; color: var(--text-secondary)">外部 / 客户人员</span>
           <button
             type="button"
             role="switch"
@@ -349,6 +548,12 @@ function submitEditPerson(): void {
           </div>
         </div>
 
+        <div class="form-grid-2" style="margin-bottom: 10px">
+          <div class="field-group"><label class="field-label" for="personPhone">电话（可选）</label><input id="personPhone" v-model="newPhone" type="tel" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="personEmail">邮箱（可选）</label><input id="personEmail" v-model="newEmail" type="text" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="personCompany">单位（可选）</label><input id="personCompany" v-model="newCompany" type="text" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="personNotes">备注（可选）</label><input id="personNotes" v-model="newNotes" type="text" class="field-input" /></div>
+        </div>
         <div class="field-group" style="margin-bottom: 12px">
           <label class="field-label" for="personTagsInput">擅长标签（空格或逗号分隔）</label>
           <input
@@ -361,34 +566,24 @@ function submitEditPerson(): void {
         </div>
 
         <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px">
-          <button
-            type="button"
-            class="btn-ghost"
-            @click="
-              resetForm();
-              showCreateCard = false;
-            "
-          >
-            取消
-          </button>
+          <button type="button" class="btn-ghost" @click="requestCloseCreateCard">取消</button>
           <button type="submit" class="btn-primary">确认添加到人员池</button>
         </div>
       </div>
     </form>
 
-    <!-- Shared People Dense Table -->
+    <!-- Simplified People Dense Table -->
     <div class="panel-card">
       <div class="dense-table-wrap">
         <table class="dense-table">
           <thead>
             <tr>
-              <th>姓名与岗位</th>
-              <th>所属部门 / 属性</th>
-              <th>参与项目数及角色摘要</th>
-              <th>活跃事项（负责 / 参与 / 分工）</th>
-              <th>卡点/待反馈</th>
-              <th>本周工时（按 {{ store.hoursPerDay }}h/人天）</th>
-              <th style="min-width: 108px; text-align: right; white-space: nowrap">操作</th>
+              <th>姓名</th>
+              <th>岗位 / 部门</th>
+              <th>当前活跃需求 / 任务</th>
+              <th>待处理 @待办</th>
+              <th>本周已登记工时（{{ store.hoursPerDay }}h/人天）</th>
+              <th style="min-width: 112px; text-align: right; white-space: nowrap">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -402,66 +597,40 @@ function submitEditPerson(): void {
                 <td>
                   <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
                     <span style="font-weight: 650">{{ person.name }}</span>
+                    <span v-if="person.id === 'U-ME'" class="pill accent">本人</span>
+                    <span v-if="person.external" class="pill violet pill-square">外部/客户</span>
                     <span v-if="person.archived" class="pill slate">
-                      (已停用){{ person.archivedAt ? ` · ${person.archivedAt}` : '' }}
-                    </span>
-                  </div>
-                  <div style="font-size: 11px; color: var(--text-muted)">{{ person.title }}</div>
-                </td>
-                <td>
-                  <span>{{ person.dept }}</span>
-                  <span
-                    v-if="person.external"
-                    class="pill violet pill-square"
-                    style="margin-left: 4px"
-                  >
-                    甲方/外部
-                  </span>
-                </td>
-                <td>
-                  <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
-                    <strong class="tabular">{{ getPersonStats(person.id).projects.length }} 个</strong>
-                    <span
-                      v-for="p in getPersonStats(person.id).projects.slice(0, 3)"
-                      :key="p.id"
-                      class="pill slate pill-square"
-                    >
-                      {{ p.name.slice(0, 6) }} ({{ getMemberRole(p, person.id) }})
+                      已停用{{ person.archivedAt ? ` · ${person.archivedAt}` : '' }}
                     </span>
                   </div>
                 </td>
-                <td class="tabular">
-                  <div style="font-weight: 600">{{ getPersonStats(person.id).items.length }} 项</div>
-                  <div
-                    v-if="getPersonStats(person.id).items.length > 0 || getPersonStats(person.id).assignmentCount > 0"
-                    style="font-size: 10.5px; color: var(--text-muted)"
-                  >
-                    负责 {{ getPersonStats(person.id).ownedCount }} · 参与 {{ getPersonStats(person.id).participantCount }} · 分工 {{ getPersonStats(person.id).assignmentCount }}
-                  </div>
+                <td>
+                  <span style="color: var(--text-primary)">{{ person.title || '—' }}</span>
+                  <span v-if="person.dept" style="color: var(--text-muted)"> · {{ person.dept }}</span>
                 </td>
                 <td class="tabular">
-                  <span v-if="getPersonStats(person.id).waitingItems.length" class="pill warn">
-                    {{ getPersonStats(person.id).waitingItems.length }}
+                  <template v-if="getStats(person.id).items.length > 0">
+                    <span style="font-weight: 600">{{ getStats(person.id).items.length }} 项</span>
+                    <span style="color: var(--text-muted); margin-left: 6px; font-size: 11.5px">
+                      需求 {{ getStats(person.id).reqCount }} · 任务 {{ getStats(person.id).taskCount }}
+                    </span>
+                  </template>
+                  <span v-else style="color: var(--text-muted)">0 项</span>
+                </td>
+                <td class="tabular">
+                  <span v-if="getStats(person.id).pendingMentions > 0" class="pill warn">
+                    {{ getStats(person.id).pendingMentions }} 条待处理
                   </span>
-                  <template v-else>0</template>
+                  <span v-else style="color: var(--text-muted)">0</span>
                 </td>
                 <td class="mono tabular">
-                  <div>
-                    {{ getPersonStats(person.id).hours.toFixed(1) }}h
-                    <span style="color: var(--text-muted); font-size: 10.5px">
-                      ({{ store.hoursToManDays(getPersonStats(person.id).hours).toFixed(1) }}天)
-                    </span>
-                  </div>
-                  <div
-                    v-if="getPersonStats(person.id).totalHours > getPersonStats(person.id).hours"
-                    style="color: var(--text-muted); font-size: 10.5px"
-                  >
-                    累计 {{ getPersonStats(person.id).totalHours.toFixed(1) }}h ({{ store.hoursToManDays(getPersonStats(person.id).totalHours).toFixed(1) }}天)
-                  </div>
+                  <span>{{ getStats(person.id).hours.toFixed(1) }}h</span>
+                  <span style="color: var(--text-muted); margin-left: 4px">
+                    ({{ store.hoursToManDays(getStats(person.id).hours).toFixed(1) }}天)
+                  </span>
                 </td>
                 <td style="white-space: nowrap; text-align: right" @click.stop>
                   <div style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px">
-                    <span v-if="person.id === 'U-ME'" class="pill accent">本人</span>
                     <button
                       type="button"
                       class="btn-secondary"
@@ -500,7 +669,7 @@ function submitEditPerson(): void {
               </tr>
             </template>
             <tr v-else>
-              <td colspan="7" style="text-align: center; padding: 28px; color: var(--text-muted)">
+              <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted)">
                 当前筛选条件下暂无人员记录
               </td>
             </tr>
@@ -516,7 +685,7 @@ function submitEditPerson(): void {
       role="dialog"
       aria-modal="true"
       aria-label="编辑成员信息"
-      @click.self="closeEditModal"
+      @keydown.esc.prevent.stop="requestCloseEditModal"
     >
       <form class="action-modal-card" @submit.prevent="submitEditPerson">
         <div
@@ -540,7 +709,7 @@ function submitEditPerson(): void {
             class="icon-btn"
             title="关闭"
             aria-label="关闭编辑弹窗"
-            @click="closeEditModal"
+            @click="requestCloseEditModal"
           >
             ✕
           </button>
@@ -611,9 +780,9 @@ function submitEditPerson(): void {
           "
         >
           <div>
-            <div style="font-size: 12px; font-weight: 600">甲方 / 外部协作者</div>
+            <div style="font-size: 12px; font-weight: 600">外部 / 客户协作者</div>
             <div style="font-size: 11px; color: var(--text-muted)">
-              开启后标记为外部干系人，不纳入内部标准产能工时核算
+              开启后在人员池默认隐藏，但在人员提及、会议与事项协作中仍可正常引用
             </div>
           </div>
           <button
@@ -628,6 +797,12 @@ function submitEditPerson(): void {
           </button>
         </div>
 
+        <div class="form-grid-2" style="margin-bottom: 10px">
+          <div class="field-group"><label class="field-label" for="editPersonPhone">电话（可选）</label><input id="editPersonPhone" v-model="editPhone" type="tel" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="editPersonEmail">邮箱（可选）</label><input id="editPersonEmail" v-model="editEmail" type="text" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="editPersonCompany">单位（可选）</label><input id="editPersonCompany" v-model="editCompany" type="text" class="field-input" /></div>
+          <div class="field-group"><label class="field-label" for="editPersonNotes">备注（可选）</label><input id="editPersonNotes" v-model="editNotes" type="text" class="field-input" /></div>
+        </div>
         <div class="field-group" style="margin-bottom: 14px">
           <label class="field-label" for="editPersonTagsInput">擅长标签（空格或逗号分隔）</label>
           <input
@@ -640,7 +815,7 @@ function submitEditPerson(): void {
         </div>
 
         <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px">
-          <button type="button" class="btn-ghost" @click="closeEditModal">取消</button>
+          <button type="button" class="btn-ghost" @click="requestCloseEditModal">取消</button>
           <button type="submit" class="btn-primary">保存修改</button>
         </div>
       </form>

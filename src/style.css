@@ -2057,6 +2057,12 @@ select.inline-status-select.pill {
 }
 .note-rich-canvas a { color: var(--accent); text-decoration: underline; }
 .note-rich-canvas img { max-width: 100%; border-radius: var(--radius-sm); }
+.note-rich-canvas .pm-mention { color: var(--accent); font-weight: 650; }
+.note-mention-menu { position: fixed; z-index: 2000; width: 290px; max-height: 210px; overflow: auto; background: var(--bg-surface); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); box-shadow: 0 8px 24px #0003; }
+.note-mention-menu button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 10px; border: 0; background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; }
+.note-mention-menu button:hover, .note-mention-menu button.active { color: var(--accent); background: var(--accent-soft); }
+.note-mention-menu small, .note-mention-menu > div { color: var(--text-muted); font-size: 11px; }
+.note-mention-menu > div { padding: 6px 10px; border-top: 1px solid var(--border-hairline); }
 
 /* Embedded Media Player for Meeting Audio & Screen Recordings */
 .media-player-card {
@@ -2122,9 +2128,26 @@ select.inline-status-select.pill {
 }
 .worklog-summary-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: start;
+}
+.worklog-more > summary,
+.worklog-summary-toggle > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 7px 0;
+}
+.worklog-stack .mini-select {
+  max-width: 100%;
+}
+.worklog-date-heading th {
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+  text-align: left;
 }
 @container main-canvas (max-width: 860px) {
   .worklog-summary-grid {

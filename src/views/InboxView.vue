@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { Zap } from 'lucide-vue-next';
+import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import type { SignalCapture, WorkItem } from '@/types/pmbook';
+import { splitMentionText } from '@/utils/mentions';
+import { extractMentionedPersonIds } from '@/utils/v2Migration';
+import type { CanonicalWorkItemType, SignalCapture, WorkItem } from '@/types/pmbook';
 
 interface RichSegment {
   type: 'text' | 'mention' | 'itemRef';
@@ -82,6 +85,10 @@ function confirmMerge(signalId: string): void {
   }
 }
 
+function promoteSignal(sig: SignalCapture, targetType: CanonicalWorkItemType): void {
+  store.convertSignalToWorkItem(sig.id, targetType);
+}
+
 function formatMergeOption(w: WorkItem): string {
   const projName = store.getProject(w.projectId)?.name;
   const projSuffix = projName ? ` · ${projName}` : '';
@@ -101,30 +108,18 @@ watch(mergeSearch, () => {
 
 function parseRichText(text: string): RichSegment[] {
   const segments: RichSegment[] = [];
-  const regex = /(@[^\s，。；、:：)）]+|#(WI-\d+))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = regex.exec(text);
-
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      segments.push({ type: 'text', text: text.slice(lastIndex, match.index) });
+  for (const part of splitMentionText(text, store.people)) {
+    if (part.mentioned) {
+      segments.push({ type: 'mention', text: part.display || part.text, id: extractMentionedPersonIds(part.text, store.people)[0] });
+      continue;
     }
-    const token = match[0];
-    if (token.startsWith('@')) {
-      const nameQuery = token.slice(1);
-      const person = store.people.find((p) => p.name.startsWith(nameQuery) || p.short === nameQuery);
-      segments.push({ type: 'mention', text: token, id: person?.id });
-    } else if (match[2]) {
-      segments.push({ type: 'itemRef', text: token, id: match[2] });
-    } else {
-      segments.push({ type: 'text', text: token });
+    let last = 0;
+    for (const match of part.text.matchAll(/#(WI-\d+)/g)) {
+      if (match.index > last) segments.push({ type: 'text', text: part.text.slice(last, match.index) });
+      segments.push({ type: 'itemRef', text: match[0], id: match[1] });
+      last = match.index + match[0].length;
     }
-    lastIndex = match.index + token.length;
-    match = regex.exec(text);
-  }
-
-  if (lastIndex < text.length) {
-    segments.push({ type: 'text', text: text.slice(lastIndex) });
+    if (last < part.text.length) segments.push({ type: 'text', text: part.text.slice(last) });
   }
   return segments;
 }
@@ -148,15 +143,7 @@ function submitInlineSignal(): void {
   }
 
   // Detect @mentions
-  const mentions: string[] = [];
-  const mentionMatches = raw.match(/@([^\s，。；、:：)）]+)/g) || [];
-  for (const mm of mentionMatches) {
-    const nameKey = mm.slice(1);
-    const person = store.people.find((p) => p.name.startsWith(nameKey) || p.short === nameKey);
-    if (person && !mentions.includes(person.id)) {
-      mentions.push(person.id);
-    }
-  }
+  const mentions = extractMentionedPersonIds(raw, store.activePeople);
 
   store.addSignal(raw, detectedProjectId, mentions);
   inlineInput.value = '';
@@ -172,7 +159,7 @@ function submitInlineSignal(): void {
           <span class="pill accent">{{ store.signals.length }} 条待整理</span>
         </div>
         <p class="view-subtitle">
-          领导随口提的想法、群聊截图、临时灵感先全部扔进这里，不强迫当场填表；梳理时再决定建为新事项、并入已有事项，或搁置。
+          领导随口提的想法、群聊截图、临时灵感先全部扔进这里，不强迫当场填表；梳理时再决定转为任务/需求、并入已有需求与任务，或搁置。
         </p>
       </div>
       <div class="view-toolbar">
@@ -186,9 +173,10 @@ function submitInlineSignal(): void {
     <div class="panel-card">
       <div class="inline-add-bar">
         <span>⚡</span>
-        <input
+        <MentionEditor
           v-model="inlineInput"
-          type="text"
+          compact
+          rows="1"
           class="inline-add-input"
           placeholder="直接输入一句话灵感、领导要求或待跟进原话（支持 @姓名 #项目），按 Enter 立即入箱..."
           @keydown.enter.prevent="submitInlineSignal"
@@ -248,7 +236,7 @@ function submitInlineSignal(): void {
               >
                 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
                   <span style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
-                    选择要并入的目标事项（将作为推进记录与来源原文追加）
+                    选择要并入的目标需求/任务（将作为推进记录与来源原文追加）
                   </span>
                   <input
                     v-if="store.workItems.length >= 4"
@@ -257,7 +245,7 @@ function submitInlineSignal(): void {
                     class="mini-input"
                     style="width: 175px; height: 25px; font-size: 11.5px"
                     placeholder="筛选编号 / 标题 / 项目..."
-                    aria-label="筛选目标事项"
+                    aria-label="筛选目标需求与任务"
                   />
                 </div>
                 <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
@@ -265,12 +253,12 @@ function submitInlineSignal(): void {
                     v-model="mergeTargetId"
                     class="mini-select"
                     style="flex: 1; min-width: 220px"
-                    aria-label="选择目标事项"
+                    aria-label="选择目标需求与任务"
                   >
-                    <option value="">-- 请选择要并入的目标事项 --</option>
+                    <option value="">-- 请选择要并入的目标需求或任务 --</option>
                     <optgroup
                       v-if="getMergeCandidateGroups(sig).sameProject.length > 0"
-                      label="同项目事项"
+                      label="同项目需求与任务"
                     >
                       <option
                         v-for="w in getMergeCandidateGroups(sig).sameProject"
@@ -282,7 +270,7 @@ function submitInlineSignal(): void {
                     </optgroup>
                     <optgroup
                       v-if="getMergeCandidateGroups(sig).otherProject.length > 0"
-                      label="其他项目事项"
+                      label="其他项目需求与任务"
                     >
                       <option
                         v-for="w in getMergeCandidateGroups(sig).otherProject"
@@ -315,20 +303,32 @@ function submitInlineSignal(): void {
             </div>
 
             <div style="display: flex; flex-direction: column; gap: 6px; flex-shrink: 0">
-              <button
-                type="button"
-                class="btn-primary"
-                style="height: 26px; font-size: 11.5px"
-                @click="store.promoteSignalToWorkItem(sig.id)"
-              >
-                转为新事项
-              </button>
+              <div style="display: flex; align-items: center; gap: 5px">
+                <button
+                  type="button"
+                  class="btn-primary"
+                  style="height: 26px; font-size: 11.5px"
+                  title="转为任务并入需求与任务台账（默认）"
+                  @click="promoteSignal(sig, '任务')"
+                >
+                  转为任务
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="height: 26px; font-size: 11.5px"
+                  title="转为需求并入需求与任务台账"
+                  @click="promoteSignal(sig, '需求')"
+                >
+                  转为需求
+                </button>
+              </div>
               <button
                 type="button"
                 class="btn-secondary"
                 style="height: 26px; font-size: 11.5px"
                 :disabled="store.workItems.length === 0"
-                :title="store.workItems.length === 0 ? '暂无已有事项，请先「转为新事项」' : '选择已有事项并入记录'"
+                :title="store.workItems.length === 0 ? '暂无已有需求或任务，请先「转为任务」或「转为需求」' : '选择已有需求或任务并入记录'"
                 :style="
                   store.workItems.length === 0
                     ? { opacity: 0.5, cursor: 'not-allowed' }
@@ -338,7 +338,7 @@ function submitInlineSignal(): void {
                 "
                 @click="openMergePicker(sig)"
               >
-                {{ mergingSignalId === sig.id ? '收起选择' : '并入已有事项' }}
+                {{ mergingSignalId === sig.id ? '收起选择' : '并入已有需求与任务' }}
               </button>
               <button
                 type="button"
