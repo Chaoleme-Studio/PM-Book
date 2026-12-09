@@ -1515,10 +1515,10 @@ const drillItemRankRows = computed(() => {
         </div>
         <label
           v-if="perspective === 'person'"
-          style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; padding: 0 4px"
+          class="include-inactive-label"
           title="开启后将纳入已停用人员及外部客户联系人供历史全量核查"
         >
-          <input v-model="includeInactiveOrExternalPeople" type="checkbox" style="cursor: pointer" />
+          <input v-model="includeInactiveOrExternalPeople" type="checkbox" class="include-inactive-checkbox" />
           <span>含停用/外部人员</span>
         </label>
         <div class="seg-group">
@@ -1574,7 +1574,7 @@ const drillItemRankRows = computed(() => {
         </div>
         <div class="metric-tile">
           <div class="metric-label"><span>开放风险与问题</span></div>
-          <div class="metric-value" :style="{ color: openRiskCount > 0 ? 'var(--danger)' : 'var(--text-primary)' }">
+          <div class="metric-value" :class="{ 'metric-value--danger': openRiskCount > 0 }">
             {{ openRiskCount }}
           </div>
           <div class="metric-sub">跨项目 RAID 实时同步</div>
@@ -1586,7 +1586,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同内投入</span>
-            <span class="pill ok" style="font-size: 10px">{{ pctOf(globalRollup.inContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill ok pill-xs">{{ pctOf(globalRollup.inContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ globalRollup.inContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">
@@ -1596,7 +1596,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同外投入</span>
-            <span class="pill warn" style="font-size: 10px">{{ pctOf(globalRollup.outContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill warn pill-xs">{{ pctOf(globalRollup.outContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ globalRollup.outContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">
@@ -1606,7 +1606,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>未关联合同模块的工作</span>
-            <span class="pill slate" style="font-size: 10px">{{ pctOf(globalRollup.unassignedModuleHours, globalRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill slate pill-xs">{{ pctOf(globalRollup.unassignedModuleHours, globalRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ globalRollup.unassignedModuleHours.toFixed(1) }}h</div>
           <div class="metric-sub">
@@ -1617,9 +1617,9 @@ const drillItemRankRows = computed(() => {
 
       <!-- Featured Full-Width Card -->
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">工时投入面积图（面积越大 = 工时投入越多）</div>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="panel-head-controls">
             <div v-if="areaMode === 'treemap'" class="seg-group">
               <button
                 type="button"
@@ -1681,7 +1681,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同内投入</span>
-            <span class="pill ok" style="font-size: 10px">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill ok pill-xs">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.inContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.inContractHours).toFixed(2) }} 人天</div>
@@ -1689,7 +1689,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同外投入</span>
-            <span class="pill warn" style="font-size: 10px">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill warn pill-xs">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.outContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.outContractHours).toFixed(2) }} 人天</div>
@@ -1697,7 +1697,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>未关联合同模块的工作</span>
-            <span class="pill slate" style="font-size: 10px">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill slate pill-xs">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }} 人天</div>
@@ -1708,7 +1708,7 @@ const drillItemRankRows = computed(() => {
         <div class="panel-card">
           <div class="panel-head">
             <div class="panel-title">工时投入排行（点击柱子下钻）</div>
-            <span style="font-size: 11px; color: var(--text-muted)">Top 10</span>
+            <span class="head-hint">Top 10</span>
           </div>
           <div class="panel-body padded">
             <PmChart
@@ -1748,17 +1748,17 @@ const drillItemRankRows = computed(() => {
 
       <!-- Contract & Multi-level Functional Module Tree Breakdown -->
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">
             <span>按合同与多级功能模块统计</span>
             <span class="pill slate mono">去重总投入 {{ level1ContractRollup.totalHours.toFixed(1) }}h</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="panel-head-controls">
             <select v-model="contractScopeProjectFilter" class="mini-select" aria-label="筛选合同所属项目">
               <option value="">全部项目合同</option>
               <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
             </select>
-            <span style="font-size: 11px; color: var(--text-muted)">
+            <span class="head-hint">
               各顶层模块累计 + 未关联模块 = 100% 总投入（绝不重复计算）
             </span>
           </div>
@@ -1772,7 +1772,7 @@ const drillItemRankRows = computed(() => {
                 <th>本级直接投入</th>
                 <th>下级汇总投入</th>
                 <th>累计总投入</th>
-                <th style="min-width: 140px">占总工时比例</th>
+                <th class="col-share-bar">占总工时比例</th>
               </tr>
             </thead>
             <tbody>
@@ -1780,107 +1780,102 @@ const drillItemRankRows = computed(() => {
                 <tr class="group-row">
                   <td colspan="4">
                     {{ grp.contract.name }}
-                    <span class="mono" style="margin-left: 6px; font-weight: 400; color: var(--text-muted)">
+                    <span class="mono contract-meta">
                       {{ grp.contract.code }} · {{ grp.projectName }}
                     </span>
                   </td>
                   <td class="mono tabular">
                     <strong>{{ grp.totalHours.toFixed(1) }}h</strong>
-                    <span style="font-weight: 400; color: var(--text-muted); margin-left: 4px">
+                    <span class="contract-days">
                       ({{ store.hoursToManDays(grp.totalHours).toFixed(2) }}d)
                     </span>
                   </td>
-                  <td class="mono tabular" style="color: var(--text-muted)">
+                  <td class="mono tabular text-muted-cell">
                     {{ pctOf(grp.totalHours, level1ContractRollup.totalHours).toFixed(1) }}%
-                    <span v-if="grp.unassignedToModuleHours > 0" style="margin-left: 4px; font-size: 10.5px">
+                    <span v-if="grp.unassignedToModuleHours > 0" class="unassigned-hint">
                       (未分模块 {{ grp.unassignedToModuleHours.toFixed(1) }}h)
                     </span>
                   </td>
                 </tr>
-                <tr v-for="row in grp.rows" :key="row.module.id" style="cursor: default">
+                <tr v-for="row in grp.rows" :key="row.module.id" class="row-static">
                   <td class="cell-wrap">
                     <div
-                      :style="{
-                        paddingLeft: `${row.depth * 18}px`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }"
+                      class="module-tree-cell"
+                      :style="{ paddingLeft: `${row.depth * 18}px` }"
                     >
-                      <span v-if="row.depth > 0" style="color: var(--text-faint); font-size: 11px">└</span>
-                      <span v-if="row.module.code" class="mono" style="font-size: 11px; color: var(--text-muted)">
+                      <span v-if="row.depth > 0" class="module-branch-icon">└</span>
+                      <span v-if="row.module.code" class="mono module-code">
                         {{ row.module.code }}
                       </span>
-                      <span :style="{ fontWeight: row.depth === 0 ? 600 : 500 }">{{ row.module.name }}</span>
+                      <span :class="row.depth === 0 ? 'module-name-root' : 'module-name-leaf'">{{ row.module.name }}</span>
                     </div>
                   </td>
                   <td>
-                    <span class="pill" :class="row.module.scope === 'in' ? 'ok' : 'warn'" style="font-size: 10px">
+                    <span class="pill pill-xs" :class="row.module.scope === 'in' ? 'ok' : 'warn'">
                       {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
                     </span>
                   </td>
                   <td class="mono tabular">
                     {{ row.directHours.toFixed(1) }}h
-                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                    <span class="hours-days-sub">
                       ({{ store.hoursToManDays(row.directHours).toFixed(2) }}d)
                     </span>
                   </td>
-                  <td class="mono tabular" style="color: var(--text-secondary)">
+                  <td class="mono tabular text-secondary-cell">
                     {{ row.descendantHours > 0 ? `${row.descendantHours.toFixed(1)}h` : '—' }}
                   </td>
                   <td class="mono tabular">
                     <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
-                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                    <span class="hours-days-sub">
                       ({{ store.hoursToManDays(row.cumulativeHours).toFixed(2) }}d)
                     </span>
                   </td>
                   <td>
                     <div class="progress-mini">
-                      <div class="progress-track" style="width: 72px">
+                      <div class="progress-track progress-track-wide">
                         <div
                           class="progress-fill"
                           :class="row.module.scope === 'in' ? 'ok' : 'warn'"
                           :style="{ width: `${row.sharePct}%` }"
                         />
                       </div>
-                      <span class="mono tabular" style="font-size: 11px">{{ row.sharePct.toFixed(1) }}%</span>
+                      <span class="mono tabular progress-pct">{{ row.sharePct.toFixed(1) }}%</span>
                     </div>
                   </td>
                 </tr>
               </template>
-              <tr style="cursor: default; background: var(--bg-surface-2)">
+              <tr class="row-static row-unassigned">
                 <td class="cell-wrap"><strong>未关联合同模块的工作</strong></td>
-                <td><span class="pill slate" style="font-size: 10px">未关联</span></td>
+                <td><span class="pill slate pill-xs">未关联</span></td>
                 <td class="mono tabular">
                   {{ level1ContractRollup.unassignedModuleHours.toFixed(1) }}h
-                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                  <span class="hours-days-sub">
                     ({{ store.hoursToManDays(level1ContractRollup.unassignedModuleHours).toFixed(2) }}d)
                   </span>
                 </td>
-                <td class="mono tabular" style="color: var(--text-muted)">—</td>
+                <td class="mono tabular text-muted-cell">—</td>
                 <td class="mono tabular">
                   <strong>{{ level1ContractRollup.unassignedModuleHours.toFixed(1) }}h</strong>
-                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                  <span class="hours-days-sub">
                     ({{ store.hoursToManDays(level1ContractRollup.unassignedModuleHours).toFixed(2) }}d)
                   </span>
                 </td>
                 <td>
                   <div class="progress-mini">
-                    <div class="progress-track" style="width: 72px">
+                    <div class="progress-track progress-track-wide">
                       <div
-                        class="progress-fill"
-                        style="background: var(--slate)"
+                        class="progress-fill progress-fill-slate"
                         :style="{ width: `${pctOf(level1ContractRollup.unassignedModuleHours, level1ContractRollup.totalHours)}%` }"
                       />
                     </div>
-                    <span class="mono tabular" style="font-size: 11px">
+                    <span class="mono tabular progress-pct">
                       {{ pctOf(level1ContractRollup.unassignedModuleHours, level1ContractRollup.totalHours).toFixed(1) }}%
                     </span>
                   </div>
                 </td>
               </tr>
               <tr v-if="level1ContractGroups.length === 0 && level1ContractRollup.totalHours === 0">
-                <td colspan="6" style="text-align: center; padding: 20px; color: var(--text-muted)">
+                <td colspan="6" class="table-empty-cell">
                   当前范围内暂无合同功能模块或已登记工时数据。
                 </td>
               </tr>
@@ -1891,9 +1886,9 @@ const drillItemRankRows = computed(() => {
 
       <!-- Detail Table -->
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">{{ perspective === 'project' ? '项目' : '人员' }}多维明细（点击行进入二级钻取）</div>
-          <span style="font-size: 11px; color: var(--text-muted)">
+          <span class="head-hint">
             {{
               perspective === 'project'
                 ? '事项数含跨项目关联（各行之和可能大于全局去重总数）'
@@ -1917,17 +1912,17 @@ const drillItemRankRows = computed(() => {
             <tbody>
               <tr v-for="r in summaryRows" :key="r.id" @click="drillId = r.id">
                 <td class="cell-wrap">
-                  <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
+                  <div class="entity-name-cell">
                     <span class="tab-proj-dot" :style="{ background: r.color }" />
                     <strong>{{ r.name }}</strong>
-                    <span v-if="r.archived" class="pill slate" style="font-size: 10px">已停用</span>
-                    <span v-if="r.external" class="pill violet pill-square" style="font-size: 10px">外部/客户</span>
-                    <span style="font-size: 11px; color: var(--text-muted)">{{ r.sub }}</span>
+                    <span v-if="r.archived" class="pill slate pill-xs">已停用</span>
+                    <span v-if="r.external" class="pill violet pill-square pill-xs">外部/客户</span>
+                    <span class="entity-sub">{{ r.sub }}</span>
                   </div>
                 </td>
                 <td class="mono tabular">{{ r.itemCount }}</td>
-                <td class="mono tabular">{{ r.done }} <span style="color: var(--text-muted); font-size: 11px">({{ r.completedInRange }})</span></td>
-                <td class="mono tabular" :style="{ color: r.blocked > 0 ? 'var(--danger)' : 'var(--text-muted)' }">
+                <td class="mono tabular">{{ r.done }} <span class="done-sub">({{ r.completedInRange }})</span></td>
+                <td class="mono tabular" :class="r.blocked > 0 ? 'text-danger-cell' : 'text-muted-cell'">
                   {{ r.blocked }}
                 </td>
                 <td class="mono tabular">{{ r.openRisks }}</td>
@@ -1935,7 +1930,7 @@ const drillItemRankRows = computed(() => {
                 <td class="mono tabular">{{ store.hoursToManDays(r.hours).toFixed(2) }} d</td>
               </tr>
               <tr v-if="summaryRows.length === 0">
-                <td colspan="7" style="text-align: center; padding: 26px; color: var(--text-muted)">
+                <td colspan="7" class="table-empty-cell">
                   当前时间范围暂无统计数据。
                 </td>
               </tr>
@@ -1947,17 +1942,17 @@ const drillItemRankRows = computed(() => {
 
     <!-- LEVEL 2: Interactive Drill-Down -->
     <template v-else>
-      <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px">
-        <div class="drill-breadcrumb" style="margin-bottom: 0">
-          <button type="button" class="text-btn" style="display: inline-flex; align-items: center; gap: 4px" @click="drillId = null">
+      <div class="drill-header-bar">
+        <div class="drill-breadcrumb">
+          <button type="button" class="text-btn drill-back-btn" @click="drillId = null">
             <ArrowLeft :size="13" />
             <span>返回全局总览</span>
           </button>
-          <span style="color: var(--text-faint)">/</span>
+          <span class="drill-sep">/</span>
           <span class="tab-proj-dot" :style="{ background: drillEntity.color }" />
           <strong>{{ drillEntity.name }}</strong>
-          <span v-if="drillEntity.archived" class="pill slate" style="font-size: 10px">已停用</span>
-          <span v-if="drillEntity.external" class="pill violet pill-square" style="font-size: 10px">外部/客户</span>
+          <span v-if="drillEntity.archived" class="pill slate pill-xs">已停用</span>
+          <span v-if="drillEntity.external" class="pill violet pill-square pill-xs">外部/客户</span>
         </div>
 
         <button
@@ -1998,7 +1993,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同内投入</span>
-            <span class="pill ok" style="font-size: 10px">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill ok pill-xs">{{ pctOf(drillRollup.inContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.inContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.inContractHours).toFixed(2) }} 人天</div>
@@ -2006,7 +2001,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同外投入</span>
-            <span class="pill warn" style="font-size: 10px">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill warn pill-xs">{{ pctOf(drillRollup.outContractHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.outContractHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.outContractHours).toFixed(2) }} 人天</div>
@@ -2014,7 +2009,7 @@ const drillItemRankRows = computed(() => {
         <div class="metric-tile">
           <div class="metric-label">
             <span>未关联合同模块的工作</span>
-            <span class="pill slate" style="font-size: 10px">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill slate pill-xs">{{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%</span>
           </div>
           <div class="metric-value">{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</div>
           <div class="metric-sub">{{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }} 人天</div>
@@ -2049,7 +2044,7 @@ const drillItemRankRows = computed(() => {
       </div>
 
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">
             {{ drillAreaMode === 'treemap' ? '事项工时面积占比（点击事项打开详情）' : '每日投入面积图' }}
           </div>
@@ -2091,12 +2086,12 @@ const drillItemRankRows = computed(() => {
       </div>
 
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">
             <span>按合同与多级功能模块统计</span>
             <span class="pill slate mono">去重总投入 {{ drillRollup.totalHours.toFixed(1) }}h</span>
           </div>
-          <span style="font-size: 11px; color: var(--text-muted)">
+          <span class="head-hint">
             各顶层模块累计 + 未关联模块 = 100% 总投入
           </span>
         </div>
@@ -2109,7 +2104,7 @@ const drillItemRankRows = computed(() => {
                 <th>本级直接投入</th>
                 <th>下级汇总投入</th>
                 <th>累计总投入</th>
-                <th style="min-width: 140px">占总工时比例</th>
+                <th class="col-share-bar">占总工时比例</th>
               </tr>
             </thead>
             <tbody>
@@ -2117,97 +2112,92 @@ const drillItemRankRows = computed(() => {
                 <tr class="group-row">
                   <td colspan="4">
                     {{ grp.contract.name }}
-                    <span class="mono" style="margin-left: 6px; font-weight: 400; color: var(--text-muted)">
+                    <span class="mono contract-meta">
                       {{ grp.contract.code }} · {{ grp.projectName }}
                     </span>
                   </td>
                   <td class="mono tabular">
                     <strong>{{ grp.totalHours.toFixed(1) }}h</strong>
-                    <span style="font-weight: 400; color: var(--text-muted); margin-left: 4px">
+                    <span class="contract-days">
                       ({{ store.hoursToManDays(grp.totalHours).toFixed(2) }}d)
                     </span>
                   </td>
-                  <td class="mono tabular" style="color: var(--text-muted)">
+                  <td class="mono tabular text-muted-cell">
                     {{ pctOf(grp.totalHours, drillRollup.totalHours).toFixed(1) }}%
                   </td>
                 </tr>
-                <tr v-for="row in grp.rows" :key="row.module.id" style="cursor: default">
+                <tr v-for="row in grp.rows" :key="row.module.id" class="row-static">
                   <td class="cell-wrap">
                     <div
-                      :style="{
-                        paddingLeft: `${row.depth * 18}px`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }"
+                      class="module-tree-cell"
+                      :style="{ paddingLeft: `${row.depth * 18}px` }"
                     >
-                      <span v-if="row.depth > 0" style="color: var(--text-faint); font-size: 11px">└</span>
-                      <span v-if="row.module.code" class="mono" style="font-size: 11px; color: var(--text-muted)">
+                      <span v-if="row.depth > 0" class="module-branch-icon">└</span>
+                      <span v-if="row.module.code" class="mono module-code">
                         {{ row.module.code }}
                       </span>
-                      <span :style="{ fontWeight: row.depth === 0 ? 600 : 500 }">{{ row.module.name }}</span>
+                      <span :class="row.depth === 0 ? 'module-name-root' : 'module-name-leaf'">{{ row.module.name }}</span>
                     </div>
                   </td>
                   <td>
-                    <span class="pill" :class="row.module.scope === 'in' ? 'ok' : 'warn'" style="font-size: 10px">
+                    <span class="pill pill-xs" :class="row.module.scope === 'in' ? 'ok' : 'warn'">
                       {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
                     </span>
                   </td>
                   <td class="mono tabular">
                     {{ row.directHours.toFixed(1) }}h
-                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                    <span class="hours-days-sub">
                       ({{ store.hoursToManDays(row.directHours).toFixed(2) }}d)
                     </span>
                   </td>
-                  <td class="mono tabular" style="color: var(--text-secondary)">
+                  <td class="mono tabular text-secondary-cell">
                     {{ row.descendantHours > 0 ? `${row.descendantHours.toFixed(1)}h` : '—' }}
                   </td>
                   <td class="mono tabular">
                     <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
-                    <span style="font-size: 10.5px; color: var(--text-muted)">
+                    <span class="hours-days-sub">
                       ({{ store.hoursToManDays(row.cumulativeHours).toFixed(2) }}d)
                     </span>
                   </td>
                   <td>
                     <div class="progress-mini">
-                      <div class="progress-track" style="width: 72px">
+                      <div class="progress-track progress-track-wide">
                         <div
                           class="progress-fill"
                           :class="row.module.scope === 'in' ? 'ok' : 'warn'"
                           :style="{ width: `${row.sharePct}%` }"
                         />
                       </div>
-                      <span class="mono tabular" style="font-size: 11px">{{ row.sharePct.toFixed(1) }}%</span>
+                      <span class="mono tabular progress-pct">{{ row.sharePct.toFixed(1) }}%</span>
                     </div>
                   </td>
                 </tr>
               </template>
-              <tr style="cursor: default; background: var(--bg-surface-2)">
+              <tr class="row-static row-unassigned">
                 <td class="cell-wrap"><strong>未关联合同模块的工作</strong></td>
-                <td><span class="pill slate" style="font-size: 10px">未关联</span></td>
+                <td><span class="pill slate pill-xs">未关联</span></td>
                 <td class="mono tabular">
                   {{ drillRollup.unassignedModuleHours.toFixed(1) }}h
-                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                  <span class="hours-days-sub">
                     ({{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }}d)
                   </span>
                 </td>
-                <td class="mono tabular" style="color: var(--text-muted)">—</td>
+                <td class="mono tabular text-muted-cell">—</td>
                 <td class="mono tabular">
                   <strong>{{ drillRollup.unassignedModuleHours.toFixed(1) }}h</strong>
-                  <span style="font-size: 10.5px; color: var(--text-muted)">
+                  <span class="hours-days-sub">
                     ({{ store.hoursToManDays(drillRollup.unassignedModuleHours).toFixed(2) }}d)
                   </span>
                 </td>
                 <td>
                   <div class="progress-mini">
-                    <div class="progress-track" style="width: 72px">
+                    <div class="progress-track progress-track-wide">
                       <div
-                        class="progress-fill"
-                        style="background: var(--slate)"
+                        class="progress-fill progress-fill-slate"
                         :style="{ width: `${pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours)}%` }"
                       />
                     </div>
-                    <span class="mono tabular" style="font-size: 11px">
+                    <span class="mono tabular progress-pct">
                       {{ pctOf(drillRollup.unassignedModuleHours, drillRollup.totalHours).toFixed(1) }}%
                     </span>
                   </div>
@@ -2219,9 +2209,9 @@ const drillItemRankRows = computed(() => {
       </div>
 
       <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-head">
           <div class="panel-title">需求与任务工时排行及明细（点击直接查看右侧详情）</div>
-          <span style="font-size: 11px; color: var(--text-muted)">
+          <span class="head-hint">
             含下级累计工时仅用于查看父需求全量体量；各行累计值不直接相加，总工时严格按原始记录去重
           </span>
         </div>
@@ -2241,35 +2231,33 @@ const drillItemRankRows = computed(() => {
             </thead>
             <tbody>
               <tr v-for="row in drillItemRankRows" :key="row.item.id" @click="store.openInspector('item', row.item.id)">
-                <td class="mono" style="color: var(--text-muted)">{{ row.item.id }}</td>
+                <td class="mono text-muted-cell">{{ row.item.id }}</td>
                 <td>
-                  <span class="pill pill-square" :class="row.typeLabel === '需求' ? 'accent' : 'slate'" style="font-size: 10.5px">
+                  <span class="pill pill-square pill-sm-type" :class="row.typeLabel === '需求' ? 'accent' : 'slate'">
                     {{ row.typeLabel }}
                   </span>
                 </td>
                 <td class="cell-wrap"><strong>{{ row.item.title }}</strong></td>
                 <td class="cell-wrap-sm">
-                  <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+                  <div class="module-badge-cell">
                     <span
-                      class="pill pill-square"
+                      class="pill pill-square pill-xs"
                       :class="row.hasModule ? (row.contractScope === 'in' ? 'ok' : 'warn') : 'slate'"
-                      style="font-size: 10px"
                     >
                       {{ row.hasModule ? (row.contractScope === 'in' ? '合同内' : '合同外') : '未关联' }}
                     </span>
-                    <span style="font-size: 11.5px; color: var(--text-secondary)">{{ row.moduleLabel }}</span>
+                    <span class="module-label-text">{{ row.moduleLabel }}</span>
                   </div>
                 </td>
                 <td><span class="pill slate">{{ workItemStatusLabel(row.item) }}</span></td>
                 <td>{{ store.getPerson(row.item.ownerId).name }}</td>
                 <td class="mono tabular">{{ row.directHours.toFixed(1) }}h</td>
                 <td class="mono tabular">
-                  <div style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                  <div class="cum-hours-cell">
                     <strong>{{ row.cumulativeHours.toFixed(1) }}h</strong>
                     <span
                       v-if="row.descendantHours > 0"
-                      class="pill accent"
-                      style="font-size: 10px"
+                      class="pill accent pill-xs"
                       title="已包含全部子需求/子任务的去重汇总工时"
                     >
                       含子项 +{{ row.descendantHours.toFixed(1) }}h
@@ -2278,7 +2266,7 @@ const drillItemRankRows = computed(() => {
                 </td>
               </tr>
               <tr v-if="drillItemRankRows.length === 0">
-                <td colspan="8" style="text-align: center; padding: 22px; color: var(--text-muted)">暂无关联事项。</td>
+                <td colspan="8" class="table-empty-cell">暂无关联事项。</td>
               </tr>
             </tbody>
           </table>
@@ -2287,3 +2275,212 @@ const drillItemRankRows = computed(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.analytics-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+@container main-canvas (max-width: 980px) {
+  .analytics-2col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.include-inactive-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  padding: 0 4px;
+}
+
+.include-inactive-checkbox {
+  cursor: pointer;
+}
+
+.metric-value--danger {
+  color: var(--danger);
+}
+
+.pill-xs {
+  font-size: 10px;
+}
+
+.pill-sm-type {
+  font-size: 10.5px;
+}
+
+.panel-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.head-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.col-share-bar {
+  min-width: 140px;
+}
+
+.contract-meta {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.contract-days {
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.unassigned-hint {
+  margin-left: 4px;
+  font-size: 10.5px;
+}
+
+.row-static {
+  cursor: default;
+}
+
+.row-unassigned {
+  background: var(--bg-surface-2);
+}
+
+.module-tree-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.module-branch-icon {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.module-code {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.module-name-root {
+  font-weight: 600;
+}
+
+.module-name-leaf {
+  font-weight: 500;
+}
+
+.hours-days-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.text-muted-cell {
+  color: var(--text-muted);
+}
+
+.text-secondary-cell {
+  color: var(--text-secondary);
+}
+
+.text-danger-cell {
+  color: var(--danger);
+}
+
+.progress-track-wide {
+  width: 72px;
+}
+
+.progress-fill-slate {
+  background: var(--slate);
+}
+
+.progress-pct {
+  font-size: 11px;
+}
+
+.table-empty-cell {
+  text-align: center;
+  padding: 24px;
+  color: var(--text-muted);
+}
+
+.entity-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.entity-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.done-sub {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* Level 2 Drilldown Header & Breadcrumb */
+.drill-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.drill-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+}
+
+.drill-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.drill-sep {
+  color: var(--text-faint);
+}
+
+.module-badge-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.module-label-text {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cum-hours-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+</style>

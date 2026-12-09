@@ -753,6 +753,34 @@ function handleNativeDrop(event: DragEvent): void {
       </div>
 
       <div v-if="activeProject" class="view-toolbar">
+        <div class="seg-group">
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: viewMode === 'opus' }"
+            @click="viewMode = 'opus'"
+          >
+            三栏目录与核验
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: viewMode === 'acceptance' }"
+            @click="viewMode = 'acceptance'"
+          >
+            17 类验收材料矩阵
+          </button>
+        </div>
+        <button type="button" class="btn-primary" @click="handleAddLocalFiles">
+          <FilePlus2 :size="13" />
+          <span>添加本地文件引用</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Tier 2 Filter / Directory Maintenance Bar -->
+    <div v-if="activeProject" class="view-filter-bar">
+      <div class="filter-group">
         <button
           type="button"
           class="btn-secondary"
@@ -780,11 +808,7 @@ function handleNativeDrop(event: DragEvent): void {
         <button
           type="button"
           class="btn-secondary"
-          :style="
-            showSubfolderRelocate
-              ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
-              : {}
-          "
+          :class="{ 'btn-toggle-active': showSubfolderRelocate }"
           @click="showSubfolderRelocate = !showSubfolderRelocate"
         >
           <ArrowRightLeft :size="13" />
@@ -803,28 +827,6 @@ function handleNativeDrop(event: DragEvent): void {
           <FolderPlus :size="13" />
           <span>按模板初始化目录</span>
         </button>
-        <button type="button" class="btn-primary" @click="handleAddLocalFiles">
-          <FilePlus2 :size="13" />
-          <span>添加本地文件引用</span>
-        </button>
-        <div class="seg-group">
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: viewMode === 'opus' }"
-            @click="viewMode = 'opus'"
-          >
-            三栏目录与核验
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: viewMode === 'acceptance' }"
-            @click="viewMode = 'acceptance'"
-          >
-            17类验收材料矩阵
-          </button>
-        </div>
       </div>
     </div>
 
@@ -841,24 +843,19 @@ function handleNativeDrop(event: DragEvent): void {
         </div>
         <button type="button" class="text-btn" @click="showSubfolderRelocate = false">收起</button>
       </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
-      >
+      <div class="panel-body padded relocate-form-body">
         <input
           v-model="oldSubfolderPrefix"
           type="text"
-          class="mini-input mono"
-          style="flex: 1; min-width: 200px"
+          class="mini-input mono relocate-input"
           placeholder="旧子目录前缀（例如：06-事项资料/一期需求）"
           aria-label="旧子目录前缀"
         />
-        <span style="color: var(--text-muted); font-weight: 600">→</span>
+        <span class="relocate-arrow">→</span>
         <input
           v-model="newSubfolderPrefix"
           type="text"
-          class="mini-input mono"
-          style="flex: 1; min-width: 200px"
+          class="mini-input mono relocate-input"
           placeholder="新子目录前缀（例如：06-事项资料/V2需求）"
           aria-label="新子目录前缀"
         />
@@ -878,14 +875,10 @@ function handleNativeDrop(event: DragEvent): void {
     <!-- Prominent Pending Batch Relocation Confirmation Panel -->
     <div
       v-if="activePendingRelocation"
-      class="panel-card"
-      style="border-color: rgba(217, 119, 6, 0.45)"
+      class="panel-card pending-reloc-card"
     >
-      <div
-        class="panel-head"
-        style="background: var(--warn-soft); border-bottom-color: rgba(217, 119, 6, 0.25)"
-      >
-        <div class="panel-title" style="color: var(--warn)">
+      <div class="panel-head pending-reloc-head">
+        <div class="panel-title pending-reloc-title">
           <AlertTriangle :size="14" />
           <span>
             批量重定位待确认项（{{ activePendingRelocation.unresolved.length }} 份文件未能自动精确匹配，拒绝静默误判，请逐一确认关联）
@@ -893,30 +886,23 @@ function handleNativeDrop(event: DragEvent): void {
         </div>
         <button
           type="button"
-          class="btn-ghost"
-          style="height: 24px; font-size: 11.5px"
+          class="btn-ghost btn-ghost-xs"
           @click="store.pendingRelocation = null"
         >
           暂缓处理
         </button>
       </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; flex-direction: column; gap: 10px"
-      >
+      <div class="panel-body padded pending-reloc-body">
         <div
           v-for="item in activePendingRelocation.unresolved"
           :key="item.fileId"
-          class="section-block"
-          style="margin: 0"
+          class="section-block pending-reloc-item"
         >
-          <div
-            style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px"
-          >
-            <div style="display: flex; align-items: center; gap: 6px; min-width: 0">
+          <div class="pending-reloc-row">
+            <div class="pending-reloc-meta">
               <span class="pill danger pill-square mono">{{ item.fileId }}</span>
-              <strong style="word-break: break-all">{{ item.oldName }}</strong>
-              <span class="mono" style="font-size: 11px; color: var(--text-muted); word-break: break-all">
+              <strong class="pending-reloc-name">{{ item.oldName }}</strong>
+              <span class="mono pending-reloc-path">
                 原路径：{{ item.oldRelativePath }}
               </span>
             </div>
@@ -931,9 +917,9 @@ function handleNativeDrop(event: DragEvent): void {
               :key="cand.absolutePath"
               class="source-row"
             >
-              <div style="min-width: 0; flex: 1">
-                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-                  <strong class="mono" style="font-size: 11.5px; word-break: break-all">
+              <div class="cand-info">
+                <div class="cand-title-row">
+                  <strong class="mono cand-path">
                     {{ cand.relativePath }}
                   </strong>
                   <span
@@ -946,8 +932,7 @@ function handleNativeDrop(event: DragEvent): void {
               </div>
               <button
                 type="button"
-                class="btn-primary"
-                style="height: 24px; font-size: 11px; padding: 0 9px"
+                class="btn-primary btn-primary-xs"
                 @click="store.applyRelocationCandidate(item.fileId, cand)"
               >
                 <Check :size="12" />
@@ -955,7 +940,7 @@ function handleNativeDrop(event: DragEvent): void {
               </button>
             </div>
           </div>
-          <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+          <div v-else class="empty-cand-hint">
             新根目录中未发现内容指纹或同名候选文件；可检查文件是否已被移出项目目录，或在下方列表中选择「移除关联」。
           </div>
         </div>
@@ -966,33 +951,27 @@ function handleNativeDrop(event: DragEvent): void {
     <div
       v-if="activeProject && activeScanAlert"
       role="alert"
-      class="panel-card"
-      :style="
-        activeScanAlert.level === 'danger'
-          ? 'border-color: var(--danger); background: var(--danger-soft); margin-bottom: 12px'
-          : 'border-color: var(--warn); background: var(--warn-soft); margin-bottom: 12px'
-      "
+      class="panel-card scan-alert-card"
+      :class="activeScanAlert.level === 'danger' ? 'scan-alert-danger' : 'scan-alert-warn'"
     >
-      <div
-        class="panel-body padded"
-        style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap"
-      >
-        <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1">
+      <div class="panel-body padded scan-alert-body">
+        <div class="scan-alert-main">
           <AlertTriangle
             :size="15"
-            :style="{ color: activeScanAlert.level === 'danger' ? 'var(--danger)' : 'var(--warn)', flexShrink: 0, marginTop: '2px' }"
+            class="scan-alert-icon"
+            :class="activeScanAlert.level === 'danger' ? 'scan-alert-icon--danger' : 'scan-alert-icon--warn'"
           />
-          <div style="font-size: 12px; line-height: 1.5">
+          <div class="scan-alert-text">
             <div
-              style="font-weight: 650"
-              :style="{ color: activeScanAlert.level === 'danger' ? 'var(--danger)' : 'var(--text-primary)' }"
+              class="scan-alert-title"
+              :class="{ 'scan-alert-title--danger': activeScanAlert.level === 'danger' }"
             >
               {{ activeScanAlert.title }}
             </div>
             <div
               v-for="(reason, rIdx) in activeScanAlert.reasons"
               :key="rIdx"
-              style="color: var(--text-secondary); margin-top: 2px"
+              class="scan-alert-reason"
             >
               · {{ reason }}
             </div>
@@ -1000,8 +979,7 @@ function handleNativeDrop(event: DragEvent): void {
         </div>
         <button
           type="button"
-          class="btn-secondary"
-          style="height: 26px; font-size: 11.5px; flex-shrink: 0"
+          class="btn-secondary btn-secondary-sm"
           :disabled="scanning"
           @click="handleSyncDirectory"
         >
@@ -1013,12 +991,9 @@ function handleNativeDrop(event: DragEvent): void {
 
     <!-- Empty Workspace State -->
     <div v-if="!activeProject" class="panel-card">
-      <div
-        class="panel-body padded"
-        style="padding: 44px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px"
-      >
-        <div style="font-size: 14px; font-weight: 650">尚未创建项目，暂无可映射的本地目录</div>
-        <div style="font-size: 12px; color: var(--text-muted); max-width: 480px">
+      <div class="panel-body padded empty-workspace-body">
+        <div class="empty-workspace-title">尚未创建项目，暂无可映射的本地目录</div>
+        <div class="empty-workspace-desc">
           先新建一个项目并绑定本地硬盘文件夹，即可使用 V2 六段生命周期目录（含 <code>04 工作记录/&lt;合同&gt;/&lt;模块&gt;/&lt;需求或任务&gt;</code>）、扫描本地磁盘文件并对照 17 项软件验收清单。
         </div>
         <button
@@ -1038,7 +1013,7 @@ function handleNativeDrop(event: DragEvent): void {
         <div class="panel-title">
           📋 软件项目 17 类标准验收材料映射矩阵（直接引用磁盘文件，无需重复复制）
         </div>
-        <span style="font-size: 11.5px; color: var(--text-muted)">
+        <span class="matrix-hint">
           建议归入「04 工作记录」；按验收编号匹配，已有目录无需移动
         </span>
       </div>
@@ -1061,13 +1036,13 @@ function handleNativeDrop(event: DragEvent): void {
               @click="entry.matched && selectAndInspectFile(entry.matched)"
             >
               <td class="mono">{{ entry.item.code }}</td>
-              <td style="font-weight: 600">{{ entry.item.name }}</td>
+              <td class="cell-strong">{{ entry.item.name }}</td>
               <td>
                 <span class="pill slate pill-square">{{ entry.item.folder }}</span>
               </td>
               <td>
                 <span v-if="entry.item.required" class="pill accent">必备</span>
-                <span v-else style="color: var(--text-muted)">按需</span>
+                <span v-else class="text-muted-cell">按需</span>
               </td>
               <td>
                 <button
@@ -1078,7 +1053,7 @@ function handleNativeDrop(event: DragEvent): void {
                 >
                   {{ entry.matched.name }}
                 </button>
-                <span v-else style="color: var(--text-faint)">暂未关联本地文件</span>
+                <span v-else class="text-faint-cell">暂未关联本地文件</span>
               </td>
               <td>
                 <span v-if="entry.state === 'ready'" class="pill ok">已就绪</span>
@@ -1107,23 +1082,17 @@ function handleNativeDrop(event: DragEvent): void {
       <div class="opus-pane">
         <div class="opus-pane-head">
           <span>项目目录树 ({{ folderTree.length }})</span>
-          <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">本地根目录</span>
+          <span class="mono pane-head-meta">本地根目录</span>
         </div>
         <div class="opus-pane-scroll">
-          <div
-            style="display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; padding: 3px 6px 7px"
-          >
-            <span
-              class="mono"
-              style="font-size: 10.5px; color: var(--text-muted); word-break: break-all"
-            >
+          <div class="root-path-row">
+            <span class="mono root-path-text">
               {{ activeProject.rootPath || '尚未绑定本地目录' }}
             </span>
             <button
               v-if="activeProject.rootPath"
               type="button"
-              class="icon-btn"
-              style="width: 22px; height: 22px; flex-shrink: 0"
+              class="icon-btn root-reveal-btn"
               title="在文件管理器中显示根目录"
               @click="handleRevealPath(activeProject.rootPath)"
             >
@@ -1137,7 +1106,7 @@ function handleNativeDrop(event: DragEvent): void {
             :class="{ active: selectedFolder === 'ALL' }"
             @click="selectedFolder = 'ALL'"
           >
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+            <span class="folder-label-text">
               📂 全部目录
             </span>
             <span class="nav-badge tabular">{{ projectFiles.length }}</span>
@@ -1154,8 +1123,7 @@ function handleNativeDrop(event: DragEvent): void {
             <button
               v-if="foldersWithChildren.has(node.path)"
               type="button"
-              class="icon-btn"
-              style="width: 18px; height: 18px; flex-shrink: 0"
+              class="icon-btn folder-collapse-btn"
               :aria-label="`${collapsedFolders.has(node.path) ? '展开' : '收起'}目录 ${node.name}`"
               :aria-expanded="!collapsedFolders.has(node.path)"
               @click.stop="toggleFolderCollapse(node.path)"
@@ -1163,18 +1131,18 @@ function handleNativeDrop(event: DragEvent): void {
               <ChevronRight v-if="collapsedFolders.has(node.path)" :size="12" />
               <ChevronDown v-else :size="12" />
             </button>
-            <span v-else style="width: 18px; flex-shrink: 0" aria-hidden="true" />
+            <span v-else class="folder-collapse-spacer" aria-hidden="true" />
             <button
               type="button"
-              style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer"
+              class="folder-select-btn"
               :aria-label="`筛选目录 ${node.path}`"
               @click="selectedFolder = node.path"
             >
-              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+              <span class="folder-label-text">
                 📁 {{ node.name }}
                 <span
                   v-if="node.depth === 0 && isLegacyFolderName(node.path)"
-                  style="font-size: 9.5px; color: var(--text-faint); margin-left: 3px"
+                  class="legacy-tag"
                   title="兼容保留的历史目录映射"
                 >
                   (历史)
@@ -1182,8 +1150,10 @@ function handleNativeDrop(event: DragEvent): void {
               </span>
               <span
                 class="nav-badge tabular"
-                :class="{ danger: folderHasIssue(node.path) && folderCount(node.path) > 0 }"
-                :style="folderCount(node.path) === 0 ? { opacity: 0.65 } : undefined"
+                :class="{
+                  danger: folderHasIssue(node.path) && folderCount(node.path) > 0,
+                  'nav-badge--empty': folderCount(node.path) === 0,
+                }"
               >
                 {{ folderCount(node.path) }}
               </span>
@@ -1193,18 +1163,17 @@ function handleNativeDrop(event: DragEvent): void {
       </div>
 
       <!-- Middle Pane: File Table + Drag-Drop Zone -->
-      <div class="opus-pane" style="min-width: 0">
-        <div class="opus-pane-head" style="gap: 6px; flex-wrap: wrap">
-          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+      <div class="opus-pane opus-pane-mid">
+        <div class="opus-pane-head opus-pane-head--wrap">
+          <span class="pane-title-truncate">
             {{ selectedFolder === 'ALL' ? '全部目录 (V2规范 + 兼容历史目录)' : selectedFolder }}
             ({{ visibleFiles.length }}/{{ folderScopedFiles.length }})
           </span>
-          <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap">
+          <div class="pane-head-actions">
             <div class="seg-group">
               <button
                 type="button"
-                class="seg-btn"
-                style="padding: 1px 6px; font-size: 10.5px"
+                class="seg-btn seg-btn--compact"
                 :class="{ active: fileFilterMode === 'all' }"
                 @click="fileFilterMode = 'all'"
               >
@@ -1212,18 +1181,18 @@ function handleNativeDrop(event: DragEvent): void {
               </button>
               <button
                 type="button"
-                class="seg-btn"
-                style="padding: 1px 6px; font-size: 10.5px"
-                :style="missingFilesCount > 0 && fileFilterMode !== 'missing' ? { color: 'var(--danger)' } : undefined"
-                :class="{ active: fileFilterMode === 'missing' }"
+                class="seg-btn seg-btn--compact"
+                :class="{
+                  active: fileFilterMode === 'missing',
+                  'seg-btn--danger': missingFilesCount > 0 && fileFilterMode !== 'missing',
+                }"
                 @click="fileFilterMode = 'missing'"
               >
                 失联({{ missingFilesCount }})
               </button>
               <button
                 type="button"
-                class="seg-btn"
-                style="padding: 1px 6px; font-size: 10.5px"
+                class="seg-btn seg-btn--compact"
                 :class="{ active: fileFilterMode === 'activity' }"
                 @click="fileFilterMode = 'activity'"
               >
@@ -1231,8 +1200,7 @@ function handleNativeDrop(event: DragEvent): void {
               </button>
               <button
                 type="button"
-                class="seg-btn"
-                style="padding: 1px 6px; font-size: 10.5px"
+                class="seg-btn seg-btn--compact"
                 :class="{ active: fileFilterMode === 'unlinked' }"
                 @click="fileFilterMode = 'unlinked'"
               >
@@ -1241,8 +1209,7 @@ function handleNativeDrop(event: DragEvent): void {
             </div>
             <button
               type="button"
-              class="btn-primary"
-              style="height: 23px; font-size: 11px; padding: 0 8px"
+              class="btn-primary btn-primary-compact"
               @click="handleAddLocalFiles"
             >
               <FilePlus2 :size="12" />
@@ -1270,19 +1237,19 @@ function handleNativeDrop(event: DragEvent): void {
           @drop.prevent="handleNativeDrop"
         >
           <span>📎 从资源管理器拖入文件到此，仅建立引用不复制原件（物理文件仍留原地）</span>
-          <span class="mono" style="font-size: 10.5px; flex-shrink: 0">
+          <span class="mono drop-target-hint">
             → {{ selectedFolder === 'ALL' ? '99-未归档' : selectedFolder }}
           </span>
         </div>
 
-        <div class="opus-pane-scroll" style="padding: 0; overflow: auto">
+        <div class="opus-pane-scroll opus-pane-scroll--flush">
           <table class="dense-table">
             <thead>
               <tr>
                 <th class="cell-wrap">文件名</th>
-                <th style="white-space: nowrap">业务关联引用</th>
-                <th style="white-space: nowrap">大小 / 更新</th>
-                <th style="text-align: right; white-space: nowrap">操作</th>
+                <th class="col-nowrap">业务关联引用</th>
+                <th class="col-nowrap">大小 / 更新</th>
+                <th class="col-right col-nowrap">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -1296,13 +1263,12 @@ function handleNativeDrop(event: DragEvent): void {
                   @click="selectAndInspectFile(f)"
                 >
                   <td class="cell-wrap">
-                    <div style="font-weight: 600; display: flex; align-items: flex-start; gap: 6px">
-                      <span style="flex-shrink: 0">{{ fileIconEmoji(f.ext) }}</span>
-                      <span style="word-break: break-word">{{ f.name }}</span>
+                    <div class="file-name-row">
+                      <span class="file-emoji">{{ fileIconEmoji(f.ext) }}</span>
+                      <span class="file-name-text">{{ f.name }}</span>
                       <span
                         v-if="f.activityId"
-                        class="pill violet pill-square"
-                        style="font-size: 10px; flex-shrink: 0"
+                        class="pill violet pill-square pill-xs"
                         :title="
                           findActivityMeta(f)
                             ? `单次推进附件 · ${findActivityMeta(f)?.act.date}：${findActivityMeta(f)?.act.text}`
@@ -1314,42 +1280,40 @@ function handleNativeDrop(event: DragEvent): void {
                     </div>
                     <div
                       v-if="f.relativePath && f.relativePath !== f.name"
-                      class="mono"
-                      style="font-size: 10.5px; color: var(--text-faint); margin-top: 2px; word-break: break-word"
+                      class="mono file-relpath"
                     >
                       {{ f.relativePath }}
                     </div>
                     <div
                       v-if="f.status === 'missing'"
-                      style="font-size: 11px; color: var(--danger); margin-top: 2px"
+                      class="file-status-missing"
                     >
                       ⚠ 本地原路径已变更/失联
                     </div>
                     <div
                       v-else-if="f.folder === '99-未归档'"
-                      style="font-size: 11px; color: var(--warn); margin-top: 2px"
+                      class="file-status-unsorted"
                     >
                       ● 99-未归档暂存文件
                     </div>
                   </td>
                   <td class="cell-wrap-sm" @click.stop>
-                    <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center">
+                    <div class="file-links-wrap">
                       <span
                         v-for="wi in getFileLinkedWorkItems(f)"
                         :key="wi.id"
-                        class="item-ref-tag"
-                        style="max-width: 210px; gap: 3px"
+                        class="item-ref-tag file-link-tag"
                         :title="`[${wi.type}] ${wi.id} · ${wi.title}`"
                         @click="store.openInspector('item', wi.id)"
                       >
-                        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                        <span class="file-link-label">
                           {{ wi.type }}·{{ wi.id }} {{ wi.title }}
                         </span>
                         <button
                           type="button"
                           title="解除关联"
                           aria-label="解除关联"
-                          style="border: none; background: transparent; padding: 0 1px; color: inherit; font-size: 11px; line-height: 1"
+                          class="file-link-unlink"
                           @click.stop="store.toggleWorkItemFileLink(wi.id, f.id)"
                         >
                           ×
@@ -1369,8 +1333,7 @@ function handleNativeDrop(event: DragEvent): void {
                       <button
                         v-if="availableItemsToLinkForFile(f).length > 0 && linkingFileId !== f.id"
                         type="button"
-                        class="btn-ghost"
-                        style="height: 20px; padding: 0 5px; font-size: 10.5px; color: var(--accent)"
+                        class="btn-ghost btn-link-item"
                         title="将该文件关联到需求或任务"
                         @click="linkingFileId = f.id"
                       >
@@ -1379,8 +1342,7 @@ function handleNativeDrop(event: DragEvent): void {
                       </button>
                       <select
                         v-if="linkingFileId === f.id"
-                        class="mini-select"
-                        style="height: 22px; font-size: 11px; max-width: 210px"
+                        class="mini-select mini-select-inline"
                         aria-label="选择要关联的需求或任务"
                         @change="handleQuickLinkFileToItem(f, $event)"
                         @blur="linkingFileId = null"
@@ -1396,14 +1358,11 @@ function handleNativeDrop(event: DragEvent): void {
                       </select>
                     </div>
                   </td>
-                  <td
-                    class="tabular"
-                    style="font-size: 11px; color: var(--text-muted); white-space: nowrap"
-                  >
+                  <td class="tabular file-meta-cell">
                     <div>{{ f.size }}</div>
                     <div>{{ f.updatedAt.slice(5) }}</div>
                   </td>
-                  <td style="text-align: right; white-space: nowrap" @click.stop>
+                  <td class="col-right col-nowrap" @click.stop>
                     <div class="row-icon-actions">
                       <button
                         v-if="f.absolutePath"
@@ -1426,8 +1385,7 @@ function handleNativeDrop(event: DragEvent): void {
                       <button
                         v-if="f.folder === '99-未归档'"
                         type="button"
-                        class="row-icon-btn"
-                        style="color: var(--warn)"
+                        class="row-icon-btn row-icon-warn"
                         title="归档至 04 工作记录"
                         @click="store.archiveUnsortedFile(f.id, '04 工作记录')"
                       >
@@ -1457,15 +1415,15 @@ function handleNativeDrop(event: DragEvent): void {
                 <!-- Inline Real Disk Move / Rename Drawer Row -->
                 <tr
                   v-if="editingFileId === f.id"
-                  style="background: var(--bg-surface-2); cursor: default"
+                  class="move-drawer-row"
                   @click.stop
                 >
-                  <td colspan="4" style="padding: 8px 10px">
+                  <td colspan="4" class="move-drawer-cell">
                     <form
-                      style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+                      class="move-drawer-form"
                       @submit.prevent="submitMoveRename(f)"
                     >
-                      <span class="pill accent pill-square" style="flex-shrink: 0">
+                      <span class="pill accent pill-square pill-noshrink">
                         磁盘移动/重命名
                       </span>
                       <select
@@ -1480,15 +1438,13 @@ function handleNativeDrop(event: DragEvent): void {
                       <input
                         v-model="editNewName"
                         type="text"
-                        class="mini-input mono"
-                        style="flex: 1; min-width: 180px"
+                        class="mini-input mono move-name-input"
                         placeholder="输入新文件名（含扩展名）"
                         aria-label="新文件名"
                       />
                       <button
                         type="submit"
-                        class="btn-primary"
-                        style="height: 26px; font-size: 11.5px"
+                        class="btn-primary btn-compact-sm"
                         :disabled="movingFile || !editNewName.trim()"
                       >
                         <Check :size="12" />
@@ -1496,8 +1452,7 @@ function handleNativeDrop(event: DragEvent): void {
                       </button>
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 26px; font-size: 11.5px"
+                        class="btn-secondary btn-compact-sm"
                         @click="editingFileId = null"
                       >
                         取消
@@ -1507,10 +1462,7 @@ function handleNativeDrop(event: DragEvent): void {
                 </tr>
               </template>
               <tr v-if="visibleFiles.length === 0">
-                <td
-                  colspan="4"
-                  style="text-align: center; padding: 30px; color: var(--text-muted)"
-                >
+                <td colspan="4" class="table-empty-cell">
                   当前目录按需留空（拒绝无效空文件夹堆积）
                 </td>
               </tr>
@@ -1528,25 +1480,21 @@ function handleNativeDrop(event: DragEvent): void {
           </span>
         </div>
 
-        <div
-          class="opus-pane-scroll"
-          style="padding: 10px; display: flex; flex-direction: column; gap: 8px"
-        >
+        <div class="opus-pane-scroll opus-pane-scroll--stack">
           <!-- Active Missing / Unfiled Callout -->
           <div
             v-if="selectedFile && selectedFile.status === 'missing'"
-            style="padding: 10px; border-radius: var(--radius-sm); background: var(--danger-soft); border: 1px solid rgba(220, 38, 38, 0.25); font-size: 12px"
+            class="callout-box callout-danger"
           >
-            <div style="font-weight: 650; color: var(--danger); margin-bottom: 4px">
+            <div class="callout-title callout-title--danger">
               ⚠ 本地路径已变更（关联关系仍完好）
             </div>
-            <div style="margin-bottom: 8px; word-break: break-all">
+            <div class="callout-path">
               {{ selectedFile.detectedCandidate || selectedFile.expectedPath || selectedFile.name }}
             </div>
             <button
               type="button"
-              class="btn-primary"
-              style="width: 100%"
+              class="btn-primary btn-full"
               @click="store.relinkFile(selectedFile.id)"
             >
               智能定位修复至新路径
@@ -1555,16 +1503,15 @@ function handleNativeDrop(event: DragEvent): void {
 
           <div
             v-if="selectedFile && selectedFile.folder === '99-未归档'"
-            style="padding: 10px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid rgba(217, 119, 6, 0.25); font-size: 12px"
+            class="callout-box callout-warn"
           >
-            <div style="font-weight: 650; color: var(--warn); margin-bottom: 4px">
+            <div class="callout-title callout-title--warn">
               📥 待归档本地新文件：{{ selectedFile.name }}
             </div>
-            <div style="margin-bottom: 8px">一键移入 V2 正式工作目录（04 工作记录）：</div>
+            <div class="callout-desc">一键移入 V2 正式工作目录（04 工作记录）：</div>
             <button
               type="button"
-              class="btn-primary"
-              style="width: 100%"
+              class="btn-primary btn-full"
               @click="store.archiveUnsortedFile(selectedFile.id, '04 工作记录')"
             >
               归档至 04 工作记录
@@ -1577,23 +1524,21 @@ function handleNativeDrop(event: DragEvent): void {
               v-for="entry in acceptanceStatusList"
               :key="entry.item.code"
               class="source-row"
-              :style="{ cursor: entry.matched ? 'pointer' : 'default' }"
+              :class="{ 'source-row--clickable': Boolean(entry.matched) }"
               @click="entry.matched && selectAndInspectFile(entry.matched)"
             >
-              <div style="min-width: 0; flex: 1">
-                <div style="display: flex; align-items: center; gap: 5px">
-                  <span class="mono" style="font-size: 11px; color: var(--text-muted)">
+              <div class="checklist-item-main">
+                <div class="checklist-item-top">
+                  <span class="mono checklist-code">
                     {{ entry.item.code }}
                   </span>
-                  <span
-                    style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                  >
+                  <span class="checklist-name">
                     {{ entry.item.name }}
                   </span>
                 </div>
-                <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
+                <div class="checklist-meta">
                   建议：{{ entry.item.folder }} · {{ entry.item.required ? '必备' : '按需' }}
-                  <span v-if="entry.matched" class="mono" style="margin-left: 4px">
+                  <span v-if="entry.matched" class="mono checklist-matched">
                     · {{ entry.matched.name }}
                   </span>
                 </div>
@@ -1615,3 +1560,693 @@ function handleNativeDrop(event: DragEvent): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Directory Opus 3-Pane Layout */
+.opus-layout {
+  display: grid;
+  grid-template-columns: 215px minmax(280px, 1.35fr) minmax(260px, 1fr);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  height: calc(100vh - 226px);
+  min-height: 440px;
+  overflow: hidden;
+}
+
+.opus-layout.inspector-open {
+  grid-template-columns: 190px minmax(0, 1fr);
+}
+
+.opus-layout.inspector-open .opus-pane-right {
+  display: none;
+}
+
+@container main-canvas (max-width: 980px) {
+  .opus-layout {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+  .opus-layout .opus-pane-right {
+    display: none;
+  }
+}
+
+@container main-canvas (max-width: 680px) {
+  .opus-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
+
+.opus-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-hairline);
+}
+
+.opus-pane:last-child {
+  border-right: none;
+  background: var(--bg-shell);
+}
+
+.opus-pane-mid {
+  min-width: 0;
+}
+
+.opus-pane-head {
+  padding: 8px 10px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.opus-pane-head--wrap {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.opus-pane-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.opus-pane-scroll--flush {
+  padding: 0;
+  overflow: auto;
+}
+
+.opus-pane-scroll--stack {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.folder-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.folder-node:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.folder-node.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.nav-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  line-height: 17px;
+  border-radius: 99px;
+  background: var(--bg-code);
+  color: var(--text-muted);
+}
+
+.nav-badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.nav-badge.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.nav-badge.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.nav-badge--empty {
+  opacity: 0.65;
+}
+
+.drop-zone-banner {
+  margin: 6px 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drop-zone-banner.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.drop-target-hint {
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+/* Header / Filter Bar & Maintenance Forms */
+.btn-toggle-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.relocate-form-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.relocate-input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.relocate-arrow {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.pending-reloc-card {
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.pending-reloc-head {
+  background: var(--warn-soft);
+  border-bottom-color: rgba(217, 119, 6, 0.25);
+}
+
+.pending-reloc-title {
+  color: var(--warn);
+}
+
+.btn-ghost-xs {
+  height: 24px;
+  font-size: 11.5px;
+}
+
+.pending-reloc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pending-reloc-item {
+  margin: 0;
+}
+
+.pending-reloc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.pending-reloc-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pending-reloc-name {
+  word-break: break-all;
+}
+
+.pending-reloc-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.cand-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.cand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cand-path {
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.btn-primary-xs {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 9px;
+}
+
+.empty-cand-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Scan Alert Banner */
+.scan-alert-card {
+  margin-bottom: 12px;
+}
+
+.scan-alert-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.scan-alert-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.scan-alert-body {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.scan-alert-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.scan-alert-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.scan-alert-icon--danger {
+  color: var(--danger);
+}
+
+.scan-alert-icon--warn {
+  color: var(--warn);
+}
+
+.scan-alert-text {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.scan-alert-title {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.scan-alert-title--danger {
+  color: var(--danger);
+}
+
+.scan-alert-reason {
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.btn-secondary-sm {
+  height: 26px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+/* Empty Workspace & Matrix Table */
+.empty-workspace-body {
+  padding: 44px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.empty-workspace-title {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.empty-workspace-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 480px;
+}
+
+.matrix-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cell-strong {
+  font-weight: 600;
+}
+
+.text-muted-cell {
+  color: var(--text-muted);
+}
+
+.text-faint-cell {
+  color: var(--text-faint);
+}
+
+/* Directory Tree & Middle Pane Controls */
+.pane-head-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.root-path-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px 7px;
+}
+
+.root-path-text {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.root-reveal-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.folder-collapse-btn {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.folder-collapse-spacer {
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.folder-select-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legacy-tag {
+  font-size: 9.5px;
+  color: var(--text-faint);
+  margin-left: 3px;
+}
+
+.pane-title-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.seg-btn--compact {
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+.seg-btn--danger {
+  color: var(--danger);
+}
+
+.btn-primary-compact {
+  height: 23px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+/* File Table & Inline Drawer */
+.col-nowrap {
+  white-space: nowrap;
+}
+
+.col-right {
+  text-align: right;
+}
+
+.file-name-row {
+  font-weight: 600;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.file-emoji {
+  flex-shrink: 0;
+}
+
+.file-name-text {
+  word-break: break-word;
+}
+
+.pill-xs {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.file-relpath {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+.file-status-missing {
+  font-size: 11px;
+  color: var(--danger);
+  margin-top: 2px;
+}
+
+.file-status-unsorted {
+  font-size: 11px;
+  color: var(--warn);
+  margin-top: 2px;
+}
+
+.file-links-wrap {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.file-link-tag {
+  max-width: 210px;
+  gap: 3px;
+}
+
+.file-link-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-link-unlink {
+  border: none;
+  background: transparent;
+  padding: 0 1px;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.btn-link-item {
+  height: 20px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  color: var(--accent);
+}
+
+.mini-select-inline {
+  height: 22px;
+  font-size: 11px;
+  max-width: 210px;
+}
+
+.file-meta-cell {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.row-icon-warn {
+  color: var(--warn);
+}
+
+.move-drawer-row {
+  background: var(--bg-surface-2);
+  cursor: default;
+}
+
+.move-drawer-cell {
+  padding: 8px 10px;
+}
+
+.move-drawer-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pill-noshrink {
+  flex-shrink: 0;
+}
+
+.move-name-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.btn-compact-sm {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.table-empty-cell {
+  text-align: center;
+  padding: 30px;
+  color: var(--text-muted);
+}
+
+/* Right Pane Checklist & Callouts */
+.callout-box {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.callout-danger {
+  background: var(--danger-soft);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+}
+
+.callout-warn {
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.25);
+}
+
+.callout-title {
+  font-weight: 650;
+  margin-bottom: 4px;
+}
+
+.callout-title--danger {
+  color: var(--danger);
+}
+
+.callout-title--warn {
+  color: var(--warn);
+}
+
+.callout-path {
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+
+.callout-desc {
+  margin-bottom: 8px;
+}
+
+.btn-full {
+  width: 100%;
+}
+
+.source-row--clickable {
+  cursor: pointer;
+}
+
+.checklist-item-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.checklist-item-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.checklist-code {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.checklist-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checklist-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.checklist-matched {
+  margin-left: 4px;
+}
+</style>

@@ -499,180 +499,231 @@ function saveReport(): void {
     </div>
 
     <!-- Live Weekly / Monthly Report Generator -->
-      <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <select v-model="projectFilter" class="mini-select" aria-label="汇报项目范围">
-              <option value="">全部项目汇总</option>
-              <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-            <select v-model="personFilter" class="mini-select" aria-label="汇报成员范围">
-              <option value="">全部成员</option>
-              <option value="U-ME">
-                {{ store.getPerson('U-ME').name !== '我自己' ? `仅我自己 (${store.getPerson('U-ME').name})` : '仅我自己' }}
-              </option>
-              <option v-for="p in otherPeople" :key="p.id" :value="p.id">
-                {{ p.name }}{{ p.archived ? ' (已停用)' : '' }}
-              </option>
-            </select>
-            <input
-              v-if="tabMode === 'weekly'"
-              v-model="weekRefDate"
-              type="date"
-              class="mini-input mono"
-              title="选择所在周任意一天"
-            />
-            <input
-              v-else
-              v-model="selectedMonth"
-              type="month"
-              class="mini-input mono"
-            />
-            <span class="mono" style="font-size: 11.5px; color: var(--text-muted)">
-              {{ tabMode === 'weekly' ? `${activeWeek.start} ~ ${activeWeek.end}` : `${activeMonth} 全月` }}
-            </span>
-            <span class="pill" :class="isCurrentPeriod ? 'accent' : 'slate'">
-              {{ isCurrentPeriod ? '当前周期' : '历史周期' }}
-            </span>
-          </div>
-
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <button type="button" class="btn-secondary" @click="copyMarkdown(markdownDraft)">
-              <Copy :size="13" />
-              <span>复制 Markdown</span>
-            </button>
-            <button
-              type="button"
-              class="btn-secondary"
-              @click="downloadCsv(periodLogs, csvFilename)"
-            >
-              <Download :size="13" />
-              <span>导出 Excel CSV</span>
-            </button>
-            <button type="button" class="btn-primary" @click="saveReport">
-              <FilePlus2 :size="13" />
-              <span>保存为可编辑报告</span>
-            </button>
-          </div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <div class="stats-controls-group">
+          <select v-model="projectFilter" class="mini-select" aria-label="汇报项目范围">
+            <option value="">全部项目汇总</option>
+            <option v-for="p in store.projects" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+          <select v-model="personFilter" class="mini-select" aria-label="汇报成员范围">
+            <option value="">全部成员</option>
+            <option value="U-ME">
+              {{ store.getPerson('U-ME').name !== '我自己' ? `仅我自己 (${store.getPerson('U-ME').name})` : '仅我自己' }}
+            </option>
+            <option v-for="p in otherPeople" :key="p.id" :value="p.id">
+              {{ p.name }}{{ p.archived ? ' (已停用)' : '' }}
+            </option>
+          </select>
+          <input
+            v-if="tabMode === 'weekly'"
+            v-model="weekRefDate"
+            type="date"
+            class="mini-input mono"
+            title="选择所在周任意一天"
+          />
+          <input
+            v-else
+            v-model="selectedMonth"
+            type="month"
+            class="mini-input mono"
+          />
+          <span class="mono stats-range-label">
+            {{ tabMode === 'weekly' ? `${activeWeek.start} ~ ${activeWeek.end}` : `${activeMonth} 全月` }}
+          </span>
+          <span class="pill" :class="isCurrentPeriod ? 'accent' : 'slate'">
+            {{ isCurrentPeriod ? '当前周期' : '历史周期' }}
+          </span>
         </div>
-        <div
-          style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-            padding: 8px 13px;
-            background: var(--bg-surface);
-          "
+
+        <div class="stats-actions-group">
+          <button type="button" class="btn-secondary" @click="copyMarkdown(markdownDraft)">
+            <Copy :size="13" />
+            <span>复制 Markdown</span>
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            @click="downloadCsv(periodLogs, csvFilename)"
+          >
+            <Download :size="13" />
+            <span>导出 Excel CSV</span>
+          </button>
+          <button type="button" class="btn-primary" @click="saveReport">
+            <FilePlus2 :size="13" />
+            <span>保存为可编辑报告</span>
+          </button>
+        </div>
+      </div>
+      <div class="stats-snapshot-bar">
+        <label class="stats-snapshot-label">
+          <input v-model="includeCurrentSnapshot" type="checkbox" />
+          <span>附加截至今日 ({{ today }}) 的当前实时阻塞与开放风险</span>
+        </label>
+        <span class="stats-hint-sm">
+          {{
+            isCurrentPeriod
+              ? '一、二节反映本周期事实；第三节为截至今日实时状态快照'
+              : '历史周期默认仅基于当时工时与里程碑事实生成，不混入当前状态'
+          }}
+        </span>
+      </div>
+    </div>
+
+    <div class="metric-strip">
+      <div class="metric-tile">
+        <div class="metric-label"><span>本周期实际记录</span></div>
+        <div class="metric-value">{{ actualPeriodLogs.length }} 条</div>
+        <div class="metric-sub">
+          <template v-if="actualPeriodLogs.length === 0">
+            {{ plannedPeriodLogs.length > 0 ? `暂无实际记录 · 另含 ${plannedPeriodLogs.length} 条计划/预填` : '暂无实际工时记录' }}
+          </template>
+          <template v-else>
+            {{ pendingCount > 0 ? `含 ${pendingCount} 条待补工时` : '实际工时均已填写' }}{{ plannedPeriodLogs.length > 0 ? ` · 另含 ${plannedPeriodLogs.length} 条计划/预填` : '' }}
+          </template>
+        </div>
+      </div>
+      <div class="metric-tile">
+        <div class="metric-label">
+          <span>实际已投入工时（整周期）</span>
+          <span v-if="futureDateHours > 0" class="pill violet pill-xs">含未来实际</span>
+          <span v-if="plannedMarkedHours > 0" class="pill warn pill-xs">
+            另含计划/预填 {{ plannedMarkedHours.toFixed(1) }}h
+          </span>
+        </div>
+        <div class="metric-value">{{ totalHours.toFixed(1) }}h</div>
+        <div class="metric-sub">
+          {{ store.hoursToManDays(totalHours).toFixed(2) }} 人天（按 {{ store.hoursPerDay }}h/天）
+          <template v-if="futureDateHours > 0">
+            · 实际按日期：截至今日 {{ upToTodayHours.toFixed(1) }}h + 未来日期 {{ futureDateHours.toFixed(1) }}h
+          </template>
+          <template v-if="plannedMarkedHours > 0">
+            · 另含计划/预填 {{ plannedMarkedHours.toFixed(1) }}h（不计入实际）
+          </template>
+        </div>
+      </div>
+      <div class="metric-tile">
+        <div class="metric-label"><span>周期里程碑</span></div>
+        <div class="metric-value">{{ periodMilestones.length }}</div>
+        <div class="metric-sub">自动附带编号与状态</div>
+      </div>
+      <div class="metric-tile">
+        <div class="metric-label">
+          <span>当前实时阻塞/风险</span>
+          <span class="pill pill-xs" :class="includeCurrentSnapshot ? 'accent' : 'slate'">
+            {{ includeCurrentSnapshot ? '已附入正文' : '未附入' }}
+          </span>
+        </div>
+        <div class="metric-value">{{ currentBlockedItems.length + currentOpenRisks.length }}</div>
+        <div class="metric-sub">
+          截至 {{ today }} · 阻塞/待反馈 {{ currentBlockedItems.length }} · 风险 {{ currentOpenRisks.length }}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <div class="panel-title">合同内外与功能模块投入汇总（去重口径）</div>
+        <div class="stats-actions-group">
+          <span class="pill ok tabular">
+            合同内 {{ periodRollup.inContractHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.inContractHours).toFixed(2) }} 人天)
+          </span>
+          <span class="pill warn tabular">
+            合同外 {{ periodRollup.outContractHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.outContractHours).toFixed(2) }} 人天)
+          </span>
+          <span class="pill slate tabular">
+            未关联模块 {{ periodRollup.unassignedModuleHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.unassignedModuleHours).toFixed(2) }} 人天)
+          </span>
+        </div>
+      </div>
+      <div v-if="periodModuleSummaries.length > 0" class="panel-body padded stats-module-chips">
+        <span
+          v-for="m in periodModuleSummaries"
+          :key="m.moduleId"
+          class="pill slate tabular pill-module-summary"
         >
-          <label
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 6px;
-              font-size: 12px;
-              color: var(--text-secondary);
-              cursor: pointer;
-            "
-          >
-            <input v-model="includeCurrentSnapshot" type="checkbox" />
-            <span>附加截至今日 ({{ today }}) 的当前实时阻塞与开放风险</span>
-          </label>
-          <span style="font-size: 11px; color: var(--text-muted)">
-            {{
-              isCurrentPeriod
-                ? '一、二节反映本周期事实；第三节为截至今日实时状态快照'
-                : '历史周期默认仅基于当时工时与里程碑事实生成，不混入当前状态'
-            }}
-          </span>
-        </div>
+          {{ m.contractName }} · {{ m.label }}（{{ m.scope === 'in' ? '合同内' : '合同外' }}）：{{ m.cumulativeHours.toFixed(1) }}h
+        </span>
       </div>
+    </div>
 
-      <div class="metric-strip">
-        <div class="metric-tile">
-          <div class="metric-label"><span>本周期实际记录</span></div>
-          <div class="metric-value">{{ actualPeriodLogs.length }} 条</div>
-          <div class="metric-sub">
-            <template v-if="actualPeriodLogs.length === 0">
-              {{ plannedPeriodLogs.length > 0 ? `暂无实际记录 · 另含 ${plannedPeriodLogs.length} 条计划/预填` : '暂无实际工时记录' }}
-            </template>
-            <template v-else>
-              {{ pendingCount > 0 ? `含 ${pendingCount} 条待补工时` : '实际工时均已填写' }}{{ plannedPeriodLogs.length > 0 ? ` · 另含 ${plannedPeriodLogs.length} 条计划/预填` : '' }}
-            </template>
-          </div>
-        </div>
-        <div class="metric-tile">
-          <div class="metric-label">
-            <span>实际已投入工时（整周期）</span>
-            <span v-if="futureDateHours > 0" class="pill violet" style="font-size: 10px">含未来实际</span>
-            <span v-if="plannedMarkedHours > 0" class="pill warn" style="font-size: 10px">
-              另含计划/预填 {{ plannedMarkedHours.toFixed(1) }}h
-            </span>
-          </div>
-          <div class="metric-value">{{ totalHours.toFixed(1) }}h</div>
-          <div class="metric-sub">
-            {{ store.hoursToManDays(totalHours).toFixed(2) }} 人天（按 {{ store.hoursPerDay }}h/天）
-            <template v-if="futureDateHours > 0">
-              · 实际按日期：截至今日 {{ upToTodayHours.toFixed(1) }}h + 未来日期 {{ futureDateHours.toFixed(1) }}h
-            </template>
-            <template v-if="plannedMarkedHours > 0">
-              · 另含计划/预填 {{ plannedMarkedHours.toFixed(1) }}h（不计入实际）
-            </template>
-          </div>
-        </div>
-        <div class="metric-tile">
-          <div class="metric-label"><span>周期里程碑</span></div>
-          <div class="metric-value">{{ periodMilestones.length }}</div>
-          <div class="metric-sub">自动附带编号与状态</div>
-        </div>
-        <div class="metric-tile">
-          <div class="metric-label">
-            <span>当前实时阻塞/风险</span>
-            <span class="pill" :class="includeCurrentSnapshot ? 'accent' : 'slate'" style="font-size: 10px">
-              {{ includeCurrentSnapshot ? '已附入正文' : '未附入' }}
-            </span>
-          </div>
-          <div class="metric-value">{{ currentBlockedItems.length + currentOpenRisks.length }}</div>
-          <div class="metric-sub">
-            截至 {{ today }} · 阻塞/待反馈 {{ currentBlockedItems.length }} · 风险 {{ currentOpenRisks.length }}
-          </div>
-        </div>
+    <div class="panel-card">
+      <div class="panel-head">
+        <div class="panel-title">汇报正文预览（Markdown）</div>
+        <span class="stats-hint-sm">可直接粘贴至飞书 / 钉钉 / 企业微信 / 邮件</span>
       </div>
-
-      <div class="panel-card">
-        <div class="panel-head" style="flex-wrap: wrap">
-          <div class="panel-title">合同内外与功能模块投入汇总（去重口径）</div>
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <span class="pill ok tabular">
-              合同内 {{ periodRollup.inContractHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.inContractHours).toFixed(2) }} 人天)
-            </span>
-            <span class="pill warn tabular">
-              合同外 {{ periodRollup.outContractHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.outContractHours).toFixed(2) }} 人天)
-            </span>
-            <span class="pill slate tabular">
-              未关联模块 {{ periodRollup.unassignedModuleHours.toFixed(1) }}h ({{ store.hoursToManDays(periodRollup.unassignedModuleHours).toFixed(2) }} 人天)
-            </span>
-          </div>
-        </div>
-        <div v-if="periodModuleSummaries.length > 0" class="panel-body padded" style="display: flex; flex-wrap: wrap; gap: 6px">
-          <span
-            v-for="m in periodModuleSummaries"
-            :key="m.moduleId"
-            class="pill slate tabular"
-            style="font-size: 11px"
-          >
-            {{ m.contractName }} · {{ m.label }}（{{ m.scope === 'in' ? '合同内' : '合同外' }}）：{{ m.cumulativeHours.toFixed(1) }}h
-          </span>
-        </div>
-      </div>
-
-      <div class="panel-card">
-        <div class="panel-head">
-          <div class="panel-title">汇报正文预览（Markdown）</div>
-          <span style="font-size: 11px; color: var(--text-muted)">可直接粘贴至飞书 / 钉钉 / 企业微信 / 邮件</span>
-        </div>
-        <pre class="report-paper">{{ markdownDraft }}</pre>
-      </div>
+      <pre class="report-paper">{{ markdownDraft }}</pre>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.stats-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stats-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.stats-range-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.stats-snapshot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 13px;
+  background: var(--bg-surface);
+}
+
+.stats-snapshot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.stats-hint-sm {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pill-xs {
+  font-size: 10px;
+}
+
+.stats-module-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill-module-summary {
+  font-size: 11px;
+}
+
+.report-paper {
+  margin: 0;
+  padding: 16px 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+</style>

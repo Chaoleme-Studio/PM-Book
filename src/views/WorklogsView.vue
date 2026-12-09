@@ -777,32 +777,27 @@ function removeWorklog(wl: Worklog): void {
     <!-- Vertical Worklog Stack: Composer -> Full-width Table -> Summary & Snapshots -->
     <div class="worklog-stack">
       <!-- Top: Quick Worklog Composer: Arbitrary Date + Any Person + Optional Hours -->
-      <form class="panel-card" style="margin-bottom: 0" @submit.prevent="submitWorklog">
+      <form class="panel-card worklog-card" @submit.prevent="submitWorklog">
         <div class="panel-head">
           <div class="panel-title">
             登记工作与工时
           </div>
-          <span style="font-size: 11px; color: var(--text-muted)">
+          <span class="worklog-rate-hint">
             折算口径：按 {{ store.hoursPerDay }}h/人天
           </span>
         </div>
-        <div
-          class="panel-body padded"
-          style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center"
-        >
+        <div class="panel-body padded worklog-composer-row">
           <input
             v-model="logDate"
             type="date"
-            class="mini-input mono tabular"
-            style="width: 136px"
+            class="mini-input mono tabular worklog-date-input"
             aria-label="工作日期"
             title="支持任意过去、今天或未来日期"
           />
 
           <select
             v-model="personId"
-            class="mini-select"
-            style="width: 116px"
+            class="mini-select worklog-person-select"
             aria-label="执行人"
           >
             <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
@@ -813,8 +808,7 @@ function removeWorklog(wl: Worklog): void {
 
           <select
             v-model="targetSelection"
-            class="mini-select"
-            style="width: 245px"
+            class="mini-select worklog-target-select"
             aria-label="关联事项或会议"
           >
             <option value="">请选择需求、任务或会议</option>
@@ -836,38 +830,36 @@ function removeWorklog(wl: Worklog): void {
             </optgroup>
           </select>
           <input v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" v-model="meetingOccurrenceDate" type="date" class="mini-input" aria-label="会议场次日期" title="填写该场会议的原始日期" />
-          <span v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" style="font-size: 11px; color: var(--text-muted)">请选择该系列的场次原始日期</span>
+          <span v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" class="worklog-helper-hint">请选择该系列的场次原始日期</span>
           <RecurringOccurrenceInput v-if="composerRecurringItem" v-model="recurringOccurrenceDate" :item="composerRecurringItem" :anchor-date="logDate" label="工作期次" />
 
 
-          <div style="display: inline-flex; align-items: center; gap: 4px">
+          <div class="worklog-hours-wrap">
             <input
               :value="hoursInput"
               type="number"
-              class="mini-input tabular"
-              style="width: 84px"
+              class="mini-input tabular worklog-hours-input"
               step="0.5"
               placeholder="可空/补填"
               aria-label="投入工时（可选）"
               @input="onHoursInput"
             />
-            <span style="font-size: 12px; color: var(--text-muted)">h</span>
+            <span class="worklog-hours-unit">h</span>
           </div>
 
-          <div style="flex: 1; min-width: 210px">
+          <div class="worklog-note-wrap">
             <MentionEditor v-model="note" compact rows="1" class="mini-input" placeholder="做了什么具体推进？支持 @人员..." aria-label="工作内容" @keydown.enter.exact.prevent="submitWorklog" />
           </div>
 
           <button type="submit" class="btn-primary" :disabled="!canSubmit">
             {{ hoursInput.trim() ? '记入工时' : '保存工作记录' }}
           </button>
-          <details class="worklog-more" style="flex: 1 0 100%; min-width: 0">
+          <details class="worklog-more">
             <summary>更多选项：项目、合同、类别与性质</summary>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; align-items: center">
+            <div class="worklog-more-row">
           <select
             v-model="projectId"
-            class="mini-select"
-            style="width: 170px"
+            class="mini-select worklog-project-select"
             aria-label="归属项目"
           >
             <option value="">自动跟随关联对象的项目</option>
@@ -880,8 +872,7 @@ function removeWorklog(wl: Worklog): void {
           </select>
           <select
             v-model="moduleSelection"
-            class="mini-select"
-            style="width: 225px"
+            class="mini-select worklog-module-select"
             aria-label="所属合同功能模块"
             title="默认自动继承所选需求/任务的模块归属；可明确不关联合同模块或指定具体功能模块"
           >
@@ -902,8 +893,7 @@ function removeWorklog(wl: Worklog): void {
 
           <select
             v-model="scopeSelection"
-            class="mini-select"
-            style="width: 175px"
+            class="mini-select worklog-scope-select"
             aria-label="合同范围"
             title="统计归属范围：默认跟随任务或模块判定，可手工覆写为合同内/合同外"
           >
@@ -916,8 +906,7 @@ function removeWorklog(wl: Worklog): void {
 
           <select
             v-model="workCategory"
-            class="mini-select"
-            style="width: 118px"
+            class="mini-select worklog-category-select"
             aria-label="工作类别（可选）"
             title="可选工作类别（用于按活动维度统计，默认继承上次选择）"
           >
@@ -929,8 +918,7 @@ function removeWorklog(wl: Worklog): void {
 
           <select
             v-model="entryType"
-            class="mini-select"
-            style="width: 102px"
+            class="mini-select worklog-entry-type-select"
             aria-label="记录性质（可选）"
             title="可选标记为实际、计划或预填（留空不自动猜测）"
           >
@@ -945,9 +933,9 @@ function removeWorklog(wl: Worklog): void {
       </form>
 
       <!-- Middle: Full-width Worklogs Table with Day/Week/Month/All Filter & Inline Edit/Delete -->
-      <div class="panel-card" style="margin-bottom: 0">
-        <div class="panel-head" style="flex-wrap: wrap">
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+      <div class="panel-card worklog-card">
+        <div class="panel-head">
+          <div class="worklog-filter-cluster">
             <div class="panel-title">工作流水明细 ({{ visibleLogs.length }} 条)</div>
             <div class="seg-group" role="tablist" aria-label="统计周期切换">
               <button
@@ -963,8 +951,7 @@ function removeWorklog(wl: Worklog): void {
             </div>
             <select
               v-model="filterPersonId"
-              class="mini-select"
-              style="width: 146px; height: 27px; font-size: 11.5px"
+              class="mini-select worklog-filter-person-select"
               aria-label="按人员筛选历史流水"
             >
               <option value="ALL">全部人员（含历史）</option>
@@ -973,10 +960,10 @@ function removeWorklog(wl: Worklog): void {
               </option>
             </select>
           </div>
-          <span class="mono tabular" style="font-size: 11.5px; color: var(--text-secondary)">
+          <span class="mono tabular worklog-summary-stats">
             {{ periodLabel }}实际工时 <strong>{{ visibleTotalHours.toFixed(1) }}h</strong> · 计划 {{ visiblePlannedHours.toFixed(1) }}h ·
             {{ store.hoursToManDays(visibleTotalHours).toFixed(2) }} 人天（按 {{ store.hoursPerDay }}h/人天）
-            <span v-if="visiblePendingCount > 0" class="pill warn" style="margin-left: 5px">
+            <span v-if="visiblePendingCount > 0" class="pill warn worklog-pending-pill">
               {{ visiblePendingCount }} 条待补工时
             </span>
           </span>
@@ -986,12 +973,12 @@ function removeWorklog(wl: Worklog): void {
           <table class="dense-table">
             <thead>
               <tr>
-                <th style="white-space: nowrap">日期</th>
-                <th style="white-space: nowrap">执行人</th>
-                <th style="white-space: nowrap">归属项目 / 事项 / 合同模块</th>
+                <th class="col-nowrap">日期</th>
+                <th class="col-nowrap">执行人</th>
+                <th class="col-nowrap">归属项目 / 事项 / 合同模块</th>
                 <th class="cell-wrap">工作内容说明</th>
-                <th style="white-space: nowrap">已登记工时</th>
-                <th style="text-align: right; white-space: nowrap">操作</th>
+                <th class="col-nowrap">已登记工时</th>
+                <th class="col-nowrap col-actions">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -999,23 +986,21 @@ function removeWorklog(wl: Worklog): void {
                 <tr v-if="index === 0 || visibleLogs[index - 1].date !== wl.date" class="worklog-date-heading">
                   <th colspan="6" scope="rowgroup">{{ wl.date }} · {{ dateBadge(wl.date).label }}</th>
                 </tr>
-              <tr :class="{ 'worklog-editing-row': editingId === wl.id }" style="cursor: default">
+              <tr class="worklog-table-row" :class="{ 'worklog-editing-row': editingId === wl.id }">
                 <!-- Inline Edit Mode -->
                 <template v-if="editingId === wl.id">
-                  <td style="white-space: nowrap">
+                  <td class="col-nowrap">
                     <input
                       v-model="editDate"
                       type="date"
-                      class="mini-input mono tabular"
-                      style="width: 128px; height: 26px; font-size: 11.5px"
+                      class="mini-input mono tabular worklog-edit-ctrl worklog-edit-date"
                       aria-label="编辑日期"
                     />
                   </td>
-                  <td style="white-space: nowrap">
+                  <td class="col-nowrap">
                     <select
                       v-model="editPersonId"
-                      class="mini-select"
-                      style="width: 100px; height: 26px; font-size: 11.5px"
+                      class="mini-select worklog-edit-ctrl worklog-edit-person"
                       aria-label="编辑执行人"
                     >
                       <option v-for="p in editPersonOptions" :key="p.id" :value="p.id">
@@ -1027,8 +1012,7 @@ function removeWorklog(wl: Worklog): void {
                     <div class="worklog-edit-attribution">
                       <select
                         v-model="editProjectId"
-                        class="mini-select"
-                        style="width: 100%; max-width: 100%; min-width: 0; height: 26px; font-size: 11.5px"
+                        class="mini-select worklog-edit-ctrl worklog-edit-full"
                         aria-label="编辑归属项目"
                       >
                         <option value="">日常跨项目协调</option>
@@ -1038,8 +1022,7 @@ function removeWorklog(wl: Worklog): void {
                       </select>
                       <select
                         v-model="editTargetSelection"
-                        class="mini-select"
-                        style="width: 100%; max-width: 100%; min-width: 0; height: 26px; font-size: 11.5px"
+                        class="mini-select worklog-edit-ctrl worklog-edit-full"
                         aria-label="编辑关联事项或会议"
                       >
                         <option value="">无关联（历史记录）</option>
@@ -1062,13 +1045,12 @@ function removeWorklog(wl: Worklog): void {
                           <option v-for="meeting in editSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
                         </optgroup>
                       </select>
-                      <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input" style="width: 100%; height: 26px; font-size: 11.5px" aria-label="编辑会议场次日期" />
+                      <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input worklog-edit-ctrl worklog-edit-full" aria-label="编辑会议场次日期" />
                       <RecurringOccurrenceInput v-if="editRecurringItem" v-model="editRecurringOccurrenceDate" :item="editRecurringItem" :anchor-date="editDate" label="编辑工作期次" />
-                      <div style="display: flex; gap: 5px; flex-wrap: wrap; min-width: 0">
+                      <div class="worklog-edit-subrow">
                         <select
                           v-model="editModuleSelection"
-                          class="mini-select"
-                          style="height: 26px; font-size: 11.5px; flex: 1 1 130px; min-width: 0"
+                          class="mini-select worklog-edit-ctrl worklog-edit-module"
                           aria-label="编辑所属合同功能模块"
                         >
                           <option v-if="editItemId" value="__INHERIT__">{{ editInheritLabel }}</option>
@@ -1087,8 +1069,7 @@ function removeWorklog(wl: Worklog): void {
                         </select>
                         <select
                           v-model="editScopeSelection"
-                          class="mini-select"
-                          style="height: 26px; font-size: 11.5px; flex: 0 0 112px; width: 112px"
+                          class="mini-select worklog-edit-ctrl worklog-edit-scope"
                           aria-label="编辑合同范围"
                         >
                           <option value="__AUTO__">
@@ -1110,11 +1091,10 @@ function removeWorklog(wl: Worklog): void {
                         @keydown.enter.exact.prevent="saveEdit(wl.id)"
                         @keydown.esc.prevent="cancelEdit"
                       />
-                      <div style="display: flex; gap: 5px; flex-wrap: wrap">
+                      <div class="worklog-edit-subrow">
                         <select
                           v-model="editWorkCategory"
-                          class="mini-select"
-                          style="height: 25px; font-size: 11.5px; width: 112px"
+                          class="mini-select worklog-edit-ctrl-sm worklog-edit-category"
                           aria-label="编辑工作类别"
                         >
                           <option value="">未分类</option>
@@ -1124,8 +1104,7 @@ function removeWorklog(wl: Worklog): void {
                         </select>
                         <select
                           v-model="editEntryType"
-                          class="mini-select"
-                          style="height: 25px; font-size: 11.5px; width: 96px"
+                          class="mini-select worklog-edit-ctrl-sm worklog-edit-entry-type"
                           aria-label="编辑记录性质"
                         >
                           <option value="">性质未标</option>
@@ -1136,12 +1115,11 @@ function removeWorklog(wl: Worklog): void {
                       </div>
                     </div>
                   </td>
-                  <td style="white-space: nowrap">
+                  <td class="col-nowrap">
                     <input
                       :value="editHoursInput"
                       type="number"
-                      class="mini-input tabular"
-                      style="width: 72px; height: 26px; font-size: 11.5px"
+                      class="mini-input tabular worklog-edit-ctrl worklog-edit-hours"
                       step="0.5"
                       placeholder="留空待补"
                       aria-label="编辑工时"
@@ -1149,7 +1127,7 @@ function removeWorklog(wl: Worklog): void {
                       @keydown.enter.prevent="saveEdit(wl.id)"
                     />
                   </td>
-                  <td style="white-space: nowrap; text-align: right">
+                  <td class="col-nowrap col-actions">
                     <div class="row-icon-actions">
                       <button
                         type="button"
@@ -1173,17 +1151,16 @@ function removeWorklog(wl: Worklog): void {
 
                 <!-- Normal Display Mode -->
                 <template v-else>
-                  <td class="mono tabular" style="font-size: 11.5px; white-space: nowrap">
+                  <td class="mono tabular col-nowrap worklog-date-cell">
                     <span>{{ wl.date }}</span>
                     <span
-                      class="pill pill-square"
+                      class="pill pill-square worklog-inline-pill"
                       :class="dateBadge(wl.date).tone"
-                      style="margin-left: 5px; font-size: 10px; padding: 1px 5px"
                     >
                       {{ dateBadge(wl.date).label }}
                     </span>
                   </td>
-                  <td style="white-space: nowrap">
+                  <td class="col-nowrap">
                     <span
                       class="mention-tag"
                       @click="store.openInspector('person', wl.personId)"
@@ -1192,8 +1169,8 @@ function removeWorklog(wl: Worklog): void {
                     </span>
                   </td>
                   <td>
-                    <div style="display: flex; flex-direction: column; gap: 4px">
-                      <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                    <div class="worklog-attr-stack">
+                      <div class="worklog-attr-row">
                         <span
                           v-if="wl.projectId && store.getProject(wl.projectId)"
                           class="pill slate pill-square"
@@ -1214,21 +1191,19 @@ function removeWorklog(wl: Worklog): void {
                         <template v-if="wl.meetingId || wl.meetingTitle">
                           <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" @click="openMeetingLog(wl)">会议 · {{ meetingLogInfo(wl).title }}</button>
                           <span v-else class="pill slate pill-square">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
-                          <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
+                          <span class="mono worklog-meta-note">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
                         </template>
                       </div>
-                      <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap">
+                      <div class="worklog-attr-subrow">
                         <span
-                          class="pill pill-square"
+                          class="pill pill-square pill-mini"
                           :class="getWorklogAttributionView(wl).scope === 'in' ? 'ok' : 'warn'"
-                          style="font-size: 10px; padding: 1px 5px"
                         >
                           {{ getWorklogAttributionView(wl).scope === 'in' ? '合同内' : '合同外' }}
                         </span>
                         <span
-                          class="pill slate pill-square"
-                          style="font-size: 10px; padding: 1px 5px"
-                          :style="getWorklogAttributionView(wl).hasModule ? '' : 'color: var(--text-muted)'"
+                          class="pill slate pill-square pill-mini"
+                          :class="{ 'is-muted': !getWorklogAttributionView(wl).hasModule }"
                         >
                           {{ getWorklogAttributionView(wl).moduleLabel }}
                         </span>
@@ -1236,41 +1211,38 @@ function removeWorklog(wl: Worklog): void {
                     </div>
                   </td>
                   <td class="cell-wrap">
-                    <div style="display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap">
-                      <span v-if="wl.recurringOccurrenceDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">期次 {{ wl.recurringOccurrenceDate }}</span>
+                    <div class="worklog-note-row">
+                      <span v-if="wl.recurringOccurrenceDate" class="mono worklog-meta-note">期次 {{ wl.recurringOccurrenceDate }}</span>
                       <span
                         v-if="wl.workCategory"
-                        class="pill slate pill-square"
-                        style="font-size: 10px; padding: 1px 5px"
+                        class="pill slate pill-square pill-mini"
                       >
                         {{ wl.workCategory }}
                       </span>
                       <span
                         v-if="entryTypeBadge(wl.entryType)"
-                        class="pill"
+                        class="pill pill-mini"
                         :class="entryTypeBadge(wl.entryType)!.tone"
-                        style="font-size: 10px; padding: 1px 5px"
                       >
                         {{ entryTypeBadge(wl.entryType)!.label }}
                       </span>
                       <span>{{ wl.note }}</span>
                     </div>
                   </td>
-                  <td class="mono tabular" style="white-space: nowrap">
-                    <span v-if="wl.hours !== null" style="font-weight: 650">
+                  <td class="mono tabular col-nowrap">
+                    <span v-if="wl.hours !== null" class="worklog-hours-val">
                       {{ wl.hours.toFixed(1) }}h
                     </span>
                     <span
                       v-else
-                      class="pill warn"
-                      style="cursor: pointer"
+                      class="pill warn worklog-fill-hours-pill"
                       title="点击补填工时"
                       @click="startEdit(wl)"
                     >
                       待补工时
                     </span>
                   </td>
-                  <td style="white-space: nowrap; text-align: right">
+                  <td class="col-nowrap col-actions">
                     <div class="row-icon-actions">
                       <button
                         type="button"
@@ -1297,7 +1269,7 @@ function removeWorklog(wl: Worklog): void {
               <tr v-if="visibleLogs.length === 0">
                 <td
                   colspan="6"
-                  style="text-align: center; padding: 30px; color: var(--text-muted)"
+                  class="worklog-empty-cell"
                 >
                   {{ periodLabel }}（{{ periodRangeHint }}）暂无工作流水，可在上方登记任意日期记录或切换统计周期。
                 </td>
@@ -1311,11 +1283,11 @@ function removeWorklog(wl: Worklog): void {
       <details class="worklog-summary-toggle">
         <summary>按项目查看实际工时汇总</summary>
       <div class="worklog-summary-grid">
-        <div class="panel-card" style="margin-bottom: 0">
-          <div class="panel-head" style="flex-wrap: wrap">
+        <div class="panel-card worklog-card">
+          <div class="panel-head">
             <div>
               <div class="panel-title">各项目已登记工时与人天汇总</div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
+              <div class="worklog-summary-sub">
                 {{ periodLabel }}（{{ periodRangeHint }}）· 按 {{ store.hoursPerDay }}h/人天折算
               </div>
             </div>
@@ -1332,31 +1304,26 @@ function removeWorklog(wl: Worklog): void {
               </button>
             </div>
           </div>
-          <div
-            class="panel-body padded"
-            style="display: flex; flex-direction: column; gap: 9px"
-          >
+          <div class="panel-body padded worklog-summary-body">
             <div
               v-if="byProjectRows.length === 0"
-              style="font-size: 12px; color: var(--text-muted); text-align: center; padding: 12px 0"
+              class="worklog-summary-empty"
             >
               {{ periodLabel }}暂无已登记工时记录，可切换「全部历史」或先在上方填报。
             </div>
             <div v-for="row in byProjectRows" :key="row.key">
-              <div
-                style="display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 3px"
-              >
-                <span style="font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+              <div class="worklog-project-row-head">
+                <span class="worklog-project-name">
                   {{ row.name }}
                 </span>
-                <span class="mono tabular" style="flex-shrink: 0">
+                <span class="mono tabular worklog-project-hours">
                   已登记 {{ row.hours.toFixed(1) }}h ({{ store.hoursToManDays(row.hours).toFixed(2) }} 人天)
-                  <span v-if="row.pendingCount > 0" class="pill warn" style="margin-left: 4px; font-size: 10px">
+                  <span v-if="row.pendingCount > 0" class="pill warn worklog-project-pending">
                     待补 {{ row.pendingCount }}
                   </span>
                 </span>
               </div>
-              <div class="progress-track" style="width: 100%">
+              <div class="progress-track worklog-progress-track">
                 <div
                   class="progress-fill"
                   :style="{ width: `${row.percent}%`, background: row.color }"
@@ -1371,3 +1338,363 @@ function removeWorklog(wl: Worklog): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.worklog-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.worklog-card {
+  margin-bottom: 0;
+}
+
+.worklog-rate-hint,
+.worklog-helper-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.worklog-composer-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.worklog-date-input {
+  width: 142px;
+}
+
+.worklog-person-select {
+  width: 132px;
+}
+
+.worklog-target-select {
+  width: 260px;
+  flex: 0 1 260px;
+}
+
+.worklog-hours-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.worklog-hours-input {
+  width: 100px;
+}
+
+.worklog-hours-unit {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.worklog-note-wrap {
+  flex: 1 1 220px;
+  min-width: 210px;
+}
+
+.worklog-more {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.worklog-more > summary,
+.worklog-summary-toggle > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 7px 0;
+}
+
+.worklog-more-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  align-items: center;
+}
+
+.worklog-project-select {
+  width: 185px;
+}
+
+.worklog-module-select {
+  width: 240px;
+}
+
+.worklog-scope-select {
+  width: 185px;
+}
+
+.worklog-category-select {
+  width: 136px;
+}
+
+.worklog-entry-type-select {
+  width: 124px;
+}
+
+.worklog-stack .mini-select {
+  max-width: 100%;
+}
+
+.worklog-filter-cluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.worklog-filter-person-select {
+  width: 164px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.worklog-summary-stats {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.worklog-pending-pill {
+  margin-left: 5px;
+}
+
+.col-nowrap {
+  white-space: nowrap;
+}
+
+.col-actions {
+  text-align: right;
+}
+
+.worklog-date-heading th {
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+  text-align: left;
+}
+
+.worklog-table-row {
+  cursor: default;
+}
+
+.dense-table tbody tr.worklog-editing-row,
+.dense-table tbody tr.worklog-editing-row:hover {
+  background: var(--bg-active);
+}
+
+.dense-table tbody tr.worklog-editing-row td {
+  vertical-align: top;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.worklog-edit-ctrl {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.worklog-edit-ctrl-sm {
+  height: 25px;
+  font-size: 11.5px;
+}
+
+.worklog-edit-date {
+  width: 136px;
+}
+
+.worklog-edit-person {
+  width: 116px;
+}
+
+.worklog-edit-full {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.worklog-edit-attribution {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: clamp(220px, 24cqi, 320px);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.worklog-edit-subrow {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.worklog-edit-module {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.worklog-edit-scope {
+  flex: 0 0 124px;
+  width: 124px;
+}
+
+.worklog-edit-note-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 220px;
+}
+
+:deep(.mention-editor__input.worklog-edit-note) {
+  height: auto;
+  min-height: 48px;
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.worklog-edit-category {
+  width: 124px;
+}
+
+.worklog-edit-entry-type {
+  width: 112px;
+}
+
+.worklog-edit-hours {
+  width: 88px;
+}
+
+.worklog-date-cell {
+  font-size: 11.5px;
+}
+
+.worklog-inline-pill {
+  margin-left: 5px;
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.worklog-attr-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.worklog-attr-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.worklog-attr-subrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.worklog-meta-note {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.pill-mini {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.pill-mini.is-muted {
+  color: var(--text-muted);
+}
+
+.worklog-note-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.worklog-hours-val {
+  font-weight: 650;
+}
+
+.worklog-fill-hours-pill {
+  cursor: pointer;
+}
+
+.worklog-empty-cell {
+  text-align: center;
+  padding: 30px;
+  color: var(--text-muted);
+}
+
+.worklog-summary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@container main-canvas (max-width: 860px) {
+  .worklog-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.worklog-summary-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.worklog-summary-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.worklog-summary-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 12px 0;
+}
+
+.worklog-project-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 3px;
+}
+
+.worklog-project-name {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worklog-project-hours {
+  flex-shrink: 0;
+}
+
+.worklog-project-pending {
+  margin-left: 4px;
+  font-size: 10px;
+}
+
+.worklog-progress-track {
+  width: 100%;
+}
+</style>

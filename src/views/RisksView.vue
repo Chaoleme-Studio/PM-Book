@@ -357,18 +357,7 @@ function confirmDelete(r: RiskItem): void {
         </p>
       </div>
 
-      <div class="view-toolbar">
-        <div style="position: relative; display: inline-flex; align-items: center">
-          <Search :size="13" style="position: absolute; left: 8px; color: var(--text-muted); pointer-events: none" />
-          <input
-            v-model="searchQuery"
-            type="text"
-            class="mini-input"
-            style="width: 195px; padding-left: 26px"
-            placeholder="搜索标题 / 应对措施 / 编号..."
-          />
-        </div>
-      </div>
+      <div class="view-toolbar" />
     </div>
 
     <!-- KPI Strip -->
@@ -376,9 +365,9 @@ function confirmDelete(r: RiskItem): void {
       <div class="signal-card" @click="applyKpiFilter('high-risk')">
         <div class="signal-top">
           <span>开放高风险</span>
-          <ShieldAlert :size="14" style="color: var(--danger)" />
+          <ShieldAlert :size="14" class="danger-icon" />
         </div>
-        <div class="signal-val" :style="{ color: openHighRiskCount > 0 ? 'var(--danger)' : 'var(--text-primary)' }">
+        <div class="signal-val" :class="{ 'val-danger': openHighRiskCount > 0 }">
           {{ openHighRiskCount }}
         </div>
         <div class="signal-sub">高影响且尚未缓解/关闭 · 点击筛选</div>
@@ -387,9 +376,9 @@ function confirmDelete(r: RiskItem): void {
       <div class="signal-card" @click="applyKpiFilter('open-issue')">
         <div class="signal-top">
           <span>处理中问题</span>
-          <AlertTriangle :size="14" style="color: var(--warn)" />
+          <AlertTriangle :size="14" class="warn-icon" />
         </div>
-        <div class="signal-val" :style="{ color: activeIssueCount > 0 ? 'var(--warn)' : 'var(--text-primary)' }">
+        <div class="signal-val" :class="{ 'val-warn': activeIssueCount > 0 }">
           {{ activeIssueCount }}
         </div>
         <div class="signal-sub">当前开放或应对中的待闭环问题</div>
@@ -398,9 +387,9 @@ function confirmDelete(r: RiskItem): void {
       <div class="signal-card" @click="applyKpiFilter('decision')">
         <div class="signal-top">
           <span>关键决策记录</span>
-          <Gavel :size="14" style="color: var(--violet)" />
+          <Gavel :size="14" class="violet-icon" />
         </div>
-        <div class="signal-val" style="color: var(--violet)">
+        <div class="signal-val val-violet">
           {{ keyDecisionCount }}
         </div>
         <div class="signal-sub">已沉淀的范围调整与重要拍板</div>
@@ -409,7 +398,7 @@ function confirmDelete(r: RiskItem): void {
       <div class="signal-card" @click="applyKpiFilter('all')">
         <div class="signal-top">
           <span>台账总登记数</span>
-          <CheckCircle2 :size="14" style="color: var(--accent)" />
+          <CheckCircle2 :size="14" class="accent-icon" />
         </div>
         <div class="signal-val">{{ totalRiskCount }}</div>
         <div class="signal-sub">当前项目视角下全部 RAID 条目</div>
@@ -417,125 +406,157 @@ function confirmDelete(r: RiskItem): void {
     </div>
 
     <!-- Multi-Dimension Filter Bar -->
-    <div
-      class="panel-card"
-      style="margin-bottom: 12px"
-    >
-      <div
-        class="panel-body padded"
-        style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap"
-      >
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-          <select v-model="selectedProjectFilter" class="mini-select" aria-label="项目筛选">
-            <option value="ALL">全部项目 ({{ store.projects.length }})</option>
-            <option v-for="p in store.projects" :key="p.id" :value="p.id">
-              {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
-            </option>
-          </select>
-
-          <select v-model="kindFilter" class="mini-select" aria-label="类型筛选">
-            <option value="全部">类型：全部</option>
-            <option v-for="k in RISK_KINDS" :key="k" :value="k">类型：{{ k }}</option>
-          </select>
-
-          <select v-model="levelFilter" class="mini-select" aria-label="严重度筛选">
-            <option value="全部">级别：全部</option>
-            <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级别：{{ lv }}</option>
-          </select>
-
-          <select v-model="statusFilter" class="mini-select" aria-label="状态筛选">
-            <option value="全部">状态：全部</option>
-            <option v-for="st in RISK_STATUSES" :key="st" :value="st">状态：{{ st }}</option>
-          </select>
+    <div class="view-filter-bar">
+      <div class="filter-group raid-filter-group">
+        <div class="filter-search-wrap">
+          <Search :size="13" class="filter-search-icon" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="mini-input filter-search-input"
+            placeholder="搜索标题 / 应对措施 / 编号..."
+          />
         </div>
 
-        <button
-          v-if="kindFilter !== '全部' || levelFilter !== '全部' || statusFilter !== '全部' || searchQuery"
-          type="button"
-          class="text-btn"
-          @click="
-            kindFilter = '全部';
-            levelFilter = '全部';
-            statusFilter = '全部';
-            searchQuery = '';
-          "
-        >
-          重置筛选条件
-        </button>
+        <select v-model="selectedProjectFilter" class="mini-select" aria-label="项目筛选">
+          <option value="ALL">全部项目 ({{ store.projects.length }})</option>
+          <option v-for="p in store.projects" :key="p.id" :value="p.id">
+            {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+          </option>
+        </select>
+
+        <select v-model="kindFilter" class="mini-select" aria-label="类型筛选">
+          <option value="全部">类型：全部</option>
+          <option v-for="k in RISK_KINDS" :key="k" :value="k">类型：{{ k }}</option>
+        </select>
+
+        <select v-model="levelFilter" class="mini-select" aria-label="严重度筛选">
+          <option value="全部">级别：全部</option>
+          <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级别：{{ lv }}</option>
+        </select>
+
+        <select v-model="statusFilter" class="mini-select" aria-label="状态筛选">
+          <option value="全部">状态：全部</option>
+          <option v-for="st in RISK_STATUSES" :key="st" :value="st">状态：{{ st }}</option>
+        </select>
       </div>
+
+      <button
+        v-if="kindFilter !== '全部' || levelFilter !== '全部' || statusFilter !== '全部' || searchQuery"
+        type="button"
+        class="text-btn"
+        @click="
+          kindFilter = '全部';
+          levelFilter = '全部';
+          statusFilter = '全部';
+          searchQuery = '';
+        "
+      >
+        重置筛选条件
+      </button>
     </div>
 
     <!-- Quick Create Form -->
     <form class="panel-card" @submit.prevent="submitCreate">
       <div class="panel-head">
         <div class="panel-title">
-          <Plus :size="14" style="color: var(--accent)" />
+          <Plus :size="14" class="accent-icon" />
           <span>快速登记风险 / 问题 / 关键决策</span>
         </div>
-        <span style="font-size: 11px; color: var(--text-muted)">
+        <span class="panel-head-hint">
           可关联已有事项，点击台账中的事项标签即可在右侧抽屉查看溯源上下文
         </span>
       </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center"
-      >
-        <select v-model="newProjectId" class="mini-select" style="width: 155px" aria-label="归属项目">
-          <option v-if="newProjectOptions.length === 0" value="">暂无项目</option>
-          <option v-for="p in newProjectOptions" :key="p.id" :value="p.id">
-            {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
-          </option>
-        </select>
+      <div class="panel-body padded raid-create-body">
+        <div class="raid-create-meta">
+          <div class="field-group">
+            <span class="field-label">归属项目</span>
+            <select v-model="newProjectId" class="field-select" aria-label="归属项目">
+              <option v-if="newProjectOptions.length === 0" value="">暂无项目</option>
+              <option v-for="p in newProjectOptions" :key="p.id" :value="p.id">
+                {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+              </option>
+            </select>
+          </div>
 
-        <select v-model="newKind" class="mini-select" style="width: 84px" aria-label="条目类型">
-          <option v-for="k in RISK_KINDS" :key="k" :value="k">{{ k }}</option>
-        </select>
+          <div class="field-group">
+            <span class="field-label">条目类型</span>
+            <select v-model="newKind" class="field-select" aria-label="条目类型">
+              <option v-for="k in RISK_KINDS" :key="k" :value="k">{{ k }}</option>
+            </select>
+          </div>
 
-        <select v-model="newLevel" class="mini-select" style="width: 96px" aria-label="严重级别">
-          <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级别: {{ lv }}</option>
-        </select>
+          <div class="field-group">
+            <span class="field-label">严重级别</span>
+            <select v-model="newLevel" class="field-select" aria-label="严重级别">
+              <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级别: {{ lv }}</option>
+            </select>
+          </div>
 
-        <select v-model="newProbability" class="mini-select" style="width: 96px" aria-label="发生概率">
-          <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">概率: {{ lv }}</option>
-        </select>
+          <div class="field-group">
+            <span class="field-label">发生概率</span>
+            <select v-model="newProbability" class="field-select" aria-label="发生概率">
+              <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">概率: {{ lv }}</option>
+            </select>
+          </div>
 
-        <select v-model="newOwnerId" class="mini-select" style="width: 102px" aria-label="责任人">
-          <option v-for="u in store.activePeople" :key="u.id" :value="u.id">{{ u.name }}</option>
-        </select>
+          <div class="field-group">
+            <span class="field-label">责任人</span>
+            <select v-model="newOwnerId" class="field-select" aria-label="责任人">
+              <option v-for="u in store.activePeople" :key="u.id" :value="u.id">{{ u.name }}</option>
+            </select>
+          </div>
 
-        <select v-model="newLinkedItemId" class="mini-select" style="width: 178px" aria-label="关联事项（可选）">
-          <option value="">不关联特定事项</option>
-          <option v-for="w in selectableWorkItems" :key="w.id" :value="w.id">
-            {{ w.id }} · {{ w.title.slice(0, 14) }}
-          </option>
-        </select>
+          <div class="field-group">
+            <span class="field-label">截止日期</span>
+            <input
+              v-model="newDueDate"
+              type="date"
+              class="field-input mono tabular"
+              title="预期闭环/复核日期（可选）"
+              aria-label="截止日期"
+            />
+          </div>
 
-        <input
-          v-model="newDueDate"
-          type="date"
-          class="mini-input mono tabular"
-          style="width: 132px"
-          title="预期闭环/复核日期（可选）"
-          aria-label="截止日期"
-        />
-
-        <input
-          v-model="newTitle"
-          type="text"
-          class="mini-input"
-          style="flex: 1.3; min-width: 210px"
-          placeholder="风险 / 问题 / 决策标题描述 *"
-          aria-label="标题"
-        />
-
-        <div style="flex: 1.4; min-width: 220px">
-          <MentionEditor v-model="newMitigation" rows="1" class="mini-input" placeholder="应对措施、兜底方案或决策依据（可选）" aria-label="应对措施" />
+          <div class="field-group">
+            <span class="field-label">关联事项</span>
+            <select v-model="newLinkedItemId" class="field-select" aria-label="关联事项（可选）">
+              <option value="">不关联特定事项</option>
+              <option v-for="w in selectableWorkItems" :key="w.id" :value="w.id">
+                {{ w.id }} · {{ w.title.slice(0, 14) }}
+              </option>
+            </select>
+          </div>
         </div>
 
-        <button type="submit" class="btn-primary" :disabled="!canCreate">
-          <ShieldAlert :size="13" />
-          <span>登记{{ newKind }}</span>
-        </button>
+        <div class="raid-create-main">
+          <div class="field-group">
+            <span class="field-label">标题描述 *</span>
+            <input
+              v-model="newTitle"
+              type="text"
+              class="field-input"
+              placeholder="风险 / 问题 / 决策标题描述 *"
+              aria-label="标题"
+            />
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">应对措施 / 决策依据</span>
+            <MentionEditor
+              v-model="newMitigation"
+              rows="1"
+              class="field-input raid-create-mitigation"
+              placeholder="应对措施、兜底方案或决策依据（可选）"
+              aria-label="应对措施"
+            />
+          </div>
+
+          <button type="submit" class="btn-primary raid-create-submit" :disabled="!canCreate">
+            <ShieldAlert :size="13" />
+            <span>登记{{ newKind }}</span>
+          </button>
+        </div>
       </div>
     </form>
 
@@ -543,10 +564,10 @@ function confirmDelete(r: RiskItem): void {
     <div class="panel-card">
       <div class="panel-head">
         <div class="panel-title">
-          <ShieldAlert :size="14" style="color: var(--danger)" />
+          <ShieldAlert :size="14" class="danger-icon" />
           <span>RAID 登记明细 ({{ filteredRisks.length }} 条)</span>
         </div>
-        <span class="mono" style="font-size: 11px; color: var(--text-muted)">
+        <span class="mono panel-head-hint">
           支持行内状态流转 · CLI: pnpm run pmbook -- risks create
         </span>
       </div>
@@ -563,7 +584,7 @@ function confirmDelete(r: RiskItem): void {
               <th class="cell-wrap">应对措施 / 决策结论</th>
               <th>状态 (可内联切换)</th>
               <th>责任人与截止日</th>
-              <th style="text-align: right">操作</th>
+              <th class="col-right">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -571,137 +592,157 @@ function confirmDelete(r: RiskItem): void {
               <tr
                 v-for="r in filteredRisks"
                 :key="r.id"
-                :style="editingId === r.id ? { background: 'var(--bg-active)', cursor: 'default' } : { cursor: 'default' }"
+                :class="editingId === r.id ? 'inline-edit-row' : 'raid-ledger-row'"
               >
-                <template v-if="editingId === r.id">
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ r.id }}</td>
-                  <td>
-                    <select v-model="editProjectId" class="mini-select" style="width: 126px; height: 25px; font-size: 11.5px">
-                      <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
-                        {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
-                      </option>
-                    </select>
-                  </td>
-                  <td>
-                    <select v-model="editKind" class="mini-select" style="width: 78px; height: 25px; font-size: 11.5px">
-                      <option v-for="k in RISK_KINDS" :key="k" :value="k">{{ k }}</option>
-                    </select>
-                  </td>
-                  <td>
-                    <div style="display: flex; gap: 4px">
-                      <select v-model="editLevel" class="mini-select" style="width: 74px; height: 25px; font-size: 11px">
-                        <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级:{{ lv }}</option>
-                      </select>
-                      <select v-model="editProbability" class="mini-select" style="width: 74px; height: 25px; font-size: 11px">
-                        <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">率:{{ lv }}</option>
-                      </select>
+                <td v-if="editingId === r.id" colspan="9" class="inline-edit-cell">
+                  <div class="inline-edit-panel">
+                    <div class="inline-edit-head">
+                      <div class="inline-edit-title-group">
+                        <span class="mono pill slate pill-square">{{ r.id }}</span>
+                        <span class="inline-edit-heading">编辑{{ editKind }}记录</span>
+                        <select
+                          v-model="editStatus"
+                          class="inline-status-select pill"
+                          :class="riskStatusTone(editStatus)"
+                          aria-label="状态"
+                        >
+                          <option v-for="st in RISK_STATUSES" :key="st" :value="st">{{ st }}</option>
+                        </select>
+                      </div>
+                      <div class="inline-edit-actions">
+                        <button
+                          type="button"
+                          class="btn-primary btn-sm"
+                          title="保存"
+                          aria-label="保存"
+                          @click="saveEdit(r.id)"
+                        >
+                          <Check :size="13" />
+                          <span>保存</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-secondary btn-sm"
+                          title="取消"
+                          aria-label="取消"
+                          @click="cancelEdit"
+                        >
+                          <X :size="13" />
+                          <span>取消</span>
+                        </button>
+                      </div>
                     </div>
-                  </td>
-                  <td class="cell-wrap">
-                    <div style="display: flex; flex-direction: column; gap: 4px">
-                      <input
-                        v-model="editTitle"
-                        type="text"
-                        class="mini-input"
-                        style="width: 100%; height: 25px; font-size: 12px"
+
+                    <div class="form-grid-3">
+                      <div class="field-group">
+                        <span class="field-label">归属项目</span>
+                        <select v-model="editProjectId" class="field-select" aria-label="归属项目">
+                          <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
+                            {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">条目类型</span>
+                        <select v-model="editKind" class="field-select" aria-label="条目类型">
+                          <option v-for="k in RISK_KINDS" :key="k" :value="k">{{ k }}</option>
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">严重级别</span>
+                        <select v-model="editLevel" class="field-select" aria-label="严重级别">
+                          <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">级别: {{ lv }}</option>
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">发生概率</span>
+                        <select v-model="editProbability" class="field-select" aria-label="发生概率">
+                          <option v-for="lv in PRIORITY_LEVELS" :key="lv" :value="lv">概率: {{ lv }}</option>
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">责任人</span>
+                        <select v-model="editOwnerId" class="field-select" aria-label="责任人">
+                          <option v-for="u in editOwnerOptions" :key="u.id" :value="u.id">
+                            {{ u.name }}{{ u.archived ? ' (已停用)' : '' }}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">截止日期</span>
+                        <input
+                          v-model="editDueDate"
+                          type="date"
+                          class="field-input mono tabular"
+                          aria-label="截止日期"
+                        />
+                      </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="field-group">
+                        <span class="field-label">标题</span>
+                        <input
+                          v-model="editTitle"
+                          type="text"
+                          class="field-input"
+                          aria-label="标题"
+                        />
+                      </div>
+
+                      <div class="field-group">
+                        <span class="field-label">关联事项</span>
+                        <select v-model="editLinkedItemId" class="field-select" aria-label="关联事项">
+                          <option value="">不关联事项</option>
+                          <option v-for="w in editSelectableWorkItems" :key="w.id" :value="w.id">
+                            {{ w.id }} · {{ w.title }}
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="field-group">
+                      <span class="field-label">应对措施 / 决策结论</span>
+                      <MentionEditor
+                        v-model="editMitigation"
+                        rows="2"
+                        class="field-textarea edit-mitigation-editor"
+                        placeholder="应对措施"
+                        aria-label="应对措施"
                       />
-                      <select
-                        v-model="editLinkedItemId"
-                        class="mini-select"
-                        style="width: 100%; height: 24px; font-size: 11px"
-                      >
-                        <option value="">不关联事项</option>
-                        <option v-for="w in editSelectableWorkItems" :key="w.id" :value="w.id">
-                          {{ w.id }} · {{ w.title }}
-                        </option>
-                      </select>
                     </div>
-                  </td>
-                  <td class="cell-wrap">
-                    <MentionEditor
-                      v-model="editMitigation"
-                      rows="2"
-                      class="field-textarea"
-                      style="min-height: 44px; font-size: 11.5px; padding: 4px 7px"
-                      placeholder="应对措施"
-                    />
-                  </td>
-                  <td>
-                    <select
-                      v-model="editStatus"
-                      class="inline-status-select pill"
-                      :class="riskStatusTone(editStatus)"
-                    >
-                      <option v-for="st in RISK_STATUSES" :key="st" :value="st">{{ st }}</option>
-                    </select>
-                  </td>
-                  <td>
-                    <div style="display: flex; flex-direction: column; gap: 4px">
-                      <select v-model="editOwnerId" class="mini-select" style="width: 106px; height: 24px; font-size: 11.5px">
-                        <option v-for="u in editOwnerOptions" :key="u.id" :value="u.id">
-                          {{ u.name }}{{ u.archived ? ' (已停用)' : '' }}
-                        </option>
-                      </select>
-                      <input
-                        v-model="editDueDate"
-                        type="date"
-                        class="mini-input mono tabular"
-                        style="width: 120px; height: 24px; font-size: 11px"
-                      />
-                    </div>
-                  </td>
-                  <td style="text-align: right">
-                    <div class="row-icon-actions">
-                      <button
-                        type="button"
-                        class="row-icon-btn active"
-                        title="保存"
-                        aria-label="保存"
-                        @click="saveEdit(r.id)"
-                      >
-                        <Check :size="13" />
-                      </button>
-                      <button
-                        type="button"
-                        class="row-icon-btn"
-                        title="取消"
-                        aria-label="取消"
-                        @click="cancelEdit"
-                      >
-                        <X :size="13" />
-                      </button>
-                    </div>
-                  </td>
-                </template>
+                  </div>
+                </td>
 
                 <template v-else>
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ r.id }}</td>
+                  <td class="mono cell-id-col">{{ r.id }}</td>
                   <td>
-                    <div v-if="store.getProject(r.projectId)" style="display: inline-flex; align-items: center; gap: 6px">
+                    <div v-if="store.getProject(r.projectId)" class="proj-badge-cell">
                       <span class="tab-proj-dot" :style="{ background: store.getProject(r.projectId)?.color }" />
-                      <span style="font-weight: 550">{{ store.getProject(r.projectId)?.name }}</span>
+                      <span class="proj-badge-name">{{ store.getProject(r.projectId)?.name }}</span>
                     </div>
-                    <span v-else style="color: var(--text-muted)">跨项目</span>
+                    <span v-else class="text-muted">跨项目</span>
                   </td>
                   <td>
                     <span class="pill pill-square" :class="kindTone(r.kind)">{{ r.kind }}</span>
                   </td>
                   <td>
-                    <div style="display: inline-flex; align-items: center; gap: 4px">
+                    <div class="raid-level-cell">
                       <span class="pill" :class="levelTone(r.level)">{{ r.level }}</span>
-                      <span style="font-size: 11px; color: var(--text-muted)">/ 概率 {{ r.probability }}</span>
+                      <span class="raid-prob-text">/ 概率 {{ r.probability }}</span>
                     </div>
                   </td>
                   <td class="cell-wrap">
-                    <div style="font-weight: 600; line-height: 1.4">{{ r.title }}</div>
-                    <div
-                      v-if="r.linkedItemId"
-                      style="margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
-                    >
+                    <div class="raid-row-title">{{ r.title }}</div>
+                    <div v-if="r.linkedItemId" class="raid-linked-row">
                       <button
                         type="button"
-                        class="item-ref-tag"
-                        style="border: none; font-size: 11px; padding: 1px 6px; gap: 4px"
+                        class="item-ref-tag raid-linked-btn"
                         :title="`点击在右侧检视器打开 ${r.linkedItemId}`"
                         @click.stop="store.openInspector('item', r.linkedItemId)"
                       >
@@ -713,7 +754,7 @@ function confirmDelete(r: RiskItem): void {
                       </button>
                     </div>
                   </td>
-                  <td class="cell-wrap" style="font-size: 12px; color: var(--text-secondary); line-height: 1.45">
+                  <td class="cell-wrap raid-mitigation-cell">
                     <MentionText :text="r.mitigation || '—'" />
                   </td>
                   <td>
@@ -726,18 +767,17 @@ function confirmDelete(r: RiskItem): void {
                       <option v-for="st in RISK_STATUSES" :key="st" :value="st">{{ st }}</option>
                     </select>
                   </td>
-                  <td class="tabular" style="font-size: 12px">
+                  <td class="tabular raid-owner-cell">
                     <div>{{ store.getPerson(r.ownerId).name }}</div>
                     <div
                       v-if="r.dueDate"
-                      class="mono"
-                      style="font-size: 11px; margin-top: 2px"
-                      :style="{ color: isOverdue(r) ? 'var(--danger)' : 'var(--text-muted)', fontWeight: isOverdue(r) ? 600 : 400 }"
+                      class="mono raid-due-date"
+                      :class="{ 'is-overdue': isOverdue(r) }"
                     >
                       {{ r.dueDate }}{{ isOverdue(r) ? ' (已超期)' : '' }}
                     </div>
                   </td>
-                  <td style="text-align: right">
+                  <td class="col-right">
                     <div class="row-icon-actions">
                       <button
                         type="button"
@@ -764,7 +804,7 @@ function confirmDelete(r: RiskItem): void {
             </template>
 
             <tr v-else>
-              <td colspan="9" style="text-align: center; padding: 32px 16px; color: var(--text-muted); cursor: default">
+              <td colspan="9" class="empty-table-cell">
                 当前筛选条件下暂无风险、问题或决策记录。可在上方表单直接登记。
               </td>
             </tr>
@@ -774,3 +814,214 @@ function confirmDelete(r: RiskItem): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.accent-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.danger-icon {
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+.warn-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+}
+
+.violet-icon {
+  color: var(--violet);
+  flex-shrink: 0;
+}
+
+.val-danger {
+  color: var(--danger);
+}
+
+.val-warn {
+  color: var(--warn);
+}
+
+.val-violet {
+  color: var(--violet);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.col-right {
+  text-align: right;
+}
+
+.panel-head-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Filter Bar */
+.raid-filter-group {
+  flex: 1 1 auto;
+}
+
+.filter-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 210px;
+  max-width: 320px;
+}
+
+.filter-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.filter-search-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+/* Quick Create 2-Row Grid */
+.raid-create-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.raid-create-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+}
+
+.raid-create-main {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.1fr) minmax(240px, 1.4fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.raid-create-mitigation {
+  min-height: 30px;
+}
+
+.raid-create-submit {
+  height: 30px;
+}
+
+@container main-canvas (max-width: 720px) {
+  .raid-create-main {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .raid-create-main {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Table & Inline Edit */
+.dense-table tbody tr.raid-ledger-row {
+  cursor: default;
+}
+
+.inline-edit-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inline-edit-heading {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.edit-mitigation-editor {
+  min-height: 52px;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.cell-id-col {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.proj-badge-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proj-badge-name {
+  font-weight: 550;
+}
+
+.raid-level-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.raid-prob-text {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.raid-row-title {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.raid-linked-row {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.raid-linked-btn {
+  border: none;
+  font-size: 11px;
+  padding: 1px 6px;
+  gap: 4px;
+}
+
+.raid-mitigation-cell {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.raid-owner-cell {
+  font-size: 12px;
+}
+
+.raid-due-date {
+  font-size: 11px;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.raid-due-date.is-overdue {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--text-muted);
+  cursor: default;
+}
+</style>

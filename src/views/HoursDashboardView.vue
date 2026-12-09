@@ -637,8 +637,7 @@ const searchedLogs = computed(() => {
           </span>
           <span
             v-if="futureOutsideRangeInfo.count > 0"
-            class="pill violet"
-            style="cursor: pointer"
+            class="pill violet pill-clickable"
             title="点击切换到「全部」范围以包含未来/计划日期工时"
             @click="rangeMode = 'all'"
           >
@@ -649,7 +648,7 @@ const searchedLogs = computed(() => {
           基于本地 SQLite 已登记工时流水实时核算，按 {{ stdH }}h / 工作日折算，额外投入按工作日超 {{ stdH }}h 及休息日登记统计（未登记不代表无工作）。
         </p>
       </div>
-      <div class="view-toolbar">
+      <div class="view-toolbar hours-toolbar">
         <select v-model="personId" class="mini-select" aria-label="人员视角">
           <option value="ALL">全部成员汇总</option>
           <optgroup v-if="store.internalActivePeople.length > 0" label="活跃内部成员">
@@ -680,11 +679,16 @@ const searchedLogs = computed(() => {
             {{ r.label }}
           </button>
         </div>
-        <template v-if="rangeMode === 'custom'">
-          <input v-model="customStart" type="date" class="mini-input mono" />
-          <span style="color: var(--text-muted)">—</span>
-          <input v-model="customEnd" type="date" class="mini-input mono" />
-        </template>
+      </div>
+    </div>
+
+    <!-- Custom Date Range Filter Bar (keeps view-header uncrowded) -->
+    <div v-if="rangeMode === 'custom'" class="view-filter-bar">
+      <div class="filter-group">
+        <span class="custom-range-label">自选日期范围</span>
+        <input v-model="customStart" type="date" class="mini-input mono" aria-label="开始日期" />
+        <span class="range-sep">—</span>
+        <input v-model="customEnd" type="date" class="mini-input mono" aria-label="结束日期" />
       </div>
     </div>
 
@@ -721,7 +725,7 @@ const searchedLogs = computed(() => {
 
       <div class="metric-tile">
         <div class="metric-label"><span>额外投入</span><span class="mono">超基准 + 休息日</span></div>
-        <div class="metric-value" :style="{ color: kpi.extraHours > 0 ? 'var(--warn)' : 'var(--text-primary)' }">
+        <div class="metric-value" :class="{ 'metric-value--warn': kpi.extraHours > 0 }">
           {{ kpi.extraHours.toFixed(1) }}h
         </div>
         <div class="metric-sub">约 {{ kpi.extraWorkdays.toFixed(2) }} 个工作日（超{{ stdH }}h {{ kpi.workdayExtraHours.toFixed(1) }}h · 休息日 {{ kpi.restDayHours.toFixed(1) }}h）</div>
@@ -733,7 +737,7 @@ const searchedLogs = computed(() => {
       <div class="metric-tile">
         <div class="metric-label">
           <span>合同内工时</span>
-          <span class="pill ok" style="font-size: 10px">{{ scopePct(contractRollup.inContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
+          <span class="pill ok pill-xs">{{ scopePct(contractRollup.inContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
         </div>
         <div class="metric-value">{{ contractRollup.inContractHours.toFixed(1) }}h</div>
         <div class="metric-sub">{{ store.hoursToManDays(contractRollup.inContractHours).toFixed(2) }} 人天 · 合同内模块投入</div>
@@ -742,7 +746,7 @@ const searchedLogs = computed(() => {
       <div class="metric-tile">
         <div class="metric-label">
           <span>合同外工时</span>
-          <span class="pill warn" style="font-size: 10px">{{ scopePct(contractRollup.outContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
+          <span class="pill warn pill-xs">{{ scopePct(contractRollup.outContractHours, contractRollup.totalHours).toFixed(1) }}%</span>
         </div>
         <div class="metric-value">{{ contractRollup.outContractHours.toFixed(1) }}h</div>
         <div class="metric-sub">{{ store.hoursToManDays(contractRollup.outContractHours).toFixed(2) }} 人天 · 合同外及未归属</div>
@@ -751,7 +755,7 @@ const searchedLogs = computed(() => {
       <div class="metric-tile">
         <div class="metric-label">
           <span>未关联合同模块工时</span>
-          <span class="pill slate" style="font-size: 10px">{{ scopePct(contractRollup.unassignedModuleHours, contractRollup.totalHours).toFixed(1) }}%</span>
+          <span class="pill slate pill-xs">{{ scopePct(contractRollup.unassignedModuleHours, contractRollup.totalHours).toFixed(1) }}%</span>
         </div>
         <div class="metric-value">{{ contractRollup.unassignedModuleHours.toFixed(1) }}h</div>
         <div class="metric-sub">{{ store.hoursToManDays(contractRollup.unassignedModuleHours).toFixed(2) }} 人天 · 无合同模块映射记录</div>
@@ -763,17 +767,17 @@ const searchedLogs = computed(() => {
       <div class="panel-card">
         <div class="panel-head">
           <div class="panel-title">登记情况与周期对照</div>
-          <span class="mono" style="font-size: 11px; color: var(--text-muted)">
+          <span class="mono head-meta">
             {{ kpi.periodDelta >= 0 ? `+${kpi.periodDelta.toFixed(1)}h` : `${kpi.periodDelta.toFixed(1)}h` }} 对比上期
           </span>
         </div>
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 12px">
+        <div class="panel-body padded rhythm-body">
           <div>
-            <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px">
+            <div class="rhythm-rate-head">
               <span>工作日登记率（截至今天，按节假日日历核算）</span>
               <strong class="mono">{{ kpi.workdayRate }}% · {{ kpi.loggedWorkdays }} / {{ kpi.expectedWorkdays }} 天</strong>
             </div>
-            <div class="progress-track" style="width: 100%; height: 7px">
+            <div class="progress-track progress-track-full">
               <div class="progress-fill ok" :style="{ width: `${Math.min(100, kpi.workdayRate)}%` }" />
             </div>
           </div>
@@ -801,7 +805,7 @@ const searchedLogs = computed(() => {
             </div>
           </div>
 
-          <div style="font-size: 11.5px; color: var(--text-muted)">
+          <div class="rhythm-note">
             8 小时参照仅用于工作量换算，不作为加班认定；每一份投入都值得被看见，也记得给自己留一点休息时间。
           </div>
         </div>
@@ -810,21 +814,21 @@ const searchedLogs = computed(() => {
       <div class="panel-card">
         <div class="panel-head">
           <div class="panel-title">工时热力 · {{ heatmapMonth }}</div>
-          <div style="display: flex; align-items: center; gap: 4px">
-            <button type="button" class="icon-btn" style="width: 24px; height: 24px" @click="shiftHeatmapMonth(-1)">
+          <div class="hm-nav-group">
+            <button type="button" class="icon-btn hm-nav-btn" @click="shiftHeatmapMonth(-1)">
               <ChevronLeft :size="14" />
             </button>
-            <button type="button" class="icon-btn" style="width: 24px; height: 24px" @click="shiftHeatmapMonth(1)">
+            <button type="button" class="icon-btn hm-nav-btn" @click="shiftHeatmapMonth(1)">
               <ChevronRight :size="14" />
             </button>
           </div>
         </div>
         <div class="panel-body padded">
-          <div class="hm-grid" style="margin-bottom: 5px">
+          <div class="hm-grid hm-weekdays">
             <span
               v-for="wd in ['一', '二', '三', '四', '五', '六', '日']"
               :key="wd"
-              style="text-align: center; font-size: 10.5px; color: var(--text-muted)"
+              class="hm-weekday-label"
             >
               {{ wd }}
             </span>
@@ -839,48 +843,49 @@ const searchedLogs = computed(() => {
                 :title="`${c.date} · ${c.hours.toFixed(1)}h`"
                 @click="selectedHmDate = selectedHmDate === c.date ? null : c.date"
               >
-                <div style="display: flex; justify-content: space-between; font-size: 10.5px">
+                <div class="hm-cell-top">
                   <span>{{ c.day }}</span>
                   <span
                     v-if="c.badge"
-                    :style="{ color: c.badge === '休' ? 'var(--danger)' : 'var(--warn)', fontWeight: 650 }"
+                    class="hm-cell-badge"
+                    :class="c.badge === '休' ? 'hm-badge-holiday' : 'hm-badge-workday'"
                   >
                     {{ c.badge }}
                   </span>
                 </div>
-                <div class="mono" style="font-size: 11px; font-weight: 600; color: var(--text-primary)">
+                <div class="mono hm-cell-hours">
                   {{ c.hours > 0 ? `${c.hours.toFixed(1)}h` : c.pending > 0 ? '待补' : '' }}
                 </div>
               </div>
             </template>
           </div>
 
-          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 10.5px; color: var(--text-muted)">
+          <div class="hm-legend-row">
             <span>橙框：自然周末 · 休：法定放假 · 班：调休补班</span>
             <button type="button" class="text-btn" @click="store.navigate('worklogs')">前往工时填写 →</button>
           </div>
           <div
             v-if="personId === 'ALL'"
-            style="margin-top: 6px; font-size: 10.5px; color: var(--text-muted)"
+            class="hm-all-note"
           >
             注：热力图展示全部成员当日合计总工时；额外投入、均值与分布严格按「成员 × 日」独立核算。
           </div>
 
-          <div v-if="selectedHmDate" class="section-block" style="margin-top: 10px">
+          <div v-if="selectedHmDate" class="section-block hm-day-detail">
             <div class="section-block-title">
               <span>{{ selectedHmDate }} 当日记录 ({{ selectedHmLogs.length }})</span>
               <button type="button" class="text-btn" @click="selectedHmDate = null">收起</button>
             </div>
-            <div v-if="selectedHmLogs.length === 0" style="font-size: 11.5px; color: var(--text-muted)">
+            <div v-if="selectedHmLogs.length === 0" class="hm-day-empty">
               该日暂无登记记录。
             </div>
-            <div v-else style="display: flex; flex-direction: column; gap: 5px; font-size: 12px">
-              <div v-for="wl in selectedHmLogs" :key="wl.id" style="display: flex; align-items: baseline; gap: 8px">
-                <strong class="mono" style="flex-shrink: 0">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
-                <span v-if="personId === 'ALL'" class="pill slate pill-square" style="font-size: 10px; flex-shrink: 0">
+            <div v-else class="hm-day-list">
+              <div v-for="wl in selectedHmLogs" :key="wl.id" class="hm-day-item">
+                <strong class="mono hm-day-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
+                <span v-if="personId === 'ALL'" class="pill slate pill-square pill-xs pill-noshrink">
                   {{ store.getPerson(wl.personId).name }}
                 </span>
-                <span style="color: var(--text-secondary)">{{ wl.note }}</span>
+                <span class="log-note-text">{{ wl.note }}</span>
               </div>
             </div>
           </div>
@@ -911,7 +916,7 @@ const searchedLogs = computed(() => {
       <div class="panel-card">
         <div class="panel-head">
           <div class="panel-title">星期分布（合并同日多项目）</div>
-          <span style="font-size: 11px; color: var(--text-muted)">周一 ~ 周日</span>
+          <span class="head-meta">周一 ~ 周日</span>
         </div>
         <div class="panel-body padded">
           <PmChart
@@ -929,33 +934,24 @@ const searchedLogs = computed(() => {
       <div class="panel-card">
         <div class="panel-head">
           <div class="panel-title">投入去向（项目与合同）</div>
-          <span class="mono" style="font-size: 11px; color: var(--text-muted)">{{ projectAllocations.length }} 项</span>
+          <span class="mono head-meta">{{ projectAllocations.length }} 项</span>
         </div>
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 8px">
-          <div v-if="projectAllocations.length === 0" style="padding: 18px 0; text-align: center; font-size: 12px; color: var(--text-muted)">
+        <div class="panel-body padded alloc-panel-body">
+          <div v-if="projectAllocations.length === 0" class="panel-empty-hint">
             当前范围暂无工时投入记录。
           </div>
           <div
             v-if="categoryAllocations.length > 0"
-            style="
-              padding: 8px 10px;
-              border-radius: var(--radius-sm);
-              background: var(--bg-surface-2);
-              border: 1px solid var(--border-hairline);
-              display: flex;
-              flex-direction: column;
-              gap: 6px;
-            "
+            class="cat-alloc-box"
           >
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-secondary)">
+            <div class="cat-alloc-title">
               按工作类别分布（{{ categoryAllocations.length }} 类）
             </div>
-            <div style="display: flex; flex-wrap: wrap; gap: 6px">
+            <div class="cat-alloc-chips">
               <span
                 v-for="cat in categoryAllocations"
                 :key="cat.name"
-                class="pill slate tabular"
-                style="font-size: 11px"
+                class="pill slate tabular pill-cat"
               >
                 {{ cat.name }} · {{ cat.hours.toFixed(1) }}h ({{ cat.percent }}%)
               </span>
@@ -963,19 +959,19 @@ const searchedLogs = computed(() => {
           </div>
           <div v-for="row in projectAllocations" :key="row.key" class="alloc-row">
             <div class="alloc-head" @click="toggleProjectExpand(row.key)">
-              <div style="min-width: 0; flex: 1">
-                <div style="display: flex; align-items: center; gap: 7px">
+              <div class="alloc-head-main">
+                <div class="alloc-title-row">
                   <span class="tab-proj-dot" :style="{ background: row.color }" />
-                  <strong style="font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                  <strong class="alloc-proj-name">
                     {{ row.name }}
                   </strong>
                 </div>
-                <div v-if="row.contractNames.length" style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
+                <div v-if="row.contractNames.length" class="alloc-contracts">
                   项目关联合同（按项目参考，非单笔工时直绑）：{{ row.contractNames.join(' / ') }}
                 </div>
               </div>
-              <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0">
-                <span class="mono tabular" style="font-size: 12px; font-weight: 600">
+              <div class="alloc-head-right">
+                <span class="mono tabular alloc-hours">
                   {{ row.hours.toFixed(1) }}h · {{ row.percent }}%
                 </span>
                 <ChevronUp v-if="expandedProjects.includes(row.key)" :size="14" />
@@ -986,11 +982,11 @@ const searchedLogs = computed(() => {
               <div
                 v-for="wl in row.logs"
                 :key="wl.id"
-                style="display: flex; gap: 8px; font-size: 11.5px; line-height: 1.5"
+                class="alloc-log-row"
               >
-                <span class="mono" style="color: var(--text-muted); flex-shrink: 0">{{ wl.date }}</span>
-                <strong class="mono" style="flex-shrink: 0">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
-                <span style="color: var(--text-secondary)">{{ wl.note }}</span>
+                <span class="mono alloc-log-date">{{ wl.date }}</span>
+                <strong class="mono alloc-log-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
+                <span class="log-note-text">{{ wl.note }}</span>
               </div>
             </div>
           </div>
@@ -1000,10 +996,10 @@ const searchedLogs = computed(() => {
       <div class="panel-card">
         <div class="panel-head">
           <div class="panel-title">工作内容检索（当前范围）</div>
-          <span class="mono" style="font-size: 11px; color: var(--text-muted)">命中 {{ searchedLogs.length }} 条</span>
+          <span class="mono head-meta">命中 {{ searchedLogs.length }} 条</span>
         </div>
         <div class="inline-add-bar">
-          <Search :size="13" style="color: var(--text-muted)" />
+          <Search :size="13" class="search-icon-muted" />
           <input
             v-model="searchKeyword"
             type="text"
@@ -1011,27 +1007,404 @@ const searchedLogs = computed(() => {
             placeholder="输入关键词检索工作说明、项目名或事项编号..."
           />
         </div>
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto">
-          <div v-if="searchedLogs.length === 0" style="padding: 18px 0; text-align: center; font-size: 12px; color: var(--text-muted)">
+        <div class="panel-body padded search-results-body">
+          <div v-if="searchedLogs.length === 0" class="panel-empty-hint">
             未检索到匹配的工作记录。
           </div>
           <div
             v-for="wl in searchedLogs"
             :key="wl.id"
-            style="padding-bottom: 8px; border-bottom: 1px solid var(--border-hairline); font-size: 12px"
+            class="search-result-row"
           >
-            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 3px">
-              <span class="mono" style="font-size: 11px; color: var(--text-muted)">{{ wl.date }}</span>
-              <strong class="mono" style="font-size: 11.5px">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
-              <span class="pill slate pill-square" style="font-size: 10px">
+            <div class="search-result-meta">
+              <span class="mono search-result-date">{{ wl.date }}</span>
+              <strong class="mono search-result-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
+              <span class="pill slate pill-square pill-xs">
                 {{ wl.projectId ? store.getProject(wl.projectId)?.name || wl.projectId : '日常协调' }}
               </span>
               <span v-if="wl.itemId" class="item-ref-tag" @click="store.openInspector('item', wl.itemId)">{{ wl.itemId }}</span>
             </div>
-            <div style="color: var(--text-secondary); line-height: 1.5">{{ wl.note }}</div>
+            <div class="search-result-note">{{ wl.note }}</div>
           </div>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.analytics-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+@container main-canvas (max-width: 980px) {
+  .analytics-2col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.hours-toolbar {
+  justify-content: flex-end;
+}
+
+.custom-range-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.range-sep {
+  color: var(--text-muted);
+}
+
+.pill-clickable {
+  cursor: pointer;
+}
+
+.pill-xs {
+  font-size: 10px;
+}
+
+.pill-noshrink {
+  flex-shrink: 0;
+}
+
+.metric-value--warn {
+  color: var(--warn);
+}
+
+.head-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rhythm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rhythm-rate-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+
+.progress-track-full {
+  width: 100%;
+  height: 7px;
+}
+
+.rhythm-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Monthly Heatmap */
+.hm-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hm-nav-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.hm-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.hm-weekdays {
+  margin-bottom: 5px;
+}
+
+.hm-weekday-label {
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hm-cell {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 5px 6px;
+  min-height: 50px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s;
+}
+
+.hm-cell:hover {
+  border-color: var(--accent);
+}
+
+.hm-cell.selected {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.hm-cell.weekend {
+  border-color: rgba(217, 119, 6, 0.48);
+}
+
+.hm-cell.lv-0 {
+  background: var(--bg-surface-2);
+}
+
+.hm-cell.lv-low {
+  background: rgba(59, 91, 219, 0.1);
+}
+
+.hm-cell.lv-std {
+  background: rgba(22, 163, 74, 0.14);
+}
+
+.hm-cell.lv-over {
+  background: rgba(217, 119, 6, 0.2);
+}
+
+.hm-cell.lv-pending {
+  background: rgba(124, 58, 237, 0.13);
+}
+
+.hm-cell-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+}
+
+.hm-cell-badge {
+  font-weight: 650;
+}
+
+.hm-badge-holiday {
+  color: var(--danger);
+}
+
+.hm-badge-workday {
+  color: var(--warn);
+}
+
+.hm-cell-hours {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hm-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hm-all-note {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.hm-day-detail {
+  margin-top: 10px;
+}
+
+.hm-day-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.hm-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.hm-day-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.hm-day-hrs {
+  flex-shrink: 0;
+}
+
+.log-note-text {
+  color: var(--text-secondary);
+}
+
+/* Allocation & Search Panels */
+.alloc-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.panel-empty-hint {
+  padding: 18px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cat-alloc-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cat-alloc-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.cat-alloc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill-cat {
+  font-size: 11px;
+}
+
+.alloc-row {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  overflow: hidden;
+}
+
+.alloc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  cursor: pointer;
+}
+
+.alloc-head:hover {
+  background: var(--bg-hover);
+}
+
+.alloc-head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.alloc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.alloc-proj-name {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alloc-contracts {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.alloc-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.alloc-hours {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.alloc-detail {
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.alloc-log-row {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.alloc-log-date {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.alloc-log-hrs {
+  flex-shrink: 0;
+}
+
+.search-icon-muted {
+  color: var(--text-muted);
+}
+
+.search-results-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.search-result-row {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12px;
+}
+
+.search-result-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.search-result-date {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.search-result-hrs {
+  font-size: 11.5px;
+}
+
+.search-result-note {
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+</style>

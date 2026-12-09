@@ -13,10 +13,12 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  List,
   Pin,
   Plus,
   Repeat,
   RotateCcw,
+  Search,
   Users,
   X,
 } from 'lucide-vue-next';
@@ -1306,7 +1308,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           >
             切回全部项目
           </button>
-          <div class="seg-group" style="margin-left: 4px" role="tablist" aria-label="台账与个人待办视角切换">
+          <div class="seg-group items-view-tabs" role="tablist" aria-label="台账与个人待办视角切换">
             <button
               type="button"
               role="tab"
@@ -1337,11 +1339,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
         <button
           type="button"
           class="btn-secondary"
-          :style="
-            showBatchWorklogDrawer
-              ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
-              : {}
-          "
+          :class="{ 'is-active': showBatchWorklogDrawer }"
           @click="showBatchWorklogDrawer = !showBatchWorklogDrawer"
         >
           <Clock :size="13" />
@@ -1356,13 +1354,21 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           <BarChart3 :size="13" />
           <span>快捷跳转分析</span>
         </button>
-        <input
-          v-model="searchQuery"
-          type="text"
-          class="mini-input"
-          style="width: 190px"
-          :placeholder="viewMode === 'items' ? '搜编号 / 标题 / 模块 / 成员...' : '搜 @待办 内容 / 人员 / 事项...'"
-        />
+      </div>
+    </div>
+
+    <!-- Filter Bar -->
+    <div class="view-filter-bar">
+      <div class="filter-group items-filter-group">
+        <div class="filter-search-wrap">
+          <Search :size="13" class="filter-search-icon" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="mini-input filter-search-input"
+            :placeholder="viewMode === 'items' ? '搜编号 / 标题 / 模块 / 成员...' : '搜 @待办 内容 / 人员 / 事项...'"
+          />
+        </div>
         <template v-if="viewMode === 'items'">
           <select v-model="typeFilter" class="mini-select" aria-label="按工作类型筛选">
             <option v-for="t in typeOptions" :key="t" :value="t">类型：{{ t }}</option>
@@ -1376,86 +1382,40 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           <button
             type="button"
             class="btn-secondary"
-            :style="
-              riskOnly
-                ? { borderColor: 'var(--danger)', color: 'var(--danger)', background: 'var(--danger-soft)' }
-                : {}
-            "
+            :class="{ 'is-danger-active': riskOnly }"
             title="仅看标记为风险项的需求或任务"
             @click="riskOnly = !riskOnly"
           >
             <AlertTriangle :size="12" />
             <span>仅风险项</span>
           </button>
-          <button
-            type="button"
-            class="btn-secondary"
-            :style="
-              treeEnabled && !searchQuery.trim()
-                ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }
-                : {}
-            "
-            :disabled="Boolean(searchQuery.trim())"
-            :title="searchQuery.trim() ? '关键字搜索时自动平铺展示并附带上级路径' : '切换树形层级缩进与平铺展示'"
-            @click="treeEnabled = !treeEnabled"
-          >
-            <span>{{ treeEnabled && !searchQuery.trim() ? '层级树' : '平铺列表' }}</span>
-          </button>
-          <template v-if="treeEnabled && !searchQuery.trim() && parentIds.size">
-            <button type="button" class="btn-ghost" title="展开所有层级" @click="collapsedIds = new Set()">全部展开</button>
-            <button type="button" class="btn-ghost" title="收起所有子项" @click="collapsedIds = new Set(parentIds)">全部收起</button>
-          </template>
         </template>
-        <button
-          v-if="hasActiveExtraFilter"
-          type="button"
-          class="btn-ghost"
-          style="height: 28px; font-size: 11.5px; padding: 0 8px"
-          title="清空成员、时间、类型、范围、风险与搜索筛选"
-          @click="resetAllFilters"
-        >
-          <RotateCcw :size="12" />
-          <span>重置筛选</span>
-        </button>
       </div>
+
+      <button
+        v-if="hasActiveExtraFilter"
+        type="button"
+        class="btn-ghost btn-sm"
+        title="清空成员、时间、类型、范围、风险与搜索筛选"
+        @click="resetAllFilters"
+      >
+        <RotateCcw :size="12" />
+        <span>重置筛选</span>
+      </button>
     </div>
 
     <!-- Member Workload Strip & Time Window Filter Row -->
-    <div
-      class="panel-card"
-      style="margin-bottom: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px"
-    >
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-          <span
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 4px;
-              font-size: 11.5px;
-              font-weight: 600;
-              color: var(--text-secondary);
-              margin-right: 2px;
-            "
-          >
-            <Users :size="13" style="color: var(--accent)" />
+    <div class="panel-card items-context-strip">
+      <div class="items-context-row">
+        <div class="items-context-group">
+          <span class="items-context-label">
+            <Users :size="13" class="accent-icon" />
             <span>项目成员手头事项：</span>
           </span>
           <button
             type="button"
-            class="seg-btn tabular"
-            style="
-              border: 1px solid var(--border-hairline);
-              border-radius: var(--radius-sm);
-              height: 25px;
-              padding: 0 9px;
-              font-size: 11.5px;
-            "
-            :style="
-              personFilter === 'ALL'
-                ? { background: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--accent)', fontWeight: 600 }
-                : {}
-            "
+            class="seg-btn tabular member-chip"
+            :class="{ 'is-active': personFilter === 'ALL' }"
             @click="personFilter = 'ALL'"
           >
             全部成员 ({{ scopedAll.filter(isActiveItem).length }}<template v-if="pendingMentionCount > 0"> · @{{ pendingMentionCount }}</template>)
@@ -1464,39 +1424,19 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             v-for="m in memberWorkloadChips"
             :key="m.person.id"
             type="button"
-            class="seg-btn tabular"
-            style="
-              border: 1px solid var(--border-hairline);
-              border-radius: var(--radius-sm);
-              height: 25px;
-              padding: 0 8px;
-              font-size: 11.5px;
-            "
-            :style="
-              personFilter === m.person.id
-                ? { background: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--accent)', fontWeight: 600 }
-                : {}
-            "
+            class="seg-btn tabular member-chip"
+            :class="{ 'is-active': personFilter === m.person.id }"
             :title="`查看 ${m.person.name}${m.person.external ? '（外部）' : ''}：活跃需求/任务 ${m.activeCount} 项（共 ${m.totalCount} 项），待处理 @待办 ${m.pendingMentions} 条`"
             @click="personFilter = personFilter === m.person.id ? 'ALL' : m.person.id"
           >
-            {{ m.shortName }}<span v-if="m.person.external" style="color: var(--text-muted)">[外]</span> ({{ m.activeCount }}<template v-if="m.pendingMentions > 0"> · @{{ m.pendingMentions }}</template>)
+            {{ m.shortName }}<span v-if="m.person.external" class="member-ext-tag">[外]</span> ({{ m.activeCount }}<template v-if="m.pendingMentions > 0"> · @{{ m.pendingMentions }}</template>)
           </button>
         </div>
 
         <!-- Time Window Filter (items mode) -->
-        <div v-if="viewMode === 'items'" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-          <span
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 4px;
-              font-size: 11.5px;
-              font-weight: 600;
-              color: var(--text-secondary);
-            "
-          >
-            <Calendar :size="13" style="color: var(--accent)" />
+        <div v-if="viewMode === 'items'" class="items-context-group">
+          <span class="items-context-label">
+            <Calendar :size="13" class="accent-icon" />
             <span>时间范围：</span>
           </span>
           <div class="seg-group">
@@ -1515,16 +1455,14 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             <input
               v-model="customStart"
               type="date"
-              class="mini-input mono tabular"
-              style="width: 132px; height: 26px; font-size: 11.5px"
+              class="mini-input mono tabular items-date-input"
               aria-label="开始日期"
             />
-            <span style="font-size: 11.5px; color: var(--text-muted)">~</span>
+            <span class="items-custom-tilde">~</span>
             <input
               v-model="customEnd"
               type="date"
-              class="mini-input mono tabular"
-              style="width: 132px; height: 26px; font-size: 11.5px"
+              class="mini-input mono tabular items-date-input"
               aria-label="结束日期"
             />
           </template>
@@ -1533,9 +1471,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
     </div>
 
     <!-- Status Filter Tabs (items) or Mention Status Filter Tabs (mentions) + Saved Views -->
-    <div
-      style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; flex-wrap: wrap"
-    >
+    <div class="items-status-row">
       <div v-if="viewMode === 'items'" class="seg-group">
         <button
           v-for="ft in filterTabs"
@@ -1576,12 +1512,11 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
       </div>
 
       <!-- Saved Custom Filter Views -->
-      <div style="display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap">
+      <div class="saved-views-group">
         <span
           v-for="sv in savedViews"
           :key="sv.id"
-          class="pill accent pill-square"
-          style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer"
+          class="pill accent pill-square saved-view-pill"
           :title="`点击切换到已保存视图「${sv.name}」`"
           @click="applySavedView(sv)"
         >
@@ -1589,7 +1524,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           <span>{{ sv.name }}</span>
           <button
             type="button"
-            style="border: none; background: transparent; padding: 0; color: inherit; cursor: pointer; line-height: 1"
+            class="saved-view-remove"
             title="删除该视图"
             aria-label="删除该视图"
             @click.stop="store.deleteItemView(sv.id)"
@@ -1599,24 +1534,22 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
         </span>
         <form
           v-if="savingViewOpen"
-          style="display: inline-flex; align-items: center; gap: 4px"
+          class="saved-view-form"
           @submit.prevent="submitSaveView"
         >
           <input
             v-model="newViewName"
             type="text"
-            class="mini-input"
-            style="width: 128px; height: 24px; font-size: 11px"
+            class="mini-input saved-view-input"
             placeholder="视图名称..."
           />
-          <button type="submit" class="btn-primary" style="height: 24px; font-size: 11px; padding: 0 7px">保存</button>
-          <button type="button" class="btn-ghost" style="height: 24px; font-size: 11px; padding: 0 5px" @click="savingViewOpen = false">取消</button>
+          <button type="submit" class="btn-primary btn-xs">保存</button>
+          <button type="button" class="btn-ghost btn-xs" @click="savingViewOpen = false">取消</button>
         </form>
         <button
           v-else
           type="button"
-          class="btn-ghost"
-          style="height: 24px; font-size: 11px; padding: 0 7px"
+          class="btn-ghost btn-xs"
           title="将当前的视角、成员、时间、状态、类型、合同范围、风险过滤、项目和关键字保存为常用视图"
           @click="savingViewOpen = true"
         >
@@ -1634,7 +1567,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
     >
       <div class="panel-head">
         <div class="panel-title">
-          <Clock :size="13" style="color: var(--accent)" />
+          <Clock :size="13" class="accent-icon" />
           <span>今日集中填报（{{ today }}）</span>
           <span class="pill ok tabular">
             {{ todaySelectedPersonWorklogStats.personName }} 今日已填 {{ todaySelectedPersonWorklogStats.count }} 条 · {{ todaySelectedPersonWorklogStats.hours.toFixed(1) }}h
@@ -1642,23 +1575,18 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
         </div>
         <button
           type="button"
-          class="icon-btn"
-          style="width: 24px; height: 24px"
+          class="icon-btn batch-drawer-close"
           title="收起今日集中填报"
           @click="showBatchWorklogDrawer = false"
         >
           <X :size="13" />
         </button>
       </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; flex-direction: column; gap: 8px"
-      >
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+      <div class="panel-body padded batch-drawer-body">
+        <div class="batch-drawer-row">
           <select
             v-model="batchPersonId"
-            class="mini-select"
-            style="min-width: 118px"
+            class="mini-select batch-person-select"
             aria-label="选择记录人员"
           >
             <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
@@ -1668,8 +1596,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
 
           <select
             v-model="batchProjectId"
-            class="mini-select"
-            style="min-width: 165px"
+            class="mini-select batch-project-select"
             aria-label="选择归属项目"
           >
             <option value="">日常跨项目协调</option>
@@ -1680,8 +1607,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
 
           <select
             v-model="batchItemId"
-            class="mini-select"
-            style="min-width: 210px; max-width: 300px"
+            class="mini-select batch-item-select"
             aria-label="选择关联事项"
           >
             <option value="">请选择需求或任务</option>
@@ -1713,26 +1639,24 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             label="任务期次"
           />
 
-          <div style="display: inline-flex; align-items: center; gap: 4px">
+          <div class="batch-hours-wrap">
             <input
               v-model="batchHoursInput"
               type="number"
               step="0.5"
               min="0.5"
               max="24"
-              class="mini-input tabular"
-              style="width: 92px"
+              class="mini-input tabular batch-hours-input"
               placeholder="工时(可空)"
               aria-label="投入工时（可选）"
             />
-            <span style="font-size: 12px; color: var(--text-muted)">h</span>
+            <span class="batch-hours-unit">h</span>
           </div>
 
           <input
             v-model="batchNote"
             type="text"
-            class="mini-input"
-            style="flex: 1; min-width: 220px"
+            class="mini-input batch-note-input"
             placeholder="填写今日推进内容（保存至工作日志，可选同步追加到所选事项）..."
           />
 
@@ -1745,135 +1669,162 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           </button>
         </div>
 
-        <div
-          v-if="batchItemId"
-          style="display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--text-secondary)"
-        >
-          <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer">
+        <div v-if="batchItemId" class="batch-sync-row">
+          <label class="batch-sync-check">
             <input v-model="batchSyncProgress" type="checkbox" />
             <span>同步将该条进展追加到事项 {{ batchItemId }} 的推进记录与时间线</span>
           </label>
-          <span style="color: var(--text-muted)">提交后输入框自动清空，可连续录入下一条</span>
+          <span class="batch-sync-hint">提交后输入框自动清空，可连续录入下一条</span>
         </div>
       </div>
     </form>
 
     <!-- View Mode 1: Requirements & Tasks Hierarchy Ledger -->
     <div v-if="viewMode === 'items'" class="panel-card">
-      <div class="inline-add-bar" style="flex-wrap: wrap; gap: 6px">
-        <span class="pill accent pill-square">一句话快建</span>
-        <select v-model="newItemType" class="mini-select" style="height: 26px; font-size: 11.5px" aria-label="新建工作类型">
-          <option v-for="t in createTypeOptions" :key="t" :value="t">{{ t }}</option>
-        </select>
-        <select
-          v-if="newItemType !== '会议'"
-          v-model="newItemModuleId"
-          class="mini-select"
-          style="height: 26px; font-size: 11.5px; max-width: 220px"
-          aria-label="所属合同功能模块"
-          title="选择所属合同功能模块（可留空，选中后自动带出合同内外标记）"
-        >
-          <option value="">未关联合同模块（合同外/日常）</option>
-          <optgroup
-            v-for="grp in availableContractGroups"
-            :key="grp.contractId"
-            :label="grp.groupLabel"
+      <div class="panel-head items-ledger-head">
+        <div class="panel-title">
+          <List :size="14" class="accent-icon" />
+          <span>需求与任务明细</span>
+          <span class="pill slate pill-square tabular">
+            共 {{ displayedRows.length + recurringGroupCount + singleMeetings.length }} 项
+          </span>
+        </div>
+        <div class="panel-head-actions">
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            :class="{ 'is-active': treeEnabled && !searchQuery.trim() }"
+            :disabled="Boolean(searchQuery.trim())"
+            :title="searchQuery.trim() ? '关键字搜索时自动平铺展示并附带上级路径' : '切换树形层级缩进与平铺展示'"
+            @click="treeEnabled = !treeEnabled"
           >
-            <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
-              {{ opt.label }}
-            </option>
-          </optgroup>
-        </select>
-        <select
-          v-if="newItemType !== '会议'"
-          v-model="newItemScope"
-          class="mini-select"
-          style="height: 26px; font-size: 11.5px"
-          aria-label="合同内外范围"
-          title="手动切换合同内或合同外"
-        >
-          <option value="in">合同内</option>
-          <option value="out">合同外</option>
-        </select>
-        <select
-          v-model="newItemOwnerId"
-          class="mini-select"
-          style="height: 26px; font-size: 11.5px; max-width: 136px"
-          :aria-label="newItemType === '会议' ? '会议参会人' : '新建事项负责人'"
-          :title="newItemType === '会议' ? '自己与所选人员将加入参会人' : '优先选择内部人员，外部人员亦可作为引用责任人'"
-        >
-          <optgroup label="内部人员">
-            <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
-              {{ newItemType === '会议' ? '参会人' : '负责人' }}：{{ p.name.split(' ')[0] }}
-            </option>
-          </optgroup>
-          <optgroup v-if="externalActivePeople.length > 0" label="外部 / 甲方人员">
-            <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
-              外部：{{ p.name.split(' ')[0] }}
-            </option>
-          </optgroup>
-        </select>
-        <input
-          v-if="newItemType !== '会议'"
-          v-model="newItemDueDate"
-          type="date"
-          class="mini-input mono tabular"
-          style="height: 26px; width: 130px; font-size: 11.5px"
-          aria-label="截止日期（可选，默认留空）"
-          title="截止日期（可选，留空仍可正常创建并进入未安排时间待办）"
-        />
-        <template v-else>
-          <select v-model="newMeetingProjectId" class="mini-select" aria-label="会议归属项目" style="height: 26px; max-width: 150px">
+            <span>{{ treeEnabled && !searchQuery.trim() ? '层级树' : '平铺列表' }}</span>
+          </button>
+          <template v-if="treeEnabled && !searchQuery.trim() && parentIds.size">
+            <button type="button" class="btn-ghost btn-sm" title="展开所有层级" @click="collapsedIds = new Set()">全部展开</button>
+            <button type="button" class="btn-ghost btn-sm" title="收起所有子项" @click="collapsedIds = new Set(parentIds)">全部收起</button>
+          </template>
+          <button type="button" class="btn-secondary btn-sm" @click="recurringTaskModalOpen = true">
+            <Repeat :size="12" /> 新建周期任务
+          </button>
+        </div>
+      </div>
+
+      <div class="inline-add-bar quick-create-bar">
+        <div class="quick-create-meta">
+          <span class="pill accent pill-square">一句话快建</span>
+          <select v-model="newItemType" class="mini-select quick-create-ctrl" aria-label="新建工作类型">
+            <option v-for="t in createTypeOptions" :key="t" :value="t">{{ t }}</option>
+          </select>
+          <template v-if="newItemType !== '会议'">
+            <select
+              v-model="newItemModuleId"
+              class="mini-select quick-create-ctrl quick-create-module"
+              aria-label="所属合同功能模块"
+              title="选择所属合同功能模块（可留空，选中后自动带出合同内外标记）"
+            >
+              <option value="">未关联合同模块（合同外/日常）</option>
+              <optgroup
+                v-for="grp in availableContractGroups"
+                :key="grp.contractId"
+                :label="grp.groupLabel"
+              >
+                <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
+                  {{ opt.label }}
+                </option>
+              </optgroup>
+            </select>
+            <select
+              v-model="newItemScope"
+              class="mini-select quick-create-ctrl"
+              aria-label="合同内外范围"
+              title="手动切换合同内或合同外"
+            >
+              <option value="in">合同内</option>
+              <option value="out">合同外</option>
+            </select>
+          </template>
+          <select
+            v-else
+            v-model="newMeetingProjectId"
+            class="mini-select quick-create-ctrl quick-create-project"
+            aria-label="会议归属项目"
+          >
             <option value="">未归属项目</option>
             <option v-for="project in store.activeProjects" :key="project.id" :value="project.id">{{ project.name }}</option>
           </select>
-          <input v-model="newMeetingDate" type="date" class="mini-input mono" aria-label="会议日期" style="height: 26px; width: 130px" />
-          <input v-model="newMeetingTime" type="time" class="mini-input mono" aria-label="会议时间（可选）" style="height: 26px; width: 100px" />
-          <select v-model="newMeetingFrequency" class="mini-select" aria-label="会议重复频率" style="height: 26px">
-            <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+          <select
+            v-model="newItemOwnerId"
+            class="mini-select quick-create-ctrl quick-create-owner"
+            :aria-label="newItemType === '会议' ? '会议参会人' : '新建事项负责人'"
+            :title="newItemType === '会议' ? '自己与所选人员将加入参会人' : '优先选择内部人员，外部人员亦可作为引用责任人'"
+          >
+            <optgroup label="内部人员">
+              <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+                {{ newItemType === '会议' ? '参会人' : '负责人' }}：{{ p.name.split(' ')[0] }}
+              </option>
+            </optgroup>
+            <optgroup v-if="externalActivePeople.length > 0" label="外部 / 甲方人员">
+              <option v-for="p in externalActivePeople" :key="p.id" :value="p.id">
+                外部：{{ p.name.split(' ')[0] }}
+              </option>
+            </optgroup>
           </select>
-          <input v-if="newMeetingFrequency" v-model="newMeetingUntil" type="date" class="mini-input mono" aria-label="会议重复结束日期（可选）" :min="newMeetingDate" style="height: 26px; width: 130px" />
-          <input v-model="newMeetingSummary" class="mini-input" aria-label="会议摘要（可选）" placeholder="会议摘要（可选）" style="height: 26px; min-width: 160px; flex: 1" />
-        </template>
-        <div style="flex: 1 1 220px; min-width: 220px">
-          <MentionEditor
-            v-model="newItemTitle"
-            compact
-            rows="1"
-            class="inline-add-input"
-            :placeholder="newItemType === '会议' ? '输入会议主题，Enter 创建…' : `在「${defaultProjectPlaceholder}」输入标题（支持 @人名 加入参与人；复杂工作或专项直接建「需求」），Enter 创建…`"
-            @keydown.enter.prevent="submitQuickCreate"
+          <input
+            v-if="newItemType !== '会议'"
+            v-model="newItemDueDate"
+            type="date"
+            class="mini-input mono tabular quick-create-ctrl quick-create-date"
+            aria-label="截止日期（可选，默认留空）"
+            title="截止日期（可选，留空仍可正常创建并进入未安排时间待办）"
           />
+          <template v-else>
+            <input v-model="newMeetingDate" type="date" class="mini-input mono quick-create-ctrl quick-create-date" aria-label="会议日期" />
+            <input v-model="newMeetingTime" type="time" class="mini-input mono quick-create-ctrl quick-create-time" aria-label="会议时间（可选）" />
+            <select v-model="newMeetingFrequency" class="mini-select quick-create-ctrl" aria-label="会议重复频率">
+              <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+            </select>
+            <input v-if="newMeetingFrequency" v-model="newMeetingUntil" type="date" class="mini-input mono quick-create-ctrl quick-create-date" aria-label="会议重复结束日期（可选）" :min="newMeetingDate" />
+            <input v-model="newMeetingSummary" class="mini-input quick-create-ctrl quick-create-summary" aria-label="会议摘要（可选）" placeholder="会议摘要（可选）" />
+          </template>
         </div>
-        <select v-if="availableQuickCreateDrafts.length > 1" :value="activeQuickCreateDraftId" class="mini-select" aria-label="选择未提交草稿" @change="selectQuickCreateDraft">
-          <option v-for="(draft, index) in availableQuickCreateDrafts" :key="draft.id" :value="draft.id">{{ draft.form.title || `草稿 ${index + 1}` }}</option>
-        </select>
-        <button
-          type="button"
-          class="btn-primary"
-          style="height: 26px; font-size: 11.5px; padding: 0 10px"
-          :disabled="quickCreateSaving || (!newItemTitle.trim() && !quickCreatePending)"
-          @click="submitQuickCreate"
-        >
-          {{ quickCreateSaving ? '保存中…' : '创建' }}
-        </button>
-        <button type="button" class="btn-secondary" style="height: 26px; font-size: 11.5px" @click="recurringTaskModalOpen = true">
-          <Repeat :size="12" /> 新建周期任务
-        </button>
+        <div class="quick-create-main">
+          <div class="quick-create-editor-wrap">
+            <MentionEditor
+              v-model="newItemTitle"
+              compact
+              rows="1"
+              class="mini-input inline-add-input"
+              :placeholder="newItemType === '会议' ? '输入会议主题，Enter 创建…' : `在「${defaultProjectPlaceholder}」输入标题（支持 @人名 加入参与人；复杂工作或专项直接建「需求」），Enter 创建…`"
+              @keydown.enter.prevent="submitQuickCreate"
+            />
+          </div>
+          <select v-if="availableQuickCreateDrafts.length > 1" :value="activeQuickCreateDraftId" class="mini-select quick-create-ctrl" aria-label="选择未提交草稿" @change="selectQuickCreateDraft">
+            <option v-for="(draft, index) in availableQuickCreateDrafts" :key="draft.id" :value="draft.id">{{ draft.form.title || `草稿 ${index + 1}` }}</option>
+          </select>
+          <button
+            type="button"
+            class="btn-primary quick-create-submit"
+            :disabled="quickCreateSaving || (!newItemTitle.trim() && !quickCreatePending)"
+            @click="submitQuickCreate"
+          >
+            {{ quickCreateSaving ? '保存中…' : '创建' }}
+          </button>
+        </div>
       </div>
 
       <div class="dense-table-wrap">
         <table class="dense-table">
           <thead>
             <tr>
-              <th style="width: 78px; white-space: nowrap">编号</th>
+              <th class="col-id">编号</th>
               <th class="cell-wrap">需求 / 任务名称与模块关联</th>
-              <th style="white-space: nowrap">类型</th>
-              <th style="white-space: nowrap; min-width: 108px">状态 / 周期</th>
-              <th style="white-space: nowrap">负责人 / 分工</th>
-              <th style="white-space: nowrap">截止时间 / 频率</th>
-              <th style="white-space: nowrap">停滞天数</th>
-              <th style="white-space: nowrap">投入工时</th>
+              <th class="col-nowrap">类型</th>
+              <th class="col-status">状态 / 周期</th>
+              <th class="col-nowrap">负责人 / 分工</th>
+              <th class="col-nowrap">截止时间 / 频率</th>
+              <th class="col-nowrap">停滞天数</th>
+              <th class="col-nowrap">投入工时</th>
             </tr>
           </thead>
           <tbody>
@@ -1902,12 +1853,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                 <td class="mono">{{ item.id }}</td>
                 <td class="cell-wrap">
                   <strong><MentionText :text="item.titleMentionText || item.title" /></strong>
-                  <div v-if="store.getProject(item.projectId)" style="font-size: 10.5px; color: var(--text-muted)">{{ store.getProject(item.projectId)?.name }}</div>
+                  <div v-if="store.getProject(item.projectId)" class="row-subtext">{{ store.getProject(item.projectId)?.name }}</div>
                 </td>
                 <td><span class="pill accent pill-square">周期任务</span></td>
-                <td style="font-size: 11.5px">{{ latestRecurringCompletion(item) ? `最近完成 ${latestRecurringCompletion(item)}` : '暂无完成记录' }}</td>
+                <td class="cell-meta-sm">{{ latestRecurringCompletion(item) ? `最近完成 ${latestRecurringCompletion(item)}` : '暂无完成记录' }}</td>
                 <td>{{ store.getPerson(item.ownerId).name.split(' ')[0] }}</td>
-                <td class="mono" style="font-size: 11.5px">
+                <td class="mono cell-meta-sm">
                   {{ item.recurrence?.frequency === 'weekly' ? '每周' : '每月' }} · {{ nextTaskOccurrence(item) || '已结束' }}
                 </td>
                 <td>—</td>
@@ -1922,12 +1873,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                 <td class="mono">{{ entry.meeting.id }}</td>
                 <td class="cell-wrap">
                   <strong>{{ entry.meeting.title }}</strong>
-                  <div v-if="entry.meeting.summary" style="font-size: 10.5px; color: var(--text-muted)">{{ entry.meeting.summary }}</div>
+                  <div v-if="entry.meeting.summary" class="row-subtext">{{ entry.meeting.summary }}</div>
                 </td>
                 <td><span class="pill violet pill-square">周期会议</span></td>
-                <td style="font-size: 11.5px">{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</td>
+                <td class="cell-meta-sm">{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</td>
                 <td>{{ (entry.meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
-                <td class="mono" style="font-size: 11.5px">{{ entry.next ? `下次 ${entry.next.date}` : '暂无后续安排' }}</td>
+                <td class="mono cell-meta-sm">{{ entry.next ? `下次 ${entry.next.date}` : '暂无后续安排' }}</td>
                 <td>—</td><td>—</td>
               </tr>
             </template>
@@ -1937,7 +1888,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                   :class="{ selected: selectedItemId === row.item.id, 'hierarchy-parent': row.hasChildren, 'hierarchy-child': row.depth > 0 }"
                   @click="store.openInspector('item', row.item.id)"
                 >
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap">
+                  <td class="mono cell-id-col">
                     <button
                       type="button"
                       class="icon-btn item-pin"
@@ -1950,28 +1901,18 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                   </td>
                   <td class="cell-wrap">
                     <div
-                      style="display: flex; align-items: flex-start; gap: 4px"
+                      class="tree-title-cell"
                       :style="{ paddingLeft: row.depth > 0 ? `${row.depth * 18}px` : '0px' }"
                     >
                       <span
                         v-if="row.depth > 0"
                         aria-hidden="true"
-                        style="
-                          display: inline-block;
-                          width: 10px;
-                          height: 12px;
-                          border-left: 1px solid var(--border-strong);
-                          border-bottom: 1px solid var(--border-strong);
-                          border-bottom-left-radius: 2px;
-                          flex-shrink: 0;
-                          margin-top: 2px;
-                        "
+                        class="tree-connector"
                       />
                       <button
                         v-if="row.hasChildren"
                         type="button"
-                        class="icon-btn"
-                        style="width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px"
+                        class="icon-btn tree-toggle-btn"
                         :title="collapsedIds.has(row.item.id) ? `展开 ${row.childCount} 个子项` : `折叠 ${row.childCount} 个子项`"
                         :aria-expanded="!collapsedIds.has(row.item.id)"
                         :aria-label="collapsedIds.has(row.item.id) ? '展开子项' : '收起子项'"
@@ -1980,13 +1921,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                         <ChevronRight v-if="collapsedIds.has(row.item.id)" :size="12" />
                         <ChevronDown v-else :size="12" />
                       </button>
-                      <div style="flex: 1; min-width: 0">
-                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 3px">
-                          <span style="font-weight: 600"><MentionText :text="row.item.titleMentionText || row.item.title" /></span>
+                      <div class="tree-content">
+                        <div class="item-title-line">
+                          <span class="item-title-text"><MentionText :text="row.item.titleMentionText || row.item.title" /></span>
                           <span
                             v-if="childProgress.get(row.item.id)"
-                            class="pill slate pill-square tabular"
-                            style="font-size: 10px; padding: 0 5px"
+                            class="pill slate pill-square tabular child-progress-pill"
                           >
                             子项 {{ (childProgress.get(row.item.id)?.total ?? 0) + (childProgress.get(row.item.id)?.recurring ?? 0) }}
                             <template v-if="childProgress.get(row.item.id)?.total"> · 普通项 {{ childProgress.get(row.item.id)?.done }}/{{ childProgress.get(row.item.id)?.total }} 完成</template>
@@ -1994,8 +1934,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                           <button
                             v-if="row.item.type === '需求'"
                             type="button"
-                            class="text-btn"
-                            style="font-size: 11px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--accent-soft)"
+                            class="text-btn add-child-btn"
                             title="在该需求下直接内联新建下级子需求或任务（自动继承项目与合同模块）"
                             @click.stop="openInlineChildCreate(row.item)"
                           >
@@ -2004,8 +1943,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                           <button
                             v-else-if="!row.item.recurrence"
                             type="button"
-                            class="text-btn"
-                            style="font-size: 11px; color: var(--text-muted)"
+                            class="text-btn promote-req-btn"
                             title="一键将此任务升级为可继续拆解子项的「需求」"
                             @click.stop="promoteTaskToRequirement(row.item)"
                           >
@@ -2013,13 +1951,10 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                           </button>
                         </div>
 
-                        <div
-                          style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted)"
-                        >
+                        <div class="item-badges-line">
                           <span
                             v-if="row.ancestorBreadcrumb.length > 0"
-                            class="pill accent pill-square"
-                            style="cursor: pointer"
+                            class="pill accent pill-square clickable-pill"
                             :title="`上级需求：${row.ancestorBreadcrumb.map((p) => p.title).join(' / ')}（点击查看直接上级）`"
                             @click.stop="store.openInspector('item', row.ancestorBreadcrumb[row.ancestorBreadcrumb.length - 1].id)"
                           >
@@ -2046,8 +1981,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                           </span>
                           <span
                             v-if="(pendingMentionCountByItem.get(row.item.id) ?? 0) > 0"
-                            class="pill violet pill-square tabular"
-                            style="cursor: pointer"
+                            class="pill violet pill-square tabular clickable-pill"
                             title="点击查看关联的 @待办"
                             @click.stop="viewMode = 'mentions'; searchQuery = row.item.id"
                           >
@@ -2070,7 +2004,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       </div>
                     </div>
                   </td>
-                  <td style="white-space: nowrap">
+                  <td class="col-nowrap">
                     <span
                       class="pill pill-square"
                       :class="row.item.type === '需求' ? 'violet' : 'slate'"
@@ -2078,15 +2012,14 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       {{ row.item.recurrence ? '周期任务' : row.item.type }}
                     </span>
                   </td>
-                  <td style="white-space: nowrap; min-width: 108px" @click.stop>
-                    <div v-if="row.item.recurrence" style="font-size: 11.5px; color: var(--text-muted)">
+                  <td class="col-status" @click.stop>
+                    <div v-if="row.item.recurrence" class="cell-muted-sm">
                       {{ latestRecurringCompletion(row.item) ? `最近完成 ${latestRecurringCompletion(row.item)}` : '暂无完成记录' }}
                     </div>
                     <select
                       v-else
                       class="inline-status-select pill"
                       :class="pillTone(store.getStatusMeta(row.item.status).tone)"
-                      style="white-space: nowrap"
                       :value="row.item.status"
                       @change="handleStatusChange(row.item, $event)"
                     >
@@ -2095,79 +2028,62 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       </option>
                     </select>
                   </td>
-                  <td style="font-size: 12px; white-space: nowrap">
-                    <div style="font-weight: 500">
+                  <td class="cell-owner-col">
+                    <div class="owner-primary">
                       {{ store.getPerson(row.item.ownerId).name.split(' ')[0] || '—' }}
                     </div>
                     <div
                       v-if="getCoworkerSummary(row.item)"
-                      style="font-size: 10.5px; color: var(--text-muted); max-width: 155px; overflow: hidden; text-overflow: ellipsis"
+                      class="owner-coworkers"
                       :title="getCoworkerSummary(row.item)"
                     >
                       {{ getCoworkerSummary(row.item) }}
                     </div>
                   </td>
-                  <td class="tabular mono" style="font-size: 11.5px; white-space: nowrap">
+                  <td class="tabular mono cell-meta-col">
                     <div v-if="row.item.recurrence">
                       {{ row.item.recurrence.frequency === 'weekly' ? '每周' : '每月' }} · 从 {{ row.item.recurrence.startDate }} 开始
-                      <div v-if="row.item.recurrence.until" style="font-size: 10.5px; color: var(--text-muted)">截止 {{ row.item.recurrence.until }}</div>
+                      <div v-if="row.item.recurrence.until" class="row-subtext">截止 {{ row.item.recurrence.until }}</div>
                     </div>
                     <div
                       v-else
-                      :style="{
-                        color:
-                          getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'danger'
-                            ? 'var(--danger)'
-                            : getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'warn'
-                              ? 'var(--warn)'
-                              : getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'muted'
-                                ? 'var(--text-faint)'
-                                : 'var(--text-secondary)',
-                        fontWeight:
-                          getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'danger' ||
-                          getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'warn'
-                            ? 600
-                            : 400,
-                      }"
+                      :class="`tone-${getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone}`"
                     >
                       {{ getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).text }}
                     </div>
                     <div
                       v-if="!row.item.recurrence && isStrictYmdStr(row.item.nextFollowUpAt)"
-                      style="font-size: 10.5px; color: var(--text-muted)"
+                      class="row-subtext"
                     >
                       跟进 {{ row.item.nextFollowUpAt.slice(0, 10) }}
                     </div>
                   </td>
-                  <td class="tabular" style="font-size: 12px; white-space: nowrap">
+                  <td class="tabular cell-stale-col">
                     <span
                       v-if="isActiveItem(row.item) && getStaleDays(row.item) !== null"
-                      :style="{
-                        color:
-                          (getStaleDays(row.item) ?? 0) >= 14
-                            ? 'var(--danger)'
-                            : (getStaleDays(row.item) ?? 0) >= 5
-                              ? 'var(--warn)'
-                              : 'var(--text-muted)',
-                        fontWeight: (getStaleDays(row.item) ?? 0) >= 14 ? 650 : 400,
+                      :class="{
+                        'stale-danger': (getStaleDays(row.item) ?? 0) >= 14,
+                        'stale-warn': (getStaleDays(row.item) ?? 0) >= 5 && (getStaleDays(row.item) ?? 0) < 14,
+                        'stale-normal': (getStaleDays(row.item) ?? 0) < 5,
                       }"
                     >
                       {{ getStaleDays(row.item) }} 天
                     </span>
-                    <span v-else style="color: var(--text-faint)">—</span>
+                    <span v-else class="text-faint">—</span>
                   </td>
-                  <td class="mono tabular" style="font-size: 11.5px; white-space: nowrap">
+                  <td class="mono tabular cell-meta-col">
                     <div
-                      :style="{
-                        fontWeight: getItemHoursDisplay(row.item.id).secondaryText ? 600 : 400,
-                        color: getItemHoursDisplay(row.item.id).hasHours ? 'var(--text-primary)' : 'var(--text-faint)',
+                      :class="{
+                        'hours-bold': Boolean(getItemHoursDisplay(row.item.id).secondaryText),
+                        'hours-active': getItemHoursDisplay(row.item.id).hasHours,
+                        'text-faint': !getItemHoursDisplay(row.item.id).hasHours,
                       }"
                     >
                       {{ getItemHoursDisplay(row.item.id).primaryText }}
                     </div>
                     <div
                       v-if="getItemHoursDisplay(row.item.id).secondaryText"
-                      style="font-size: 10.5px; color: var(--text-muted)"
+                      class="row-subtext"
                     >
                       {{ getItemHoursDisplay(row.item.id).secondaryText }}
                     </div>
@@ -2175,17 +2091,16 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                 </tr>
 
                 <!-- Inline Child Creation Row -->
-                <tr v-if="inlineParentId === row.item.id" style="background: var(--bg-surface-2); cursor: default" @click.stop>
-                  <td colspan="8" style="padding: 8px 12px">
+                <tr v-if="inlineParentId === row.item.id" class="inline-child-row" @click.stop>
+                  <td colspan="8" class="inline-child-cell">
                     <div
-                      style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
+                      class="inline-child-form"
                       :style="{ paddingLeft: `${(row.depth + 1) * 18}px` }"
                     >
                       <span class="pill accent pill-square">挂载至 {{ row.item.id }}</span>
                       <select
                         v-model="inlineChildType"
-                        class="mini-select"
-                        style="height: 25px; font-size: 11.5px"
+                        class="mini-select inline-child-ctrl"
                         aria-label="子项类型"
                       >
                         <option value="任务">任务</option>
@@ -2193,8 +2108,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       </select>
                       <select
                         v-model="inlineChildOwnerId"
-                        class="mini-select"
-                        style="height: 25px; font-size: 11.5px; max-width: 132px"
+                        class="mini-select inline-child-ctrl inline-child-owner"
                         aria-label="子项负责人"
                       >
                         <optgroup label="内部人员">
@@ -2211,17 +2125,15 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       <input
                         v-model="inlineChildDueDate"
                         type="date"
-                        class="mini-input mono tabular"
-                        style="height: 25px; width: 128px; font-size: 11.5px"
+                        class="mini-input mono tabular inline-child-ctrl inline-child-date"
                         aria-label="子项截止日期（可选）"
                       />
-                      <div style="flex: 1 1 210px; min-width: 210px">
+                      <div class="inline-child-editor-wrap">
                         <MentionEditor
                           v-model="inlineChildTitle"
                           compact
                           rows="1"
-                          class="mini-input"
-                          style="height: 25px; min-height: 25px; padding-top: 2px; padding-bottom: 2px; font-size: 12px"
+                          class="mini-input inline-child-editor"
                           :placeholder="`输入「${row.item.title}」的下级子项标题（自动继承项目、合同与功能模块，支持 @人名）...`"
                           @keydown.enter.prevent="submitInlineChildCreate(row.item)"
                           @keydown.esc.prevent="inlineParentId = null"
@@ -2229,8 +2141,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       </div>
                       <button
                         type="button"
-                        class="btn-primary"
-                        style="height: 25px; font-size: 11.5px; padding: 0 9px"
+                        class="btn-primary btn-sm"
                         :disabled="!inlineChildTitle.trim()"
                         @click="submitInlineChildCreate(row.item)"
                       >
@@ -2238,8 +2149,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 25px; font-size: 11.5px; padding: 0 7px"
+                        class="btn-ghost btn-sm"
                         @click="inlineParentId = null"
                       >
                         取消
@@ -2257,20 +2167,20 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                 <td class="mono">{{ meeting.id }}</td>
                 <td class="cell-wrap">
                   <strong>{{ meeting.title }}</strong>
-                  <div v-if="meeting.summary" style="font-size: 10.5px; color: var(--text-muted)">{{ meeting.summary }}</div>
+                  <div v-if="meeting.summary" class="row-subtext">{{ meeting.summary }}</div>
                   <span v-if="store.getProject(meeting.projectId)" class="pill slate pill-square">{{ store.getProject(meeting.projectId)?.name }}</span>
                 </td>
                 <td><span class="pill violet pill-square">会议</span></td>
-                <td style="font-size: 11.5px">
+                <td class="cell-meta-sm">
                   {{ !(meeting.candidates ?? []).length ? '暂无行动项' : `${(meeting.candidates ?? []).filter(store.isMeetingCandidateUnresolved).length} 项未关闭` }}
                 </td>
                 <td>{{ (meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
-                <td class="mono" style="font-size: 11.5px">{{ meeting.date }}</td>
+                <td class="mono cell-meta-sm">{{ meeting.date }}</td>
                 <td>—</td><td>—</td>
               </tr>
             </template>
             <tr v-else-if="!recurringGroupCount">
-              <td colspan="8" style="text-align: center; padding: 28px; color: var(--text-muted)">
+              <td colspan="8" class="empty-table-cell">
                 当前筛选条件下暂无需求、任务或会议
               </td>
             </tr>
@@ -2281,11 +2191,8 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
 
     <!-- View Mode 2: Personal @Mention Todos -->
     <div v-else class="panel-card">
-      <div
-        class="panel-head"
-        style="padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap"
-      >
-        <div style="font-size: 11.5px; color: var(--text-secondary)">
+      <div class="panel-head">
+        <div class="mentions-head-hint">
           个人标记已处理仅完成本人待办，不会消除同任务其他人的待办，也不会自动将整个任务标为已完成。
         </div>
         <span class="pill slate pill-square tabular">
@@ -2297,12 +2204,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
         <table class="dense-table">
           <thead>
             <tr>
-              <th style="width: 82px; white-space: nowrap">处理状态</th>
-              <th style="white-space: nowrap">@人员</th>
-              <th style="white-space: nowrap">来源类型</th>
+              <th class="col-mention-status">处理状态</th>
+              <th class="col-nowrap">@人员</th>
+              <th class="col-nowrap">来源类型</th>
               <th class="cell-wrap">待办内容</th>
-              <th style="white-space: nowrap">截止日期</th>
-              <th style="white-space: nowrap">关联事项 / 会议与操作</th>
+              <th class="col-nowrap">截止日期</th>
+              <th class="col-nowrap">关联事项 / 会议与操作</th>
             </tr>
           </thead>
           <tbody>
@@ -2310,49 +2217,41 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
               <tr
                 v-for="todo in filteredMentionTodos"
                 :key="todo.id"
-                style="cursor: default"
-                :style="todo.status === 'done' ? { opacity: 0.68 } : {}"
+                class="mention-row"
+                :class="{ 'is-done': todo.status === 'done' }"
               >
-                <td style="white-space: nowrap">
+                <td class="col-nowrap">
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; padding: 0 8px; font-size: 11px"
-                    :style="
-                      todo.status === 'done'
-                        ? { borderColor: 'var(--ok)', color: 'var(--ok)', background: 'var(--ok-soft)' }
-                        : {}
-                    "
+                    class="btn-secondary btn-xs"
+                    :class="{ 'is-done-btn': todo.status === 'done' }"
                     @click="store.toggleMentionTodo(todo.id)"
                   >
                     <Check :size="11" />
                     <span>{{ todo.status === 'done' ? '已处理' : '待处理' }}</span>
                   </button>
                 </td>
-                <td style="white-space: nowrap; font-weight: 550">
+                <td class="col-nowrap mention-person-cell">
                   <span>@{{ store.getPerson(todo.personId).name.split(' ')[0] }}</span>
                   <span
                     v-if="store.getPerson(todo.personId).external"
-                    class="pill slate pill-square"
-                    style="margin-left: 4px; font-size: 10px"
+                    class="pill slate pill-square mention-ext-pill"
                   >
                     外部
                   </span>
                 </td>
-                <td style="white-space: nowrap">
+                <td class="col-nowrap">
                   <span class="pill pill-square" :class="getMentionSourceLabel(todo).tone">
                     {{ getMentionSourceLabel(todo).label }}
                   </span>
                 </td>
                 <td class="cell-wrap">
-                  <div
-                    :style="todo.status === 'done' ? { textDecoration: 'line-through', color: 'var(--text-muted)' } : {}"
-                  >
+                  <div :class="{ 'mention-done-text': todo.status === 'done' }">
                     <MentionText :text="todo.text" />
                   </div>
                   <div
                     v-if="store.getProject(todo.projectId)"
-                    style="margin-top: 3px; display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted)"
+                    class="mention-project-row"
                   >
                     <span class="pill slate pill-square">
                       {{ store.getProject(todo.projectId)?.name }}
@@ -2360,29 +2259,15 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                     <span v-if="todo.completedAt">完成于 {{ todo.completedAt }}</span>
                   </div>
                 </td>
-                <td class="mono tabular" style="font-size: 11.5px; white-space: nowrap">
+                <td class="mono tabular cell-meta-col">
                   <span
-                    :style="{
-                      color:
-                        getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone === 'danger'
-                          ? 'var(--danger)'
-                          : getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone === 'warn'
-                            ? 'var(--warn)'
-                            : getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone === 'muted'
-                              ? 'var(--text-faint)'
-                              : 'var(--text-secondary)',
-                      fontWeight:
-                        getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone === 'danger' ||
-                        getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone === 'warn'
-                          ? 600
-                          : 400,
-                    }"
+                    :class="`tone-${getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone}`"
                   >
                     {{ getDueDateDisplay(todo.dueDate, todo.status === 'pending').text }}
                   </span>
                 </td>
-                <td style="white-space: nowrap">
-                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <td class="col-nowrap">
+                  <div class="mention-links-row">
                     <button
                       v-if="getMentionTargetItem(todo)"
                       type="button"
@@ -2395,8 +2280,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                     <button
                       v-if="todo.meetingId"
                       type="button"
-                      class="text-btn"
-                      style="color: var(--text-secondary)"
+                      class="text-btn mention-meeting-btn"
                       :title="`查看关联会议：${getMentionMeetingTitle(todo)}`"
                       @click="store.openMeeting(todo.meetingId!)"
                     >
@@ -2408,8 +2292,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                     <button
                       v-if="['meeting', 'note', 'risk', 'signal'].includes(todo.sourceKind) && !todo.targetItemId"
                       type="button"
-                      class="btn-primary"
-                      style="height: 23px; font-size: 11px; padding: 0 8px"
+                      class="btn-primary btn-xs"
                       @click="store.promoteMentionTodoToTask(todo.id)"
                     >
                       转为正式任务
@@ -2419,7 +2302,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
               </tr>
             </template>
             <tr v-else>
-              <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted)">
+              <td colspan="6" class="empty-table-cell">
                 当前筛选条件下暂无历史 @待办
               </td>
             </tr>
@@ -2437,6 +2320,626 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
 </template>
 
 <style scoped>
+.accent-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.items-view-tabs {
+  margin-left: 4px;
+}
+
+.btn-secondary.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.btn-secondary.is-danger-active {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+/* Filter bar */
+.items-filter-group {
+  flex: 1 1 auto;
+}
+
+.filter-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 220px;
+  max-width: 320px;
+}
+
+.filter-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.filter-search-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+/* Context Strip (members & time window) */
+.items-context-strip {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.items-context-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.items-context-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.items-context-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
+.member-chip {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  height: 25px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.member-chip.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.member-ext-tag {
+  color: var(--text-muted);
+}
+
+.items-date-input {
+  width: 134px;
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.items-custom-tilde {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Status & Saved Views Row */
+.items-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.saved-views-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.saved-view-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.saved-view-remove {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.saved-view-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.saved-view-input {
+  width: 128px;
+  height: 24px;
+  font-size: 11px;
+}
+
+/* Batch Worklog Drawer */
+.batch-drawer-close {
+  width: 24px;
+  height: 24px;
+}
+
+.batch-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-person-select {
+  min-width: 118px;
+}
+
+.batch-project-select {
+  min-width: 165px;
+}
+
+.batch-item-select {
+  min-width: 210px;
+  max-width: 300px;
+}
+
+.batch-hours-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.batch-hours-input {
+  width: 92px;
+}
+
+.batch-hours-unit {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.batch-note-input {
+  flex: 1 1 220px;
+  min-width: 220px;
+}
+
+.batch-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.batch-sync-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.batch-sync-hint {
+  color: var(--text-muted);
+}
+
+/* Ledger Head & Quick-Create Bar */
+.items-ledger-head {
+  padding: 9px 12px;
+}
+
+.quick-create-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.quick-create-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.quick-create-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quick-create-ctrl {
+  height: 28px;
+  font-size: 12px;
+}
+
+.quick-create-module {
+  min-width: 190px;
+  max-width: 260px;
+}
+
+.quick-create-project {
+  min-width: 140px;
+  max-width: 190px;
+}
+
+.quick-create-owner {
+  min-width: 124px;
+  max-width: 160px;
+}
+
+.quick-create-date {
+  width: 138px;
+}
+
+.quick-create-time {
+  width: 122px;
+}
+
+.quick-create-summary {
+  flex: 1 1 200px;
+  min-width: 180px;
+}
+
+.quick-create-editor-wrap {
+  flex: 1 1 280px;
+  min-width: 220px;
+}
+
+.quick-create-editor-wrap :deep(.inline-add-input) {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.quick-create-editor-wrap :deep(.inline-add-input:focus) {
+  border-color: var(--border-focus);
+}
+
+.quick-create-submit {
+  height: 30px;
+  padding: 0 14px;
+}
+
+/* Table Columns & Hierarchy Cells */
+.col-id {
+  width: 78px;
+  white-space: nowrap;
+}
+
+.col-nowrap {
+  white-space: nowrap;
+}
+
+.col-status {
+  white-space: nowrap;
+  min-width: 108px;
+}
+
+.col-mention-status {
+  width: 82px;
+  white-space: nowrap;
+}
+
+.cell-id-col {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cell-meta-sm {
+  font-size: 11.5px;
+}
+
+.cell-muted-sm {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.row-subtext {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.tree-title-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.tree-connector {
+  display: inline-block;
+  width: 10px;
+  height: 12px;
+  border-left: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  border-bottom-left-radius: 2px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.tree-toggle-btn {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.tree-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.item-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+}
+
+.item-title-text {
+  font-weight: 600;
+}
+
+.child-progress-pill {
+  font-size: 10px;
+  padding: 0 5px;
+}
+
+.add-child-btn {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+}
+
+.promote-req-btn {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.item-badges-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.clickable-pill {
+  cursor: pointer;
+}
+
+.cell-owner-col {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.owner-primary {
+  font-weight: 500;
+}
+
+.owner-coworkers {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cell-meta-col {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.cell-stale-col {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tone-danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tone-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.tone-normal {
+  color: var(--text-secondary);
+}
+
+.tone-muted,
+.text-faint {
+  color: var(--text-faint);
+}
+
+.stale-danger {
+  color: var(--danger);
+  font-weight: 650;
+}
+
+.stale-warn {
+  color: var(--warn);
+}
+
+.stale-normal {
+  color: var(--text-muted);
+}
+
+.hours-bold {
+  font-weight: 600;
+}
+
+.hours-active {
+  color: var(--text-primary);
+}
+
+/* Inline Child Row */
+.inline-child-row,
+.inline-child-row:hover {
+  background: var(--bg-surface-2);
+  cursor: default;
+}
+
+.inline-child-cell {
+  padding: 8px 12px;
+}
+
+.inline-child-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inline-child-ctrl {
+  height: 25px;
+  font-size: 11.5px;
+}
+
+.inline-child-owner {
+  max-width: 132px;
+}
+
+.inline-child-date {
+  width: 128px;
+}
+
+.inline-child-editor-wrap {
+  flex: 1 1 210px;
+  min-width: 210px;
+}
+
+.inline-child-editor {
+  height: 25px;
+  min-height: 25px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  font-size: 12px;
+}
+
+/* Mentions View */
+.mentions-head-hint {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.mention-row {
+  cursor: default;
+}
+
+.mention-row.is-done {
+  opacity: 0.68;
+}
+
+.btn-secondary.is-done-btn {
+  border-color: var(--ok);
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.mention-person-cell {
+  font-weight: 550;
+}
+
+.mention-ext-pill {
+  margin-left: 4px;
+  font-size: 10px;
+}
+
+.mention-done-text {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.mention-project-row {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mention-links-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mention-meeting-btn {
+  color: var(--text-secondary);
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 28px;
+  color: var(--text-muted);
+}
+
+.recurring-group-heading td {
+  background: var(--bg-shell);
+  padding: 6px 10px;
+}
+
+.recurring-group-heading .text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recurring-group-row td {
+  background: var(--bg-surface-2);
+}
+
+.single-meeting-row td:first-child {
+  border-left: 2px solid var(--violet);
+}
+
 .hierarchy-parent:not(.selected) { background: var(--bg-surface-2); }
 .hierarchy-child:not(.selected) td:first-child { border-left: 2px solid var(--border-hairline); }
 .item-pin { width: 19px; height: 19px; vertical-align: middle; color: var(--text-muted); opacity: .45; }

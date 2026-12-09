@@ -1221,7 +1221,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
         <span class="panel-title">新建会议（纪要和本地资料均可选）</span>
         <button type="button" class="text-btn" @click="requestCloseCreateForm">关闭</button>
       </div>
-      <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px">
+      <div class="panel-body padded meeting-form-body">
         <div class="form-grid-2">
           <div class="field-group">
             <label class="field-label" for="mtg-title">会议主题 *</label>
@@ -1248,20 +1248,18 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
         <div class="form-grid-2">
           <div class="field-group">
             <label class="field-label" for="mtg-date">会议日期与时间</label>
-            <div style="display: flex; gap: 6px; align-items: center">
+            <div class="meeting-inline-row">
               <input
                 id="mtg-date"
                 v-model="newMeetingDate"
                 type="date"
-                class="field-input mono tabular"
-                style="flex: 1"
+                class="field-input mono tabular meeting-flex-1"
                 required
               />
               <input
                 v-model="newMeetingTime"
                 type="time"
-                class="field-input mono tabular"
-                style="width: 112px"
+                class="field-input mono tabular meeting-create-time"
                 aria-label="会议时间（可选）"
                 title="可选会议开始时间"
               />
@@ -1297,13 +1295,12 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
         <div class="field-group">
           <label class="field-label" for="mtg-audio">关联本地录音 / 录屏 / 文档路径（可选）</label>
-          <div style="display: flex; gap: 6px; align-items: center">
+          <div class="meeting-inline-row">
             <input
               id="mtg-audio"
               v-model="newAudioFile"
               type="text"
-              class="field-input mono"
-              style="flex: 1"
+              class="field-input mono meeting-flex-1"
               placeholder="点击右侧按钮选取本地录音、录屏或附件..."
             />
             <button type="button" class="btn-secondary" @click="pickAudioOrDocFile">
@@ -1324,7 +1321,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           />
         </div>
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
+        <div class="meeting-form-actions">
           <button type="button" class="btn-secondary" @click="requestCloseCreateForm">取消</button>
           <button type="submit" class="btn-primary" :disabled="!newTitle.trim()">
             保存会议
@@ -1335,17 +1332,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
     <!-- Empty State -->
     <div v-if="scopedMeetings.length === 0" class="panel-card">
-      <div
-        class="panel-body padded"
-        style="padding: 40px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px"
-      >
-        <div style="font-size: 14px; font-weight: 650">
+      <div class="panel-body padded meeting-empty-state">
+        <div class="meeting-empty-title">
           {{ selectedProjectFilter === 'ALL' ? '尚无会议纪要记录' : '当前筛选项目下暂无会议记录' }}
         </div>
-        <div style="font-size: 12px; color: var(--text-muted); max-width: 460px">
+        <div class="meeting-empty-desc">
           记录项目周例会、评审会或甲方沟通会，可挂接本地录音/录屏视频直接内嵌播放，并将待确认行动项一键写入事项台账。
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center">
+        <div class="meeting-empty-actions">
           <button
             v-if="selectedProjectFilter !== 'ALL'"
             type="button"
@@ -1363,7 +1357,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
     </div>
 
     <!-- Split Meeting Workspace -->
-    <div v-else class="meeting-layout">
+    <div v-else class="meeting-layout" :class="{ 'inspector-open': Boolean(store.inspector) }">
       <!-- Left: Meeting List Card -->
       <div class="meeting-list-card">
         <div class="panel-head">
@@ -1376,13 +1370,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           :class="{ active: currentMeeting?.id === m.id }"
           @click="selectMeeting(m.id)"
         >
-          <div style="font-weight: 600; font-size: 12.5px; margin-bottom: 3px">
+          <div class="meeting-list-title">
             {{ m.title }}
           </div>
-          <div
-            style="display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--text-muted)"
-          >
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+          <div class="meeting-list-meta">
+            <span class="meeting-list-sub">
               {{ m.date.slice(0, 10) }} · {{ store.getProject(m.projectId)?.name || '未归属项目' }}
             </span>
             <span v-if="unresolvedCount(m) > 0" class="pill warn tabular">
@@ -1395,39 +1387,35 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
       </div>
 
       <!-- Right: Active Meeting Detail Workspace -->
-      <div v-if="currentMeeting" style="display: flex; flex-direction: column; gap: 12px">
-        <div class="panel-card" style="margin-bottom: 0">
+      <div v-if="currentMeeting" class="meeting-detail-col">
+        <div class="panel-card meeting-card-flush">
           <div class="panel-head">
             <div>
-              <div style="font-size: 15px; font-weight: 680">{{ currentMeeting.title }} <span v-if="currentMeeting.cancelledOccurrence" class="pill warn">已取消，本次记录已保留</span><span v-else-if="currentMeeting.cancelledSeries" class="pill warn">系列已停止，历史已保留</span></div>
-              <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+              <div class="meeting-detail-title">{{ currentMeeting.title }} <span v-if="currentMeeting.cancelledOccurrence" class="pill warn">已取消，本次记录已保留</span><span v-else-if="currentMeeting.cancelledSeries" class="pill warn">系列已停止，历史已保留</span></div>
+              <div class="meeting-detail-meta">
                 <template v-if="editingDateMeetingId === currentMeeting.id">
                   <input
                     v-model="editMeetingDateDraft"
                     type="date"
-                    class="mini-input mono tabular"
-                    style="height: 22px; font-size: 11px; width: 126px"
+                    class="mini-input mono tabular meeting-resched-date"
                     aria-label="修改实际会议日期"
                   />
                   <input
                     v-model="editMeetingTimeDraft"
                     type="time"
-                    class="mini-input mono tabular"
-                    style="height: 22px; font-size: 11px; width: 92px"
+                    class="mini-input mono tabular meeting-resched-time"
                     aria-label="修改实际会议时间"
                   />
                   <button
                     type="button"
-                    class="btn-primary"
-                    style="height: 22px; padding: 0 7px; font-size: 11px"
+                    class="btn-primary btn-sm"
                     @click="saveEditMeetingDate(currentMeeting.id)"
                   >
                     保存
                   </button>
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 22px; padding: 0 6px; font-size: 11px"
+                    class="btn-ghost btn-sm"
                     @click="editingDateMeetingId = null"
                   >
                     取消
@@ -1435,8 +1423,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 </template>
                 <template v-else>
                   <span
-                    class="tabular"
-                    style="cursor: pointer; text-decoration: underline dotted"
+                    class="tabular meeting-date-trigger"
                     title="点击修改实际会议日期（不影响记录创建时间）"
                     @click="startEditMeetingDate(currentMeeting)"
                   >
@@ -1444,7 +1431,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   </span>
                   <span
                     v-if="currentMeeting.createdAt && currentMeeting.createdAt !== currentMeeting.date"
-                    style="font-size: 10.5px; color: var(--text-faint)"
+                    class="meeting-created-at"
                   >
                     (录入于 {{ currentMeeting.createdAt }})
                   </span>
@@ -1456,15 +1443,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   <span
                     v-for="pid in currentMeeting.relatedProjectIds"
                     :key="pid"
-                    class="pill slate pill-square"
-                    style="margin-left: 3px"
+                    class="pill slate pill-square meeting-related-pill"
                   >
                     {{ store.getProject(pid)?.name || pid }}
                   </span>
                 </template>
               </div>
             </div>
-            <div style="display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap">
+            <div class="meeting-head-actions">
               <button
                 v-if="editMetadataId !== currentMeeting.id"
                 type="button"
@@ -1486,8 +1472,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <button
                 v-if="!currentMeeting.cancelledOccurrence && !currentMeeting.cancelledSeries"
                 type="button"
-                class="btn-ghost"
-                style="color: var(--danger)"
+                class="btn-ghost meeting-delete-btn"
                 title="删除当前会议"
                 aria-label="删除当前会议"
                 @click="confirmDeleteMeeting(currentMeeting)"
@@ -1498,21 +1483,21 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             </div>
           </div>
 
-          <form v-if="editMetadataId === currentMeeting.id" class="panel-body padded" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center" @submit.prevent="saveMetadata(currentMeeting)">
-            <input v-model="editTitle" class="mini-input" aria-label="编辑会议主题" required />
-            <input v-model="editLocation" class="mini-input" aria-label="编辑会议地点" placeholder="地点" />
-            <MentionEditor v-model="editSummary" class="mini-input" aria-label="编辑会议摘要" placeholder="会前背景、议题或提醒（可选）" :rows="2" style="flex: 1; min-width: 180px" />
+          <form v-if="editMetadataId === currentMeeting.id" class="panel-body padded meeting-edit-meta-form" @submit.prevent="saveMetadata(currentMeeting)">
+            <input v-model="editTitle" class="mini-input meeting-edit-meta-input" aria-label="编辑会议主题" required />
+            <input v-model="editLocation" class="mini-input meeting-edit-meta-input" aria-label="编辑会议地点" placeholder="地点" />
+            <MentionEditor v-model="editSummary" class="mini-input meeting-edit-meta-summary" aria-label="编辑会议摘要" placeholder="会前背景、议题或提醒（可选）" :rows="2" />
             <template v-if="!currentMeeting.seriesId">
-              <select v-model="editFrequency" class="mini-select" aria-label="编辑重复频率">
+              <select v-model="editFrequency" class="mini-select meeting-edit-meta-freq" aria-label="编辑重复频率">
                 <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
               </select>
-              <input v-if="editFrequency" v-model="editUntil" type="date" class="mini-input" aria-label="编辑重复结束日期" :min="currentMeeting.date.slice(0, 10)" />
+              <input v-if="editFrequency" v-model="editUntil" type="date" class="mini-input meeting-edit-meta-until" aria-label="编辑重复结束日期" :min="currentMeeting.date.slice(0, 10)" />
             </template>
             <button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="cancelMetadata">取消</button>
           </form>
 
-          <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 12px">
-            <div v-if="currentMeeting.summary" class="meeting-feature-hint" style="white-space: pre-wrap; overflow-wrap: anywhere"><strong>会议摘要：</strong><MentionText :text="currentMeeting.summary" /></div>
+          <div class="panel-body padded meeting-detail-body">
+            <div v-if="currentMeeting.summary" class="meeting-feature-hint meeting-summary-block"><strong>会议摘要：</strong><MentionText :text="currentMeeting.summary" /></div>
             <!-- Embedded Audio & Screen-Recording Video Player Section -->
             <div>
               <div class="section-block-title">
@@ -1526,30 +1511,25 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   :key="m.id"
                   class="media-player-card"
                 >
-                  <div
-                    style="display: flex; align-items: center; justify-content: space-between; gap: 8px"
-                  >
-                    <div
-                      style="display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1"
-                    >
+                  <div class="media-card-head">
+                    <div class="media-card-info">
                       <Video
                         v-if="m.kind === 'video'"
                         :size="15"
-                        style="color: var(--violet); flex-shrink: 0"
+                        class="media-icon-video"
                       />
                       <Volume2
                         v-else-if="m.kind === 'audio'"
                         :size="15"
-                        style="color: var(--accent); flex-shrink: 0"
+                        class="media-icon-audio"
                       />
                       <FileText
                         v-else
                         :size="15"
-                        style="color: var(--text-secondary); flex-shrink: 0"
+                        class="media-icon-doc"
                       />
                       <span
-                        class="mono"
-                        style="font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                        class="mono media-card-name"
                         :title="m.path"
                       >
                         {{ m.name }}
@@ -1559,8 +1539,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       </span>
                       <span
                         v-if="m.size"
-                        class="tabular"
-                        style="font-size: 11px; color: var(--text-muted); flex-shrink: 0"
+                        class="tabular media-card-size"
                       >
                         {{ m.size }}
                       </span>
@@ -1613,11 +1592,10 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   />
                   <div
                     v-else
-                    style="margin-top: 6px; font-size: 11.5px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 8px"
+                    class="media-doc-path-row"
                   >
                     <span
-                      class="mono"
-                      style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                      class="mono media-doc-path"
                       :title="m.path"
                     >
                       {{ m.path || '示例文件，尚未关联本地路径' }}
@@ -1637,18 +1615,16 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <div
                 v-else
                 class="audio-bar"
-                style="justify-content: space-between; flex-wrap: wrap"
               >
-                <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1">
-                  <FileAudio :size="15" style="color: var(--text-muted); flex-shrink: 0" />
-                  <span style="font-size: 12px; color: var(--text-muted)">
+                <div class="audio-bar-lead">
+                  <FileAudio :size="15" class="audio-bar-icon" />
+                  <span class="audio-bar-hint">
                     暂未关联本地录音或录屏视频（支持 mp4 / mov / webm / m4a / mp3 / wav 直接内嵌播放）
                   </span>
                 </div>
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 26px; font-size: 11.5px"
+                  class="btn-secondary btn-sm"
                   @click="addMediaFilesToActiveMeeting"
                 >
                   <Video :size="12" />
@@ -1658,15 +1634,12 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             </div>
 
             <!-- Attendees -->
-            <div
-              style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px"
-            >
-              <span style="color: var(--text-muted)">参会与提及人员：</span>
+            <div class="meeting-attendees-bar">
+              <span class="meeting-attendees-label">参会与提及人员：</span>
               <span
                 v-for="uid in currentMeeting.attendees"
                 :key="uid"
-                class="mention-tag"
-                style="gap: 4px"
+                class="mention-tag meeting-attendee-tag"
                 :title="store.getPerson(uid).archived ? '已停用成员（历史保留）' : '点击查看人员详情'"
               >
                 <span @click="store.openInspector('person', uid)">
@@ -1677,7 +1650,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   type="button"
                   title="移除参会人"
                   aria-label="移除参会人"
-                  style="border: none; background: transparent; padding: 0 1px; font-size: 11px; line-height: 1; color: inherit; opacity: 0.75; cursor: pointer"
+                  class="meeting-attendee-remove"
                   @click.stop="handleRemoveAttendee(uid)"
                 >
                   ×
@@ -1686,8 +1659,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <select
                 v-if="availableAttendeeInternal.length > 0 || availableAttendeeExternal.length > 0"
                 v-model="attendeeToAdd"
-                class="mini-select"
-                style="height: 22px; font-size: 11px; max-width: 148px"
+                class="mini-select meeting-attendee-select"
                 aria-label="新增参会人"
                 @change="handleAddAttendee"
               >
@@ -1703,7 +1675,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   </option>
                 </optgroup>
               </select>
-              <input v-model="temporaryAttendeeName" class="mini-input" style="width: 145px; height: 24px" placeholder="姓名后按 Enter" aria-label="临时参会人姓名" @keydown.enter.prevent="addTemporaryAttendee" />
+              <input v-model="temporaryAttendeeName" class="mini-input meeting-temp-attendee-input" placeholder="姓名后按 Enter" aria-label="临时参会人姓名" @keydown.enter.prevent="addTemporaryAttendee" />
               <button type="button" class="text-btn" :disabled="!temporaryAttendeeName.trim()" @click="addTemporaryAttendee">加入会议</button>
             </div>
 
@@ -1739,24 +1711,22 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             <div
               id="meeting-panel-transcript"
               v-show="activeMeetingDetailTab === 'transcript'"
-              class="section-block"
+              class="section-block meeting-transcript-panel"
               role="tabpanel"
               aria-labelledby="meeting-tab-transcript"
-              style="background: var(--bg-surface-2); display: flex; flex-direction: column; gap: 8px"
             >
-              <div class="section-block-title" style="margin-bottom: 0; flex-wrap: wrap; gap: 8px">
+              <div class="section-block-title meeting-block-head-tight">
                 <span>会议转写</span>
-                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                <div class="meeting-block-actions">
                   <span
-                    style="font-size: 11px"
-                    :style="{ color: transcriptDirty || transcriptSaveFailed ? 'var(--warn)' : 'var(--text-muted)' }"
+                    class="meeting-transcript-status"
+                    :class="{ 'is-warn': transcriptDirty || transcriptSaveFailed }"
                   >
                     {{ transcriptConflict ? '● 本地草稿待核对' : transcriptDirty ? '● 未保存（失焦自动保存）' : transcriptSaving ? '正在保存（草稿已暂存）' : transcriptSaveFailed ? '保存失败，草稿已保留' : '✓ 失焦自动持久化' }}
                   </span>
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary meeting-mini-btn"
                     :disabled="(!transcriptDirty && !transcriptSaveFailed) || transcriptSaving"
                     @click="saveTranscriptDraft"
                   >
@@ -1766,8 +1736,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   <span class="pill slate">自动转写暂未开放</span>
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px; opacity: 0.6; cursor: not-allowed"
+                    class="btn-secondary meeting-mini-btn meeting-disabled-btn"
                     disabled
                     title="自动转写功能暂未开放"
                   >
@@ -1786,14 +1755,13 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <MentionEditor
                 v-model="transcriptDraft"
                 rows="4"
-                class="field-textarea mono"
-                style="font-size: 12px; line-height: 1.6; resize: vertical"
+                class="field-textarea mono meeting-transcript-editor"
                 placeholder="在这里手工粘贴或编辑会议录音逐字稿..."
                 aria-label="会议逐字稿手工编辑与 AI 转写预留区"
                 @change="autoSaveTranscriptDraft"
                 @blur="autoSaveTranscriptDraft"
               />
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap">
+              <div class="meeting-transcript-foot">
                 <span>支持在此直接补充或修正逐字稿文本，作为后续结构化纪要与行动项提取的原始依据。</span>
                 <span class="mono tabular">{{ transcriptDraft.length }} 字</span>
               </div>
@@ -1804,16 +1772,13 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               v-show="activeMeetingDetailTab === 'summary'"
               role="tabpanel"
               aria-labelledby="meeting-tab-summary"
-              style="display: flex; flex-direction: column; gap: 12px"
+              class="meeting-summary-tab-panel"
             >
             <div class="meeting-feature-hint">AI 自动生成纪要暂未开放，下面保留已记录的会议纪要和行动项。</div>
 
             <!-- Candidate Action Items Block (AI / Manual Confirmation Queue) -->
-            <div
-              class="section-block"
-              style="border-color: rgba(124, 58, 237, 0.3); background: var(--violet-soft)"
-            >
-              <div class="section-block-title" style="color: var(--violet)">
+            <div class="section-block meeting-candidates-block">
+              <div class="section-block-title meeting-candidates-title">
                 <span>
                   ✦ 会议待确认与未关闭行动项（共 {{ currentMeeting.candidates.length }} 项 · {{ unresolvedCount(currentMeeting) }} 项未关闭）
                 </span>
@@ -1821,19 +1786,17 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
               <div
                 v-if="currentMeeting.candidates.length > 0"
-                style="display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px"
+                class="meeting-candidates-list"
               >
                 <div
                   v-for="cand in currentMeeting.candidates"
                   :key="cand.id"
-                  style="display: flex; flex-direction: column; gap: 6px; background: var(--bg-surface); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-hairline)"
+                  class="meeting-candidate-card"
                 >
-                  <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">
-                    <div style="font-size: 12px; min-width: 0; flex: 1">
-                      <div style="font-weight: 500; line-height: 1.45"><MentionText :text="cand.text" /></div>
-                      <div
-                        style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
-                      >
+                  <div class="meeting-candidate-top">
+                    <div class="meeting-candidate-main">
+                      <div class="meeting-candidate-text"><MentionText :text="cand.text" /></div>
+                      <div class="meeting-candidate-meta">
                         <span
                           class="mention-tag"
                           @click="store.openInspector('person', cand.ownerId)"
@@ -1846,7 +1809,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         <template v-if="cand.confirmed && cand.targetItemId">
                           <template v-if="getLinkedWorkItem(cand.targetItemId)">
                             <span
-                              style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; cursor: pointer"
+                              class="meeting-linked-item-wrap"
                               title="点击一键打开关联需求/任务详情检查器"
                               @click="store.openInspector('item', cand.targetItemId)"
                             >
@@ -1883,12 +1846,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       </div>
                     </div>
 
-                    <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px">
+                    <div class="meeting-candidate-cta">
                       <button
                         v-if="cand.confirmed && cand.targetItemId && getLinkedWorkItem(cand.targetItemId)"
                         type="button"
-                        class="btn-secondary"
-                        style="height: 24px; font-size: 11px; padding: 0 8px"
+                        class="btn-secondary meeting-mini-btn"
                         @click="store.openInspector('item', cand.targetItemId)"
                       >
                         打开详情
@@ -1896,8 +1858,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       <button
                         v-else-if="!cand.confirmed"
                         type="button"
-                        class="btn-primary"
-                        style="height: 24px; font-size: 11px"
+                        class="btn-primary meeting-mini-btn"
                         :disabled="cand.mode === 'append' && !cand.targetItemId"
                         @click="
                           store.confirmMeetingCandidate(
@@ -1921,12 +1882,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   <!-- Pre-Confirmation Attribute Configuration -->
                   <div
                     v-if="!cand.confirmed"
-                    style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 6px; border-top: 1px dashed var(--border-hairline)"
+                    class="meeting-cand-config-row"
                   >
                     <select
                       :value="cand.mode"
-                      class="mini-select"
-                      style="height: 24px; font-size: 11px"
+                      class="mini-select meeting-cand-ctrl"
                       aria-label="处理方式"
                       @change="onCandidateModeChange(currentMeeting.id, cand, $event)"
                     >
@@ -1937,8 +1897,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <select
                       v-if="cand.mode !== 'append'"
                       :value="cand.itemType === '需求' ? '需求' : '任务'"
-                      class="mini-select"
-                      style="height: 24px; font-size: 11px"
+                      class="mini-select meeting-cand-ctrl"
                       aria-label="生成类型"
                       @change="onCandidateTypeChange(currentMeeting.id, cand.id, $event)"
                     >
@@ -1948,8 +1907,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
                     <select
                       :value="cand.ownerId"
-                      class="mini-select"
-                      style="height: 24px; font-size: 11px; max-width: 132px"
+                      class="mini-select meeting-cand-ctrl meeting-cand-owner"
                       aria-label="选择行动项责任人"
                       @change="onCandidateOwnerChange(currentMeeting.id, cand.id, $event)"
                     >
@@ -1975,8 +1933,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <template v-if="cand.mode === 'append'">
                       <select
                         :value="cand.targetItemId || ''"
-                        class="mini-select"
-                        style="height: 24px; font-size: 11px; max-width: 240px"
+                        class="mini-select meeting-cand-ctrl meeting-cand-target"
                         aria-label="选择要追加推进的已有需求或任务"
                         @change="onCandidateTargetItemChange(currentMeeting.id, cand.id, $event)"
                       >
@@ -1993,8 +1950,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <template v-else>
                       <select
                         :value="resolvedCandidateProjectId(cand)"
-                        class="mini-select"
-                        style="height: 24px; font-size: 11px; max-width: 148px"
+                        class="mini-select meeting-cand-ctrl meeting-cand-project"
                         aria-label="选择候选行动项归属项目"
                         @change="onCandidateProjectChange(currentMeeting.id, cand.id, $event)"
                       >
@@ -2015,8 +1971,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
                       <input
                         type="date"
-                        class="mini-input mono tabular"
-                        style="width: 118px; height: 24px; font-size: 11px; padding: 0 5px"
+                        class="mini-input mono tabular meeting-cand-ctrl meeting-cand-due"
                         :value="cand.dueDate || ''"
                         title="截止日期（可空）"
                         aria-label="行动项截止日期"
@@ -2025,8 +1980,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
                       <select
                         :value="cand.parentId || ''"
-                        class="mini-select"
-                        style="height: 24px; font-size: 11px; max-width: 170px"
+                        class="mini-select meeting-cand-ctrl meeting-cand-parent"
                         aria-label="所属上级需求（可选）"
                         @change="onCandidateParentChange(currentMeeting.id, cand.id, $event)"
                       >
@@ -2042,8 +1996,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
                       <select
                         :value="cand.contractModuleId || ''"
-                        class="mini-select"
-                        style="height: 24px; font-size: 11px; max-width: 170px"
+                        class="mini-select meeting-cand-ctrl meeting-cand-module"
                         aria-label="合同功能模块（可选）"
                         @change="onCandidateContractModuleChange(currentMeeting.id, cand.id, $event)"
                       >
@@ -2064,7 +2017,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               </div>
               <div
                 v-else
-                style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px"
+                class="meeting-cand-empty"
               >
                 当前会议暂无待确认行动项，可在下方快速录入并指派责任人。
               </div>
@@ -2077,13 +2030,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   @keydown.meta.enter.prevent="submitCandidate"
                   @keydown.ctrl.enter.prevent="submitCandidate"
                 />
-                <div
-                  style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap"
-                >
-                  <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+                <div class="meeting-composer-foot">
+                  <div class="meeting-composer-controls">
                     <select
                       v-model="candTargetItemId"
-                      class="mini-select"
+                      class="mini-select meeting-composer-target"
                       aria-label="关联已有事项"
                     >
                       <option value="">确认后：生成新工作项</option>
@@ -2107,7 +2058,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <select
                       v-if="!candTargetItemId"
                       v-model="candProjectId"
-                      class="mini-select"
+                      class="mini-select meeting-composer-project"
                       aria-label="行动项归属项目"
                     >
                       <option value="">未指定项目</option>
@@ -2121,7 +2072,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         项目：{{ store.getProject(candProjectId)?.name }}（已归档）
                       </option>
                     </select>
-                    <select v-model="candOwnerId" class="mini-select" aria-label="行动项责任人">
+                    <select v-model="candOwnerId" class="mini-select meeting-composer-owner" aria-label="行动项责任人">
                       <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
                         <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
                           @{{ person.name }}
@@ -2137,16 +2088,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       v-if="!candTargetItemId"
                       v-model="candDueDate"
                       type="date"
-                      class="mini-input mono tabular"
-                      style="width: 122px; height: 26px; font-size: 11px; padding: 0 5px"
+                      class="mini-input mono tabular meeting-composer-due"
                       title="截止日期（可空）"
                       aria-label="新行动项截止日期"
                     />
                     <select
                       v-if="!candTargetItemId"
                       v-model="candParentId"
-                      class="mini-select"
-                      style="max-width: 170px"
+                      class="mini-select meeting-composer-parent"
                       aria-label="新行动项上级需求"
                     >
                       <option value="">上级需求：无</option>
@@ -2157,8 +2106,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <select
                       v-if="!candTargetItemId"
                       v-model="candContractModuleId"
-                      class="mini-select"
-                      style="max-width: 170px"
+                      class="mini-select meeting-composer-module"
                       aria-label="新行动项合同模块"
                     >
                       <option value="">合同模块：不挂载</option>
@@ -2186,48 +2134,45 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             </div>
 
             <!-- MentionTodos Generated From This Meeting -->
-            <div class="section-block" style="background: var(--bg-surface-2)">
-              <div class="section-block-title" style="margin-bottom: 8px; flex-wrap: wrap; gap: 8px">
+            <div class="section-block meeting-mentions-block">
+              <div class="section-block-title meeting-block-head-spaced">
                 <span>
                   📌 本场会议历史 @待办（{{ pendingMeetingMentionCount }} 待处理 / 共 {{ meetingMentionTodos.length }} 条）
                 </span>
-                <span style="font-size: 11px; color: var(--text-muted)">
+                <span class="meeting-subhint">
                   历史记录会保留；新提及在行动转为任务时加入参与人
                 </span>
               </div>
               <div
                 v-if="meetingMentionTodos.length > 0"
-                style="display: flex; flex-direction: column; gap: 6px"
+                class="meeting-mentions-list"
               >
                 <div
                   v-for="todo in meetingMentionTodos"
                   :key="todo.id"
-                  class="source-row"
-                  style="align-items: center; justify-content: space-between; gap: 8px; background: var(--bg-surface)"
+                  class="source-row meeting-mention-row"
                 >
-                  <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1">
+                  <div class="meeting-mention-lead">
                     <button
                       type="button"
-                      class="row-icon-btn"
-                      style="width: 20px; height: 20px; margin-top: 1px"
+                      class="row-icon-btn meeting-todo-check-btn"
                       :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
                       @click="store.toggleMentionTodo(todo.id)"
                     >
-                      <Check v-if="todo.status === 'done'" :size="12" style="color: var(--ok)" />
+                      <Check v-if="todo.status === 'done'" :size="12" class="meeting-check-done" />
                       <span
                         v-else
-                        style="width: 10px; height: 10px; border: 1.5px solid var(--text-muted); border-radius: 3px; display: inline-block"
+                        class="meeting-todo-box"
                       />
                     </button>
-                    <div style="min-width: 0; flex: 1; font-size: 12px">
-                      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px">
+                    <div class="meeting-mention-content">
+                      <div class="meeting-mention-badges">
                         <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
                           @{{ store.getPerson(todo.personId).name }}
                         </span>
                         <span
-                          class="pill"
+                          class="pill meeting-todo-status-pill"
                           :class="todo.status === 'done' ? 'ok' : 'warn'"
-                          style="font-size: 10px; cursor: pointer"
                           @click="store.toggleMentionTodo(todo.id)"
                         >
                           {{ todo.status === 'done' ? '已处理' : '待处理' }}
@@ -2241,23 +2186,18 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         </span>
                       </div>
                       <div
-                        style="line-height: 1.45; word-break: break-word"
-                        :style="
-                          todo.status === 'done'
-                            ? { textDecoration: 'line-through', color: 'var(--text-muted)' }
-                            : { color: 'var(--text-primary)' }
-                        "
+                        class="meeting-mention-text"
+                        :class="{ 'is-done': todo.status === 'done' }"
                       >
                         <MentionText :text="todo.text" />
                       </div>
                     </div>
                   </div>
-                  <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px">
+                  <div class="meeting-mention-cta">
                     <button
                       v-if="!todo.targetItemId"
                       type="button"
-                      class="btn-secondary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-secondary meeting-mini-btn"
                       @click="store.promoteMentionTodoToTask(todo.id)"
                     >
                       <ArrowRight :size="12" />
@@ -2266,8 +2206,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <button
                       v-else
                       type="button"
-                      class="btn-ghost"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-ghost meeting-mini-btn"
                       @click="store.openInspector('item', todo.targetItemId)"
                     >
                       查看任务
@@ -2275,21 +2214,20 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   </div>
                 </div>
               </div>
-              <div v-else style="font-size: 12px; color: var(--text-muted)">
+              <div v-else class="meeting-muted-text">
                 暂无历史 @待办。纪要中的 @人员 在相应行动转为任务时加入参与人。
               </div>
             </div>
 
             <!-- Structured Online Minutes -->
             <div>
-              <div class="section-block-title" style="justify-content: space-between; flex-wrap: wrap; gap: 8px">
+              <div class="section-block-title meeting-notes-head">
                 <span>📝 结构化会议纪要（支持 @人员 关联任务参与人）</span>
-                <div style="display: flex; align-items: center; gap: 6px">
+                <div class="meeting-notes-actions">
                   <button
                     v-if="!editingNotes"
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary meeting-mini-btn"
                     @click="startEditNotes"
                   >
                     <Pencil :size="12" />
@@ -2298,16 +2236,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   <template v-else>
                     <button
                       type="button"
-                      class="btn-ghost"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-ghost meeting-mini-btn"
                       @click="cancelEditNotes"
                     >
                       取消
                     </button>
                     <button
                       type="button"
-                      class="btn-primary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-primary meeting-mini-btn"
                       @click="saveNotesDraft"
                     >
                       <Check :size="12" />
@@ -2317,28 +2253,15 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 </div>
               </div>
 
-              <div v-if="editingNotes" style="display: flex; flex-direction: column; gap: 6px">
+              <div v-if="editingNotes" class="meeting-notes-editor-wrap">
                 <div
                   v-if="hasRestoredNotesDraft"
-                  style="
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 8px;
-                    padding: 6px 10px;
-                    border-radius: var(--radius-sm);
-                    background: var(--accent-soft);
-                    border: 1px solid var(--border-hairline);
-                    font-size: 11.5px;
-                    color: var(--text-secondary);
-                    flex-wrap: wrap;
-                  "
+                  class="meeting-notes-draft-banner"
                 >
                   <span>已恢复上次未保存的纪要草稿</span>
                   <button
                     type="button"
-                    class="text-btn"
-                    style="font-size: 11.5px"
+                    class="text-btn meeting-notes-discard-btn"
                     @click="discardNotesDraft"
                   >
                     放弃草稿还原原文
@@ -2347,28 +2270,24 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 <MentionEditor
                   v-model="notesDraft"
                   rows="5"
-                  class="field-textarea"
-                  style="font-size: 12.5px; line-height: 1.55"
+                  class="field-textarea meeting-notes-textarea"
                   placeholder="每行一条会议纪要，支持输入 @姓名..."
                 />
               </div>
-              <div v-else style="display: flex; flex-direction: column; gap: 7px">
+              <div v-else class="meeting-notes-list">
                 <div
                   v-for="(line, idx) in currentMeeting.notesHtml"
                   :key="idx"
-                  class="source-row"
-                  style="padding: 9px 11px; align-items: flex-start"
+                  class="source-row meeting-note-row"
                 >
-                  <div style="flex: 1">
-                    <div
-                      style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px"
-                    >
+                  <div class="meeting-flex-1">
+                    <div class="meeting-note-row-meta">
                       <span class="pill slate pill-square">纪要 #{{ idx + 1 }}</span>
-                      <span class="mono" style="font-size: 11px; color: var(--text-muted)">
+                      <span class="mono meeting-note-id">
                         {{ currentMeeting.id }}
                       </span>
                     </div>
-                    <div style="font-size: 12.5px; line-height: 1.55"><MentionText :text="line" /></div>
+                    <div class="meeting-note-body"><MentionText :text="line" /></div>
                   </div>
                 </div>
               </div>
@@ -2404,6 +2323,373 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 </template>
 
 <style scoped>
+.meeting-form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.meeting-inline-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.meeting-flex-1 {
+  flex: 1;
+}
+
+.meeting-create-time {
+  width: 128px;
+}
+
+.meeting-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.meeting-empty-state {
+  padding: 40px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.meeting-empty-title {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.meeting-empty-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 460px;
+}
+
+.meeting-empty-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.meeting-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.meeting-layout.inspector-open {
+  grid-template-columns: 1fr;
+}
+
+@container main-canvas (max-width: 900px) {
+  .meeting-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.meeting-list-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.meeting-list-item {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  cursor: pointer;
+}
+
+.meeting-list-item:last-child {
+  border-bottom: none;
+}
+
+.meeting-list-item:hover {
+  background: var(--bg-hover);
+}
+
+.meeting-list-item.active {
+  background: var(--bg-active);
+}
+
+.meeting-list-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  margin-bottom: 3px;
+}
+
+.meeting-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.meeting-list-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meeting-detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.meeting-card-flush {
+  margin-bottom: 0;
+}
+
+.meeting-detail-title {
+  font-size: 15px;
+  font-weight: 680;
+}
+
+.meeting-detail-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.meeting-resched-date {
+  width: 140px;
+  height: var(--ctrl-h-xs);
+  font-size: 11.5px;
+}
+
+.meeting-resched-time {
+  width: 108px;
+  height: var(--ctrl-h-xs);
+  font-size: 11.5px;
+}
+
+.meeting-date-trigger {
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.meeting-created-at {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.meeting-related-pill {
+  margin-left: 3px;
+}
+
+.meeting-head-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.meeting-delete-btn {
+  color: var(--danger);
+}
+
+.meeting-edit-meta-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.meeting-edit-meta-input {
+  min-width: 160px;
+}
+
+.meeting-edit-meta-summary {
+  flex: 1 1 220px;
+  min-width: 200px;
+}
+
+.meeting-edit-meta-freq {
+  min-width: 116px;
+}
+
+.meeting-edit-meta-until {
+  width: 140px;
+}
+
+.meeting-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.meeting-summary-block {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.media-player-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.media-player-card video {
+  width: 100%;
+  max-height: 360px;
+  border-radius: var(--radius-sm);
+  background: #000;
+  margin-top: 8px;
+}
+
+.media-player-card audio {
+  width: 100%;
+  height: 36px;
+  margin-top: 8px;
+}
+
+.media-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.media-card-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.media-icon-video {
+  color: var(--violet);
+  flex-shrink: 0;
+}
+
+.media-icon-audio {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.media-icon-doc {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.media-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-card-size {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.media-doc-path-row {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.media-doc-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.audio-bar-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.audio-bar-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.audio-bar-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.meeting-attendees-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.meeting-attendees-label {
+  color: var(--text-muted);
+}
+
+.meeting-attendee-tag {
+  gap: 4px;
+}
+
+.meeting-attendee-remove {
+  border: none;
+  background: transparent;
+  padding: 0 1px;
+  font-size: 11px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.meeting-attendee-select {
+  height: var(--ctrl-h-sm);
+  font-size: 11.5px;
+  min-width: 150px;
+  max-width: 210px;
+}
+
+.meeting-temp-attendee-input {
+  width: 170px;
+  min-width: 150px;
+  height: var(--ctrl-h-sm);
+}
+
 .meeting-detail-tabs {
   display: flex;
   align-items: stretch;
@@ -2441,10 +2727,428 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
   border-radius: 4px 4px 0 0;
 }
 
+.meeting-transcript-panel {
+  background: var(--bg-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.meeting-block-head-tight {
+  margin-bottom: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meeting-block-head-spaced {
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meeting-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.meeting-transcript-status {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.meeting-transcript-status.is-warn {
+  color: var(--warn);
+}
+
+.meeting-mini-btn {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.meeting-disabled-btn {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.meeting-transcript-editor {
+  font-size: 12px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.meeting-transcript-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.meeting-summary-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .meeting-feature-hint {
   color: var(--text-muted);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.meeting-candidates-block {
+  border-color: rgba(124, 58, 237, 0.3);
+  background: var(--violet-soft);
+}
+
+.meeting-candidates-title {
+  color: var(--violet);
+}
+
+.meeting-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+
+.meeting-candidate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-surface);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+}
+
+.meeting-candidate-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.meeting-candidate-main {
+  font-size: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.meeting-candidate-text {
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.meeting-candidate-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.meeting-linked-item-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  cursor: pointer;
+}
+
+.meeting-candidate-cta {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meeting-cand-config-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.meeting-cand-ctrl {
+  height: var(--ctrl-h-xs);
+  font-size: 11.5px;
+}
+
+.meeting-cand-owner {
+  min-width: 132px;
+  max-width: 190px;
+}
+
+.meeting-cand-target {
+  flex: 1 1 220px;
+  min-width: 200px;
+  max-width: 340px;
+}
+
+.meeting-cand-project {
+  min-width: 145px;
+  max-width: 220px;
+}
+
+.meeting-cand-due {
+  width: 134px;
+  padding: 0 6px;
+}
+
+.meeting-cand-parent {
+  flex: 1 1 170px;
+  min-width: 165px;
+  max-width: 260px;
+}
+
+.meeting-cand-module {
+  flex: 1 1 180px;
+  min-width: 175px;
+  max-width: 280px;
+}
+
+.meeting-cand-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.progress-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.progress-composer :deep(textarea) {
+  width: 100%;
+  border: none;
+  background: transparent;
+  resize: vertical;
+  min-height: 44px;
+  font-size: 12px;
+  outline: none;
+}
+
+.meeting-composer-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.meeting-composer-controls {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.meeting-composer-target {
+  min-width: 180px;
+  max-width: 280px;
+}
+
+.meeting-composer-project {
+  min-width: 145px;
+  max-width: 220px;
+}
+
+.meeting-composer-owner {
+  min-width: 132px;
+  max-width: 190px;
+}
+
+.meeting-composer-due {
+  width: 134px;
+  height: var(--ctrl-h-sm);
+  font-size: 11.5px;
+  padding: 0 6px;
+}
+
+.meeting-composer-parent {
+  min-width: 165px;
+  max-width: 260px;
+}
+
+.meeting-composer-module {
+  min-width: 175px;
+  max-width: 280px;
+}
+
+.meeting-mentions-block {
+  background: var(--bg-surface-2);
+}
+
+.meeting-subhint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.meeting-mentions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meeting-mention-row {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg-surface);
+}
+
+.meeting-mention-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.meeting-todo-check-btn {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+.meeting-check-done {
+  color: var(--ok);
+}
+
+.meeting-todo-box {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.meeting-mention-content {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+
+.meeting-mention-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+
+.meeting-todo-status-pill {
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.meeting-mention-text {
+  line-height: 1.45;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.meeting-mention-text.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.meeting-mention-cta {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meeting-muted-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.meeting-notes-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meeting-notes-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meeting-notes-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meeting-notes-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.meeting-notes-discard-btn {
+  font-size: 11.5px;
+}
+
+.meeting-notes-textarea {
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.meeting-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.meeting-note-row {
+  padding: 9px 11px;
+  align-items: flex-start;
+}
+
+.meeting-note-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.meeting-note-id {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.meeting-note-body {
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 .meeting-transcript-conflict {

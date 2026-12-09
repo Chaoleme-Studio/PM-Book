@@ -72,15 +72,7 @@ function toggleNotifications(): void {
       <button
         v-if="store.isSampleMode"
         type="button"
-        class="pill warn"
-        style="
-          border: 1px solid var(--warn);
-          height: 27px;
-          padding: 0 9px;
-          font-size: 11.5px;
-          font-weight: 600;
-          flex-shrink: 0;
-        "
+        class="pill warn sample-mode-pill"
         title="当前处于隔离示例数据库 (pmbook-sample.db)，点击切回真实生产数据库"
         @click="store.exitSampleWorkspace()"
       >
@@ -143,9 +135,8 @@ function toggleNotifications(): void {
 
       <button
         type="button"
-        class="icon-btn"
-        style="position: relative"
-        :style="store.notifOpen ? 'background: var(--accent-soft); color: var(--accent)' : undefined"
+        class="icon-btn notif-trigger"
+        :class="{ active: store.notifOpen }"
         title="通知中心 (历史消息)"
         aria-label="通知中心"
         @click="toggleNotifications"
@@ -153,24 +144,7 @@ function toggleNotifications(): void {
         <Bell :size="15" />
         <span
           v-if="store.unreadNotificationCount > 0"
-          class="tabular"
-          style="
-            position: absolute;
-            top: -3px;
-            right: -3px;
-            min-width: 15px;
-            height: 15px;
-            padding: 0 3px;
-            border-radius: 99px;
-            background: var(--danger);
-            color: #fff;
-            font-size: 9.5px;
-            font-weight: 700;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            line-height: 1;
-          "
+          class="tabular notif-unread-badge"
         >
           {{ store.unreadNotificationCount > 99 ? '99+' : store.unreadNotificationCount }}
         </span>
@@ -189,3 +163,283 @@ function toggleNotifications(): void {
     </div>
   </header>
 </template>
+
+<style scoped>
+.titlebar {
+  height: var(--titlebar-h);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  background: var(--bg-shell);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+  user-select: none;
+  overflow: hidden;
+}
+
+.titlebar.is-mac {
+  padding-left: 78px;
+}
+
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+.brand-mark-img {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.brand-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-code);
+  color: var(--text-muted);
+  border: 1px solid var(--border-hairline);
+  white-space: nowrap;
+}
+
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.workspace-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 200px;
+  min-width: 96px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.workspace-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.workspace-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px var(--border-hairline);
+}
+
+.workspace-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.tab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.workspace-tab:hover .tab-close,
+.workspace-tab.active .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tab-add-btn {
+  flex-shrink: 0;
+}
+
+.titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.sample-mode-pill {
+  border: 1px solid var(--warn);
+  height: 27px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ctrl-h-sm);
+  padding: 0 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.12s, background-color 0.12s, color 0.12s;
+}
+
+.cmd-trigger:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.capture-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--ctrl-h-sm);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s;
+}
+
+.capture-pill:hover {
+  background: var(--accent-hover);
+}
+
+.capture-pill kbd {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+
+.tool-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--ctrl-h-sm);
+  padding: 0 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.tool-toggle:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.tool-toggle.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ai-toggle.active {
+  background: var(--violet-soft);
+  border-color: var(--violet);
+  color: var(--violet);
+}
+
+.notif-trigger {
+  position: relative;
+}
+
+.notif-trigger.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.notif-unread-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 99px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+</style>

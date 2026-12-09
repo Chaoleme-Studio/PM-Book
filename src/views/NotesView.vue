@@ -967,39 +967,24 @@ function handleSendToAi(): void {
     <div class="notes-layout">
       <!-- Left Sidebar: Search + Project Filter + Pinned-First List -->
       <aside class="notes-sidebar" :aria-label="props.reports ? '报告列表' : '笔记列表'">
-        <div
-          style="
-            padding: 10px;
-            border-bottom: 1px solid var(--border-hairline);
-            display: flex;
-            flex-direction: column;
-            gap: 7px;
-          "
-        >
-          <div style="position: relative; display: flex; align-items: center">
+        <div class="notes-sidebar-filters">
+          <div class="notes-search-wrap">
             <Search
               :size="13"
-              style="
-                position: absolute;
-                left: 8px;
-                color: var(--text-muted);
-                pointer-events: none;
-              "
+              class="notes-search-icon"
             />
             <input
               v-model="searchQuery"
               type="text"
-              class="mini-input"
-              style="width: 100%; padding-left: 26px"
+              class="mini-input notes-search-input"
               placeholder="搜索标题、标签或正文…"
             />
           </div>
 
-          <div style="display: flex; align-items: center; gap: 6px">
+          <div class="notes-filter-row">
             <select
               v-model="projectFilter"
-              class="mini-select"
-              style="flex: 1; min-width: 0"
+              class="mini-select notes-project-filter"
               :aria-label="props.reports ? '按项目筛选报告' : '按项目筛选笔记'"
             >
               <option value="">全部{{ props.reports ? '报告' : '笔记' }} ({{ visibleNotes.length }})</option>
@@ -1010,8 +995,7 @@ function handleSendToAi(): void {
             </select>
             <button
               type="button"
-              class="btn-primary"
-              style="height: 28px; padding: 0 9px"
+              class="btn-primary btn-create-compact"
               :title="props.reports ? '新建报告' : '新建自由笔记'"
               @click="handleCreateNote"
             >
@@ -1037,39 +1021,14 @@ function handleSendToAi(): void {
               @click="handleSelectNote(note.id)"
               @keydown.enter.prevent="handleSelectNote(note.id)"
             >
-              <div
-                style="
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 6px;
-                  min-width: 0;
-                "
-              >
-                <div
-                  style="
-                    display: flex;
-                    align-items: center;
-                    gap: 5px;
-                    min-width: 0;
-                    flex: 1;
-                  "
-                >
+              <div class="note-item-head">
+                <div class="note-item-title-wrap">
                   <Pin
                     v-if="note.pinned"
                     :size="12"
-                    style="color: var(--accent); flex-shrink: 0"
+                    class="note-pin-icon"
                   />
-                  <span
-                    style="
-                      font-size: 12.5px;
-                      font-weight: 600;
-                      color: var(--text-primary);
-                      overflow: hidden;
-                      text-overflow: ellipsis;
-                      white-space: nowrap;
-                    "
-                  >
+                  <span class="note-item-title">
                     {{ note.title || (props.reports ? '未命名报告' : '未命名笔记') }}
                   </span>
                 </div>
@@ -1098,73 +1057,41 @@ function handleSendToAi(): void {
                 </div>
               </div>
 
-              <div
-                style="
-                  font-size: 11.5px;
-                  color: var(--text-muted);
-                  overflow: hidden;
-                  text-overflow: ellipsis;
-                  white-space: nowrap;
-                "
-              >
+              <div class="note-item-preview">
                 {{ getNotePreview(note) }}
               </div>
 
-              <div
-                style="
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 6px;
-                  margin-top: 2px;
-                "
-              >
+              <div class="note-item-foot">
                 <span
                   v-if="store.getProject(note.projectId) || (props.reports && note.projectId)"
-                  class="pill slate"
-                  style="max-width: 125px; overflow: hidden; text-overflow: ellipsis"
+                  class="pill slate note-proj-pill"
                   :title="props.reports && sourceProjects.get(note.id) ? `来源项目：${store.getProject(note.projectId)?.name || note.projectId}（非显式归属）` : (store.getProject(note.projectId)?.name || note.projectId)"
                 >
                   <span
                     class="tab-proj-dot"
                     :style="{ background: store.getProject(note.projectId)?.color }"
                   />
-                  <span style="overflow: hidden; text-overflow: ellipsis">
+                  <span class="note-proj-pill-text">
                     {{ props.reports && sourceProjects.get(note.id) ? '来源项目 · ' : '' }}{{ store.getProject(note.projectId)?.name || note.projectId }}
                   </span>
                 </span>
-                <span v-else class="pill slate" style="opacity: 0.72">{{ props.reports ? '未关联项目' : '通用草稿' }}</span>
+                <span v-else class="pill slate note-proj-pill-empty">{{ props.reports ? '未关联项目' : '通用草稿' }}</span>
 
-                <span
-                  class="tabular"
-                  style="font-size: 10.5px; color: var(--text-faint); flex-shrink: 0"
-                >
+                <span class="tabular note-item-time">
                   {{ displayNoteTime(note.updatedAt) }}
                 </span>
               </div>
             </div>
           </template>
 
-          <div
-            v-else
-            style="
-              padding: 36px 14px;
-              text-align: center;
-              display: flex;
-              flex-direction: column;
-              align-items: center;
-              gap: 8px;
-              color: var(--text-muted);
-            "
-          >
-            <NotebookPen :size="24" style="opacity: 0.5" />
-            <div style="font-size: 12px">
+          <div v-else class="notes-empty-list">
+            <NotebookPen :size="24" class="notes-empty-icon" />
+            <div class="notes-empty-text">
               {{ searchQuery || projectFilter || reportKindFilter ? `没有匹配的${props.reports ? '报告' : '笔记'}` : (props.reports ? '还没有报告' : '还没有自由笔记') }}
             </div>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-secondary btn-empty-create"
               @click="handleCreateNote"
             >
               <Plus :size="12" />
@@ -1178,45 +1105,18 @@ function handleSendToAi(): void {
       <section class="notes-editor-pane" :aria-label="props.reports ? '报告编辑器' : '笔记编辑器'">
         <template v-if="activeNote">
           <!-- Title & Action Header -->
-          <div
-            style="
-              padding: 12px 16px 10px;
-              border-bottom: 1px solid var(--border-hairline);
-              display: flex;
-              flex-direction: column;
-              gap: 8px;
-              background: var(--bg-surface);
-            "
-          >
-            <div
-              style="
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                flex-wrap: wrap;
-              "
-            >
+          <div class="note-editor-header">
+            <div class="note-title-row">
               <input
                 ref="titleInputRef"
                 v-model="titleDraft"
                 type="text"
-                style="
-                  flex: 1;
-                  min-width: 180px;
-                  border: none;
-                  background: transparent;
-                  font-size: 17px;
-                  font-weight: 680;
-                  color: var(--text-primary);
-                  outline: none;
-                  letter-spacing: -0.015em;
-                "
+                class="note-title-input"
                 :placeholder="props.reports ? '输入报告标题…' : '输入笔记标题…'"
                 @input="handleTitleInput"
               />
 
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+              <div class="note-header-actions">
                 <button
                   type="button"
                   class="row-icon-btn"
@@ -1231,13 +1131,12 @@ function handleSendToAi(): void {
                 <button
                   v-if="!props.reports"
                   type="button"
-                  class="btn-secondary"
-                  style="height: 28px; font-size: 11.5px"
+                  class="btn-secondary btn-header-action"
                   title="将当前选中文本（未选中则取全文）转入需求与任务"
                   @mousedown.prevent
                   @click="handleConvertToWorkItem"
                 >
-                  <CheckSquare :size="13" style="color: var(--ok)" />
+                  <CheckSquare :size="13" class="icon-ok" />
                   <span>
                     {{ selectedExcerpt ? `转为需求 (${selectedExcerpt.length}字)` : '转为需求' }}
                   </span>
@@ -1246,8 +1145,7 @@ function handleSendToAi(): void {
                 <button
                   v-if="!props.reports"
                   type="button"
-                  class="btn-primary"
-                  style="height: 28px; font-size: 11.5px"
+                  class="btn-primary btn-header-action"
                   title="打开 AI 项目记忆助手并提炼当前笔记内容"
                   @mousedown.prevent
                   @click="handleSendToAi"
@@ -1270,24 +1168,15 @@ function handleSendToAi(): void {
             </div>
 
             <!-- Metadata Row: Project + Tags + Status -->
-            <div
-              style="
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                flex-wrap: wrap;
-                font-size: 11.5px;
-              "
-            >
+            <div class="note-meta-row">
               <select v-if="activeReport" :value="reportKind(activeReport)" class="mini-select" aria-label="报告类型" @change="handleReportKindChange">
                 <option v-for="(label, kind) in reportKindLabels" :key="kind" :value="kind">{{ label }}</option>
               </select>
-              <div style="display: inline-flex; align-items: center; gap: 5px">
-                <Folder :size="12" style="color: var(--text-muted); flex-shrink: 0" />
+              <div class="note-meta-project">
+                <Folder :size="12" class="note-meta-icon" />
                 <select
                   :value="activeSourceProject ? '__REPORT_SOURCE__' : activeNote.projectId"
-                  class="mini-select"
-                  style="height: 25px; font-size: 11.5px"
+                  class="mini-select note-meta-select"
                   :aria-label="props.reports ? '报告归属项目' : '笔记归属项目'"
                   @change="handleProjectChange"
                 >
@@ -1300,40 +1189,20 @@ function handleSendToAi(): void {
                 </select>
               </div>
 
-              <div
-                style="
-                  display: inline-flex;
-                  align-items: center;
-                  gap: 5px;
-                  flex: 1;
-                  min-width: 180px;
-                "
-              >
-                <Tag :size="12" style="color: var(--text-muted); flex-shrink: 0" />
+              <div class="note-meta-tags">
+                <Tag :size="12" class="note-meta-icon" />
                 <input
                   ref="tagsInputRef"
                   v-model="tagsDraft"
                   type="text"
-                  class="mini-input"
-                  style="height: 25px; flex: 1; max-width: 300px; font-size: 11.5px"
+                  class="mini-input note-tags-input"
                   placeholder="标签（逗号分隔，如：方案, 评审, 待确认）"
                   @blur="handleTagsCommit"
                   @keydown.enter.prevent="handleTagsCommit"
                 />
               </div>
 
-              <div
-                class="tabular"
-                style="
-                  margin-left: auto;
-                  font-size: 11px;
-                  color: var(--text-faint);
-                  display: flex;
-                  align-items: center;
-                  gap: 8px;
-                  white-space: nowrap;
-                "
-              >
+              <div class="tabular note-meta-stats">
                 <span>{{ plainTextLength }} 字</span>
                 <span>·</span>
                 <span>{{ lastSavedLabel }}</span>
@@ -1341,16 +1210,16 @@ function handleSendToAi(): void {
             </div>
           </div>
 
-          <div v-if="externalConflict" role="alert" style="padding: 8px 16px; color: var(--warn)">
+          <div v-if="externalConflict" role="alert" class="note-conflict-banner">
             此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。
             <button type="button" class="btn-secondary" @click="loadActiveNoteIntoEditor(activeNote)">加载外部版本</button>
           </div>
-          <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" style="padding: 6px 16px; font-size: 12px">
+          <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" class="report-snapshot-details">
             <summary>查看原始快照与来源（不会随正文编辑改变）</summary>
             <div v-if="activeReport.referenceRemapWarning" role="alert">来源编号曾被重分配，原文中的旧编号请核对。</div>
             <pre class="report-paper">{{ activeReport.markdown || activeReport.summary }}</pre>
             <div v-if="activeReport.referenceIds">项目：{{ activeReport.referenceIds.projectIds.join('、') || '无' }}；人员：{{ activeReport.referenceIds.personIds.join('、') || '无' }}；事项：{{ activeReport.referenceIds.itemIds.join('、') || '无' }}；里程碑：{{ activeReport.referenceIds.milestoneIds?.join('、') || '无' }}；风险：{{ activeReport.referenceIds.riskIds?.join('、') || '无' }}</div>
-            <div v-for="(entry, index) in activeReport.entries ?? []" :key="index" style="padding-top: 5px; overflow-wrap: anywhere">
+            <div v-for="(entry, index) in activeReport.entries ?? []" :key="index" class="report-snapshot-entry">
               {{ entry.date }} · {{ entry.personName || entry.personId }} · {{ entry.projectName || entry.projectId || '跨项目' }}
               · {{ entry.entryType === 'planned' || entry.entryType === 'prefill' ? '计划/预填' : '实际' }}
               · {{ entry.hours === null ? '待补工时' : `${entry.hours}h` }} · {{ entry.note }}
@@ -1394,14 +1263,7 @@ function handleSendToAi(): void {
               <Heading3 :size="14" />
             </button>
 
-            <span
-              style="
-                width: 1px;
-                height: 15px;
-                background: var(--border-hairline);
-                margin: 0 3px;
-              "
-            />
+            <span class="note-toolbar-sep" />
 
             <button
               type="button"
@@ -1424,14 +1286,7 @@ function handleSendToAi(): void {
               <Italic :size="14" />
             </button>
 
-            <span
-              style="
-                width: 1px;
-                height: 15px;
-                background: var(--border-hairline);
-                margin: 0 3px;
-              "
-            />
+            <span class="note-toolbar-sep" />
 
             <button
               type="button"
@@ -1474,14 +1329,7 @@ function handleSendToAi(): void {
               <Code :size="14" />
             </button>
 
-            <span
-              style="
-                width: 1px;
-                height: 15px;
-                background: var(--border-hairline);
-                margin: 0 3px;
-              "
-            />
+            <span class="note-toolbar-sep" />
 
             <button
               type="button"
@@ -1506,23 +1354,12 @@ function handleSendToAi(): void {
             </button>
 
             <!-- Inline Link Input Bar (Electron-safe, no window.prompt) -->
-            <div
-              v-if="linkPopoverOpen"
-              style="
-                display: inline-flex;
-                align-items: center;
-                gap: 5px;
-                margin-left: 6px;
-                padding-left: 8px;
-                border-left: 1px solid var(--border-hairline);
-              "
-            >
+            <div v-if="linkPopoverOpen" class="note-link-popover">
               <input
                 ref="linkInputRef"
                 v-model="linkUrlDraft"
                 type="url"
-                class="mini-input"
-                style="height: 24px; width: 210px; font-size: 11.5px"
+                class="mini-input note-link-input"
                 placeholder="https://example.com"
                 @keydown.enter.prevent="confirmInsertLink"
                 @keydown.esc.prevent="cancelLinkPopover"
@@ -1578,25 +1415,12 @@ function handleSendToAi(): void {
         </template>
 
         <!-- Empty Editor State -->
-        <div
-          v-else
-          style="
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-            padding: 32px;
-            color: var(--text-muted);
-            text-align: center;
-          "
-        >
-          <NotebookPen :size="34" style="color: var(--accent); opacity: 0.72" />
-          <div style="font-size: 14px; font-weight: 600; color: var(--text-primary)">
+        <div v-else class="note-empty-editor">
+          <NotebookPen :size="34" class="note-empty-editor-icon" />
+          <div class="note-empty-editor-title">
             {{ props.reports ? '自由书写工作报告' : '自由思考、长文粘贴与灵感沉淀区' }}
           </div>
-          <div style="font-size: 12px; max-width: 380px; line-height: 1.6">
+          <div class="note-empty-editor-desc">
             {{ props.reports ? '新建日报、周报、月报或其他报告，随时继续编辑。' : '从飞书文档、Word、Notion 或网页直接复制粘贴即可保留层级标题、表格、列表与代码格式；随时划选关键段落转入项目需求与任务。' }}
           </div>
           <button type="button" class="btn-primary" @click="handleCreateNote">
@@ -1608,3 +1432,520 @@ function handleSendToAi(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Obsidian-Style Free Notes & Reports Workbench */
+.notes-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  height: calc(100vh - 150px);
+  min-height: 480px;
+  overflow: hidden;
+}
+
+@container main-canvas (max-width: 820px) {
+  .notes-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
+
+.notes-sidebar {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-hairline);
+  background: var(--bg-shell);
+  min-height: 0;
+}
+
+.notes-sidebar-filters {
+  padding: 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.notes-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.notes-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.notes-search-input {
+  width: 100%;
+  padding-left: 26px;
+}
+
+.notes-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notes-project-filter {
+  flex: 1;
+  min-width: 0;
+}
+
+.btn-create-compact {
+  height: 28px;
+  padding: 0 9px;
+}
+
+.notes-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.note-list-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  margin-bottom: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.note-list-item:hover {
+  background: var(--bg-hover);
+}
+
+.note-list-item.active {
+  background: var(--bg-active);
+  border-color: var(--border-hairline);
+}
+
+.note-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.note-item-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.note-pin-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.note-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-item-preview {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-item-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.note-proj-pill {
+  max-width: 125px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-proj-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-proj-pill-empty {
+  opacity: 0.72;
+}
+
+.note-item-time {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.notes-empty-list {
+  padding: 36px 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.notes-empty-icon {
+  opacity: 0.5;
+}
+
+.notes-empty-text {
+  font-size: 12px;
+}
+
+.btn-empty-create {
+  height: 27px;
+  font-size: 11.5px;
+}
+
+/* Editor Pane */
+.notes-editor-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-surface);
+}
+
+.note-editor-header {
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-surface);
+}
+
+.note-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.note-title-input {
+  flex: 1;
+  min-width: 180px;
+  border: none;
+  background: transparent;
+  font-size: 17px;
+  font-weight: 680;
+  color: var(--text-primary);
+  outline: none;
+  letter-spacing: -0.015em;
+}
+
+.note-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-header-action {
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.icon-ok {
+  color: var(--ok);
+}
+
+.note-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.note-meta-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.note-meta-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.note-meta-select {
+  height: 25px;
+  font-size: 11.5px;
+}
+
+.note-meta-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.note-tags-input {
+  height: 25px;
+  flex: 1;
+  max-width: 300px;
+  font-size: 11.5px;
+}
+
+.note-meta-stats {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.note-conflict-banner {
+  padding: 8px 16px;
+  color: var(--warn);
+}
+
+.report-snapshot-details {
+  padding: 6px 16px;
+  font-size: 12px;
+}
+
+.report-snapshot-entry {
+  padding-top: 5px;
+  overflow-wrap: anywhere;
+}
+
+.report-paper {
+  margin: 0;
+  padding: 16px 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+.note-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+  flex-wrap: wrap;
+}
+
+.note-toolbar-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--border-hairline);
+  margin: 0 3px;
+}
+
+.note-link-popover {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.note-link-input {
+  height: 24px;
+  width: 210px;
+  font-size: 11.5px;
+}
+
+/* Rich Contenteditable Canvas & :deep() Rules for Dynamic HTML */
+.note-rich-canvas {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 24px 36px;
+  outline: none;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+
+.note-rich-canvas:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.note-rich-canvas :deep(h1) {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 14px 0 8px;
+}
+
+.note-rich-canvas :deep(h2) {
+  font-size: 16.5px;
+  font-weight: 650;
+  margin: 12px 0 6px;
+}
+
+.note-rich-canvas :deep(h3) {
+  font-size: 14.5px;
+  font-weight: 650;
+  margin: 10px 0 4px;
+}
+
+.note-rich-canvas :deep(p) {
+  margin: 0 0 8px;
+}
+
+.note-rich-canvas :deep(ul),
+.note-rich-canvas :deep(ol) {
+  margin: 4px 0 10px 20px;
+  padding: 0;
+}
+
+.note-rich-canvas :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+}
+
+.note-rich-canvas :deep(pre),
+.note-rich-canvas :deep(code) {
+  font-family: var(--font-mono);
+  background: var(--bg-code);
+  border-radius: var(--radius-xs);
+}
+
+.note-rich-canvas :deep(pre) {
+  padding: 10px 12px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.note-rich-canvas :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 10px 0;
+}
+
+.note-rich-canvas :deep(th),
+.note-rich-canvas :deep(td) {
+  border: 1px solid var(--border-strong);
+  padding: 6px 9px;
+}
+
+.note-rich-canvas :deep(a) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.note-rich-canvas :deep(img) {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+}
+
+.note-rich-canvas :deep(.pm-mention) {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* @Mention Floating Menu */
+.note-mention-menu {
+  position: fixed;
+  z-index: 2000;
+  width: 290px;
+  max-height: 210px;
+  overflow: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px #0003;
+}
+
+.note-mention-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.note-mention-menu button:hover,
+.note-mention-menu button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.note-mention-menu small,
+.note-mention-menu > div {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.note-mention-menu > div {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+/* Empty Editor State */
+.note-empty-editor {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.note-empty-editor-icon {
+  color: var(--accent);
+  opacity: 0.72;
+}
+
+.note-empty-editor-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.note-empty-editor-desc {
+  font-size: 12px;
+  max-width: 380px;
+  line-height: 1.6;
+}
+</style>

@@ -945,8 +945,8 @@ function openYearDay(ymd: string): void {
         </button>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; max-width: 100%">
-        <select v-model="personFilter" class="mini-select" style="min-width: 0; max-width: min(100%, 200px)" aria-label="筛选人员" :title="personFilter === 'ALL' ? (includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员') : (selectablePeople.find((person) => person.id === personFilter)?.name || personFilter)">
+      <div class="cal-filter-cluster">
+        <select v-model="personFilter" class="mini-select cal-person-select" aria-label="筛选人员" :title="personFilter === 'ALL' ? (includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员') : (selectablePeople.find((person) => person.id === personFilter)?.name || personFilter)">
           <option value="ALL">
             {{ includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员' }}
           </option>
@@ -956,14 +956,14 @@ function openYearDay(ymd: string): void {
         </select>
 
         <label
-          style="display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-secondary); cursor: pointer; user-select: none"
+          class="cal-inactive-toggle"
           title="开启后可在人员筛选与日历视图中纳入已停用及外部人员供历史查询"
         >
-          <input v-model="includeInactiveOrExternal" type="checkbox" style="cursor: pointer" />
+          <input v-model="includeInactiveOrExternal" type="checkbox" class="cal-checkbox" />
           <span>含停用/外部</span>
         </label>
 
-        <select v-model="projectFilter" class="mini-select" style="min-width: 0; max-width: min(100%, 280px)" aria-label="筛选项目" :title="!projectFilter ? '全部项目' : projectFilter === 'COMMON' ? '跨项目日常' : (store.getProject(projectFilter)?.name || projectFilter)">
+        <select v-model="projectFilter" class="mini-select cal-project-select" aria-label="筛选项目" :title="!projectFilter ? '全部项目' : projectFilter === 'COMMON' ? '跨项目日常' : (store.getProject(projectFilter)?.name || projectFilter)">
           <option value="">全部项目</option>
           <option value="COMMON">跨项目日常</option>
           <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -973,7 +973,7 @@ function openYearDay(ymd: string): void {
         <button
           type="button"
           class="btn-secondary"
-          :style="showItems ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined"
+          :class="{ 'cal-toggle-active': showItems }"
           @click="showItems = !showItems"
         >
           {{ showItems ? '含跨天事项条' : '仅工时与日程' }}
@@ -983,7 +983,7 @@ function openYearDay(ymd: string): void {
           <button type="button" class="icon-btn" title="上一周期" @click="stepRange(-1)">
             <ChevronLeft :size="15" />
           </button>
-          <button type="button" class="btn-secondary" style="height: 28px" @click="jumpToday">
+          <button type="button" class="btn-secondary cal-today-btn" @click="jumpToday">
             今天
           </button>
           <button type="button" class="icon-btn" title="下一周期" @click="stepRange(1)">
@@ -995,12 +995,11 @@ function openYearDay(ymd: string): void {
 
     <!-- First-Screen Split Layout (Month / Week) or Stacked (Year / Day) -->
     <div :class="mode === 'month' || mode === 'week' ? 'cal-split-layout' : undefined">
-      <div v-if="mode !== 'day'" style="min-width: 0">
+      <div v-if="mode !== 'day'" class="cal-main-col">
         <!-- MONTH VIEW: True Multi-Day Spanning Track Architecture -->
         <div
           v-if="mode === 'month'"
-          class="cal-board"
-          :style="{ marginBottom: 0 }"
+          class="cal-board cal-board-flush"
         >
           <div class="cal-weekdays">
             <div
@@ -1070,14 +1069,13 @@ function openYearDay(ymd: string): void {
                 <span
                   v-else-if="bar.event.kind === 'due' && !bar.contLeft"
                   class="cal-span-dot"
-                  :style="{ background: bar.event.startDate < today ? 'var(--danger)' : 'var(--accent)' }"
+                  :class="bar.event.startDate < today ? 'is-danger' : 'is-accent'"
                 />
                 <span
                   v-else-if="bar.event.kind === 'followup' && !bar.contLeft"
-                  class="cal-span-dot"
-                  style="background: var(--warn)"
+                  class="cal-span-dot is-warn"
                 />
-                <span style="overflow: hidden; text-overflow: ellipsis">
+                <span class="cal-span-label">
                   {{ bar.contLeft ? `↳ ${bar.event.title}` : bar.event.title }}
                 </span>
               </div>
@@ -1102,30 +1100,27 @@ function openYearDay(ymd: string): void {
         <!-- WEEK VIEW: Spanning Multi-Day Tracks + 7 Daily Columns -->
         <div
           v-else-if="mode === 'week'"
-          class="cal-board"
-          :style="{ marginBottom: 0 }"
+          class="cal-board cal-board-flush"
         >
           <div class="cal-weekdays">
             <div
               v-for="(d, idx) in currentWeekRow.days"
               :key="d.date"
-              class="cal-weekday"
+              class="cal-weekday cal-weekday-clickable"
               :class="{ weekend: idx >= 5 }"
-              style="cursor: pointer"
               @click="selectedDate = d.date"
             >
               <span>{{ WEEKDAYS[idx] }}</span>
               <span
-                class="cal-day-num"
+                class="cal-day-num cal-week-day-num"
                 :class="{ today: d.isToday }"
-                style="margin-left: 4px"
               >
                 {{ d.monthNum }}/{{ d.dayNum }}
               </span>
             </div>
           </div>
 
-          <div class="cal-week-row" style="min-height: 220px">
+          <div class="cal-week-row cal-week-row-tall">
             <div class="cal-week-bg">
               <div
                 v-for="d in currentWeekRow.days"
@@ -1161,30 +1156,29 @@ function openYearDay(ymd: string): void {
                 <span
                   v-else-if="bar.event.kind === 'due' && !bar.contLeft"
                   class="cal-span-dot"
-                  :style="{ background: bar.event.startDate < today ? 'var(--danger)' : 'var(--accent)' }"
+                  :class="bar.event.startDate < today ? 'is-danger' : 'is-accent'"
                 />
                 <span
                   v-else-if="bar.event.kind === 'followup' && !bar.contLeft"
-                  class="cal-span-dot"
-                  style="background: var(--warn)"
+                  class="cal-span-dot is-warn"
                 />
-                <span style="overflow: hidden; text-overflow: ellipsis">{{ bar.event.title }}</span>
+                <span class="cal-span-label">{{ bar.event.title }}</span>
               </div>
             </div>
           </div>
         </div>
 
         <!-- YEAR VIEW: 12 Clean Mini-Month Cards -->
-        <div v-else-if="mode === 'year'" class="cal-year-grid" style="margin-bottom: 14px">
+        <div v-else-if="mode === 'year'" class="cal-year-grid cal-year-grid-spaced">
           <div v-for="m in yearMonths" :key="m.month" class="mini-cal-card">
-            <div style="font-size: 13px; font-weight: 650; color: var(--text-primary)">
+            <div class="mini-cal-title">
               {{ m.month }} 月
             </div>
             <div class="mini-cal-grid">
               <span
                 v-for="wd in ['一', '二', '三', '四', '五', '六', '日']"
                 :key="wd"
-                style="text-align: center; font-size: 9.5px; color: var(--text-faint)"
+                class="mini-cal-wd"
               >
                 {{ wd }}
               </span>
@@ -1227,7 +1221,7 @@ function openYearDay(ymd: string): void {
 
         <div
           v-if="(mode === 'month' || mode === 'week') && scheduledItems.length === 0"
-          style="margin-top: 8px; font-size: 11.5px; color: var(--text-muted); padding: 0 2px"
+          class="cal-empty-schedule-hint"
         >
           仅对设置了「排期开始~结束」的事项绘制跨天长条，可在事项右侧详情中设置排期。
         </div>
@@ -1235,28 +1229,27 @@ function openYearDay(ymd: string): void {
 
       <!-- SELECTED DAY DETAIL + COMPACT QUICK LOG (Right rail in Month/Week, full width in Day/Year) -->
       <div
-        class="panel-card"
-        style="min-width: 0"
-        :style="mode === 'month' || mode === 'week' ? { marginBottom: 0 } : undefined"
+        class="panel-card cal-side-card"
+        :class="{ 'cal-side-flush': mode === 'month' || mode === 'week' }"
       >
-        <section class="panel-body padded" aria-label="本周固定事项" style="padding: 10px 12px; border-bottom: 1px solid var(--border-hairline)">
-          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px">
+        <section class="panel-body padded cal-recurring-section" aria-label="本周固定事项">
+          <div class="cal-recurring-head">
             <div>
-              <strong style="font-size: 12px">本周固定事项</strong>
-              <span class="mono" style="margin-left: 6px; font-size: 10.5px; color: var(--text-muted)">{{ recurringWeekStart.slice(5) }} ~ {{ recurringWeekEnd.slice(5) }}</span>
+              <strong class="cal-recurring-title">本周固定事项</strong>
+              <span class="mono cal-recurring-range">{{ recurringWeekStart.slice(5) }} ~ {{ recurringWeekEnd.slice(5) }}</span>
             </div>
             <button type="button" class="text-btn" @click="showRecurringModal = true">+ 周期任务</button>
           </div>
           <div v-if="recurringWeekEntries.length" class="source-chip-list">
-            <button v-for="entry in recurringWeekEntries" :key="`${entry.item.id}-${entry.date}`" type="button" class="source-row" style="width: 100%; text-align: left; cursor: pointer; gap: 7px" @click="store.openInspector('item', entry.item.id)">
-              <span class="mono" style="color: var(--accent); flex-shrink: 0">{{ entry.date.slice(5) }}</span>
-              <span style="min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ entry.item.title }}</span>
-              <span v-if="entry.item.recurringCompletions?.some((completion) => completion.occurrenceDate === entry.date)" style="font-size: 10px; color: var(--text-muted); flex-shrink: 0">有完成记录</span>
+            <button v-for="entry in recurringWeekEntries" :key="`${entry.item.id}-${entry.date}`" type="button" class="source-row cal-recurring-row" @click="store.openInspector('item', entry.item.id)">
+              <span class="mono cal-recurring-date">{{ entry.date.slice(5) }}</span>
+              <span class="cal-recurring-name">{{ entry.item.title }}</span>
+              <span v-if="entry.item.recurringCompletions?.some((completion) => completion.occurrenceDate === entry.date)" class="cal-recurring-done">有完成记录</span>
             </button>
           </div>
-          <div v-else style="font-size: 11.5px; color: var(--text-muted)">本周没有固定事项</div>
+          <div v-else class="cal-muted-sm">本周没有固定事项</div>
         </section>
-        <div class="panel-head" style="flex-wrap: wrap; gap: 6px; padding: 9px 12px">
+        <div class="panel-head cal-day-head">
           <div class="panel-title">
             <span class="mono">{{ selectedDate }}</span>
             <span>当日明细与快速补录</span>
@@ -1264,65 +1257,58 @@ function openYearDay(ymd: string): void {
               {{ selectedDayHoliday.label }}
             </span>
           </div>
-          <span class="mono tabular" style="font-size: 11.5px; color: var(--text-secondary)">
+          <span class="mono tabular cal-day-hours-summary">
             实际 <strong>{{ selectedDayHours.toFixed(1) }}h</strong>
             <span v-if="selectedDayPlannedHours"> · 计划 {{ selectedDayPlannedHours.toFixed(1) }}h</span>
-            <span style="color: var(--text-muted)">
+            <span class="cal-day-mandays">
               ({{ store.hoursToManDays(selectedDayHours).toFixed(2) }}人天)
             </span>
           </span>
         </div>
 
-        <div style="display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px">
+        <div class="cal-create-triggers">
           <button type="button" class="btn-secondary" @click="startCreate('meeting')">新建会议</button>
           <button type="button" class="btn-secondary" @click="startCreate('需求')">新建需求</button>
           <button type="button" class="btn-secondary" @click="startCreate('任务')">新建任务</button>
         </div>
-        <form v-if="createKind" class="panel-body padded" style="display: flex; flex-direction: column; gap: 6px" @submit.prevent="submitCreate">
+        <form v-if="createKind" class="panel-body padded cal-create-form" @submit.prevent="submitCreate">
           <strong>在 {{ selectedDate }} 新建{{ createKind === 'meeting' ? '会议' : createKind }}</strong>
-          <input v-model="createTitle" class="mini-input" aria-label="新建标题" placeholder="标题" required />
-          <select v-model="createProjectId" class="mini-select" aria-label="新建归属项目">
+          <input v-model="createTitle" class="mini-input cal-full-ctrl" aria-label="新建标题" placeholder="标题" required />
+          <select v-model="createProjectId" class="mini-select cal-full-ctrl" aria-label="新建归属项目">
             <option value="">不指定项目</option>
             <option v-for="project in store.projects" :key="project.id" :value="project.id">{{ project.name }}</option>
           </select>
           <template v-if="createKind !== 'meeting'">
-            <select v-model="createParentId" class="mini-select" aria-label="上级需求（可选）">
+            <select v-model="createParentId" class="mini-select cal-full-ctrl" aria-label="上级需求（可选）">
               <option value="">无上级需求</option>
               <option v-for="parent in createParents" :key="parent.id" :value="parent.id">{{ parent.id }} · {{ parent.title }}</option>
             </select>
-            <select v-model="createModuleId" class="mini-select" aria-label="合同功能模块（可选）">
+            <select v-model="createModuleId" class="mini-select cal-full-ctrl" aria-label="合同功能模块（可选）">
               <option value="">合同功能模块：不指定</option>
               <option v-for="module in createModules" :key="module.id" :value="module.id">{{ module.label }}</option>
             </select>
             <MentionEditor v-model="createSummary" class="mini-input" :rows="2" aria-label="事项摘要（可选）" placeholder="摘要与背景说明（可选）" />
-            <label>排期结束 <input v-model="createEndDate" type="date" class="mini-input" :min="selectedDate" required /></label>
-            <label>截止日期（可选） <input v-model="createDueDate" type="date" class="mini-input" /></label>
+            <label class="cal-create-field"><span>排期结束</span> <input v-model="createEndDate" type="date" class="mini-input cal-create-date" :min="selectedDate" required /></label>
+            <label class="cal-create-field"><span>截止日期（可选）</span> <input v-model="createDueDate" type="date" class="mini-input cal-create-date" /></label>
           </template>
           <template v-else>
-            <label>开始时间（可选） <input v-model="createTime" type="time" class="mini-input" aria-label="会议开始时间（可选）" /></label>
+            <label class="cal-create-field"><span>开始时间（可选）</span> <input v-model="createTime" type="time" class="mini-input cal-create-date" aria-label="会议开始时间（可选）" /></label>
             <MentionEditor v-model="createSummary" class="mini-input" :rows="2" aria-label="会议摘要（可选）" placeholder="会前背景、议题或提醒（可选）" />
-            <select v-model="createFrequency" class="mini-select" aria-label="会议重复频率">
+            <select v-model="createFrequency" class="mini-select cal-full-ctrl" aria-label="会议重复频率">
               <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
             </select>
-            <label v-if="createFrequency">重复至（可选） <input v-model="createUntil" type="date" class="mini-input" :min="selectedDate" /></label>
+            <label v-if="createFrequency" class="cal-create-field"><span>重复至（可选）</span> <input v-model="createUntil" type="date" class="mini-input cal-create-date" :min="selectedDate" /></label>
           </template>
-          <div style="display: flex; gap: 6px"><button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="createKind = ''">取消</button></div>
+          <div class="cal-create-actions"><button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="createKind = ''">取消</button></div>
         </form>
 
         <!-- Compact Stacked Quick Worklog Form -->
         <form
-          style="
-            padding: 9px 12px;
-            background: var(--bg-surface-2);
-            border-bottom: 1px solid var(--border-hairline);
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-          "
+          class="cal-quick-form"
           @submit.prevent="submitQuickLog"
         >
-          <div style="display: flex; gap: 6px; align-items: center">
-            <select v-model="quickProjectId" class="mini-select" style="flex: 1; min-width: 0" aria-label="补录项目">
+          <div class="cal-quick-top-row">
+            <select v-model="quickProjectId" class="mini-select cal-quick-project" aria-label="补录项目">
               <option value="">日常跨项目协调</option>
               <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">{{ p.name }}</option>
               <optgroup v-if="store.archivedProjects.length > 0" label="已归档项目">
@@ -1337,13 +1323,12 @@ function openYearDay(ymd: string): void {
               step="0.5"
               min="0"
               max="24"
-              class="mini-input tabular"
-              style="width: 76px; flex-shrink: 0"
+              class="mini-input tabular cal-quick-hours"
               placeholder="工时(h)"
               aria-label="工时小时数"
             />
           </div>
-          <select v-model="quickTarget" class="mini-select" style="width: 100%; min-width: 0" aria-label="关联事项或会议">
+          <select v-model="quickTarget" class="mini-select cal-full-ctrl" aria-label="关联事项或会议">
             <option value="">请选择需求、任务或会议</option>
             <optgroup v-if="quickActiveSelectableItems.length > 0" label="需求、任务与周期任务">
               <option v-for="w in quickActiveSelectableItems" :key="w.id" :value="w.id">
@@ -1363,83 +1348,77 @@ function openYearDay(ymd: string): void {
             </optgroup>
           </select>
           <RecurringOccurrenceInput v-if="quickRecurringItem" v-model="quickRecurringOccurrenceDate" :item="quickRecurringItem" :anchor-date="selectedDate" label="补录期次" />
-          <div style="display: flex; gap: 6px; align-items: center">
-            <div style="flex: 1; min-width: 0">
+          <div class="cal-quick-bottom-row">
+            <div class="cal-quick-note-wrap">
               <MentionEditor v-model="quickNote" compact rows="1" class="mini-input" placeholder="工作内容" title="支持输入 @人员" aria-label="工作内容说明" @keydown.enter.exact.prevent="submitQuickLog" />
             </div>
-            <button type="submit" class="btn-primary" style="height: 28px; padding: 0 10px" :disabled="!quickNote.trim() || !quickTarget">
+            <button type="submit" class="btn-primary cal-quick-submit" :disabled="!quickNote.trim() || !quickTarget">
               记入当日
             </button>
           </div>
         </form>
 
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px; padding: 10px 12px">
+        <div class="panel-body padded cal-day-sections">
           <!-- 1. Scheduled WorkItems covering Selected Day -->
           <div v-if="selectedDayItems.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               排期覆盖当日 ({{ selectedDayItems.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="entry in selectedDayItems"
                 :key="entry.item.id"
-                class="source-row"
-                style="cursor: pointer"
+                class="source-row cal-clickable-row"
                 @click="store.openInspector('item', entry.item.id)"
               >
-                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
+                <div class="cal-row-lead">
                   <span
-                    class="cal-span-dot"
-                    style="margin-top: 5px"
+                    class="cal-span-dot cal-dot-top"
                     :style="{ background: store.getProject(entry.item.projectId)?.color || 'var(--accent)' }"
                   />
-                  <div style="min-width: 0; flex: 1; overflow-wrap: anywhere">
-                    <div style="font-weight: 550; color: var(--text-primary)">
+                  <div class="cal-row-body">
+                    <div class="cal-row-title">
                       {{ entry.item.title }}
                     </div>
-                    <div class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                    <div class="mono cal-row-meta">
                       {{ entry.item.id }} · {{ entry.startDate }} ~ {{ entry.endDate }}
                     </div>
                     <div v-if="entry.item.summary" class="followup-summary"><MentionText :text="entry.item.summary" /></div>
                   </div>
                 </div>
-                <span class="pill slate" style="font-size: 10px; flex-shrink: 0">{{ entry.item.status }}</span>
+                <span class="pill slate cal-pill-compact">{{ entry.item.status }}</span>
               </div>
             </div>
           </div>
 
           <!-- 1b. Due Items on Selected Day -->
           <div v-if="selectedDayDueItems.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               当日截止待办 ({{ selectedDayDueItems.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="w in selectedDayDueItems"
                 :key="`due-${w.id}`"
-                class="source-row"
-                style="cursor: pointer"
-                :style="{
-                  borderColor: selectedDate < today ? 'rgba(220, 38, 38, 0.3)' : 'rgba(59, 91, 219, 0.25)',
-                }"
+                class="source-row cal-clickable-row"
+                :class="selectedDate < today ? 'cal-due-overdue' : 'cal-due-upcoming'"
                 @click="store.openInspector('item', w.id)"
               >
-                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
+                <div class="cal-row-lead">
                   <CalendarClock
                     :size="12"
-                    style="margin-top: 2px"
-                    :style="{ color: selectedDate < today ? 'var(--danger)' : 'var(--accent)', flexShrink: 0 }"
+                    class="cal-row-icon"
+                    :class="selectedDate < today ? 'is-danger' : 'is-accent'"
                   />
-                  <div style="min-width: 0; color: var(--text-primary); overflow-wrap: anywhere">
-                    <span class="mono" style="font-size: 10.5px; color: var(--text-muted); margin-right: 4px">{{ w.id }}</span>
+                  <div class="cal-row-text">
+                    <span class="mono cal-row-id">{{ w.id }}</span>
                     {{ w.title }}
                     <div v-if="w.summary" class="followup-summary"><MentionText :text="w.summary" /></div>
                   </div>
                 </div>
                 <span
-                  class="pill"
+                  class="pill cal-pill-compact"
                   :class="selectedDate < today ? 'danger' : 'accent'"
-                  style="font-size: 10px; flex-shrink: 0"
                 >
                   {{ selectedDate < today ? '已超期' : '截止' }}
                 </span>
@@ -1449,31 +1428,29 @@ function openYearDay(ymd: string): void {
 
           <!-- 1c. MentionTodos associated with Selected Day -->
           <div v-if="selectedDayMentionTodos.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               当日关联历史 @待办 ({{ selectedDayMentionTodos.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="todo in selectedDayMentionTodos"
                 :key="todo.id"
-                class="source-row"
-                style="align-items: flex-start; gap: 6px"
+                class="source-row cal-todo-row"
               >
                 <button
                   type="button"
-                  class="row-icon-btn"
-                  style="width: 20px; height: 20px; margin-top: 1px"
+                  class="row-icon-btn cal-todo-check-btn"
                   :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
                   @click="store.toggleMentionTodo(todo.id)"
                 >
-                  <Check v-if="todo.status === 'done'" :size="12" style="color: var(--ok)" />
+                  <Check v-if="todo.status === 'done'" :size="12" class="cal-check-done" />
                   <span
                     v-else
-                    style="width: 10px; height: 10px; border: 1.5px solid var(--text-muted); border-radius: 3px; display: inline-block"
+                    class="cal-todo-box"
                   />
                 </button>
-                <div style="min-width: 0; flex: 1; font-size: 11.5px">
-                  <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 2px">
+                <div class="cal-todo-content">
+                  <div class="cal-todo-badges">
                     <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
                       @{{ store.getPerson(todo.personId).name }}
                     </span>
@@ -1486,23 +1463,18 @@ function openYearDay(ymd: string): void {
                     </span>
                     <span
                       v-else-if="todo.meetingId"
-                      class="pill violet"
-                      style="cursor: pointer; font-size: 10px"
+                      class="pill violet cal-todo-meeting-pill"
                       @click="store.openMeeting(todo.meetingId)"
                     >
                       会议
                     </span>
-                    <span class="pill" :class="todo.status === 'done' ? 'ok' : 'warn'" style="font-size: 10px">
+                    <span class="pill cal-pill-tiny" :class="todo.status === 'done' ? 'ok' : 'warn'">
                       {{ todo.status === 'done' ? '已处理' : '待处理' }}
                     </span>
                   </div>
                   <div
-                    style="word-break: break-word; line-height: 1.4"
-                    :style="
-                      todo.status === 'done'
-                        ? { textDecoration: 'line-through', color: 'var(--text-muted)' }
-                        : { color: 'var(--text-primary)' }
-                    "
+                    class="cal-todo-text"
+                    :class="{ 'is-done': todo.status === 'done' }"
                   >
                     <MentionText :text="todo.text" />
                   </div>
@@ -1513,114 +1485,109 @@ function openYearDay(ymd: string): void {
 
           <!-- 2. Follow-up Reminders on Selected Day -->
           <div v-if="selectedDayFollowups.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               当日跟进提醒 ({{ selectedDayFollowups.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="w in selectedDayFollowups"
                 :key="w.id"
-                class="source-row"
-                style="cursor: pointer; border-color: rgba(217, 119, 6, 0.25)"
+                class="source-row cal-clickable-row cal-followup-row"
                 @click="store.openInspector('item', w.id)"
               >
-                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
-                  <Bell :size="12" style="color: var(--warn); flex-shrink: 0" />
-                  <div style="min-width: 0; color: var(--text-primary); overflow-wrap: anywhere">
-                    <span class="mono" style="font-size: 10.5px; color: var(--text-muted); margin-right: 4px">{{ w.id }}</span>
+                <div class="cal-row-lead">
+                  <Bell :size="12" class="cal-followup-icon" />
+                  <div class="cal-row-text">
+                    <span class="mono cal-row-id">{{ w.id }}</span>
                     {{ w.title }}
                     <div v-if="w.summary" class="followup-summary"><MentionText :text="w.summary" /></div>
                   </div>
                 </div>
-                <span class="pill warn" style="font-size: 10px; flex-shrink: 0">跟进</span>
+                <span class="pill warn cal-pill-compact">跟进</span>
               </div>
             </div>
           </div>
 
           <!-- 3 & 4. Milestones & Meetings on Selected Day -->
           <div v-if="selectedDayMilestones.length > 0 || selectedDayMeetings.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               里程碑与会议 ({{ selectedDayMilestones.length + selectedDayMeetings.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="ms in selectedDayMilestones"
                 :key="ms.id"
-                class="source-row"
-                style="cursor: pointer; color: var(--ok)"
+                class="source-row cal-clickable-row cal-milestone-row"
                 @click="store.navigate('milestones')"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
-                  <Flag :size="12" style="flex-shrink: 0" />
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                <div class="cal-row-inline">
+                  <Flag :size="12" class="cal-icon-shrink" />
+                  <span class="cal-truncate">
                     {{ ms.phase }} · {{ ms.title }}
                   </span>
                 </div>
-                <span class="pill ok" style="font-size: 10px; flex-shrink: 0">{{ ms.status }}</span>
+                <span class="pill ok cal-pill-compact">{{ ms.status }}</span>
               </div>
               <div
                 v-for="entry in selectedDayMeetings"
                 :key="`${entry.meeting.id}-${entry.occurrenceDate || entry.date}`"
-                class="source-row"
-                style="cursor: pointer; color: var(--violet)"
+                class="source-row cal-clickable-row cal-meeting-row"
                 @click="entry.cancelled && entry.meeting.seriesId && entry.meeting.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.seriesId, entry.meeting.occurrenceDate, entry.date) : entry.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.id, entry.occurrenceDate, entry.date) : store.openMeeting(entry.meeting.id)"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
-                  <Mic :size="12" style="flex-shrink: 0" />
-                  <div style="min-width: 0; overflow-wrap: anywhere" :style="entry.cancelled ? { color: 'var(--text-muted)' } : undefined">
+                <div class="cal-row-inline">
+                  <Mic :size="12" class="cal-icon-shrink" />
+                  <div class="cal-meeting-title" :class="{ 'is-cancelled': entry.cancelled }">
                     {{ entry.meeting.title }}
                     <div v-if="entry.meeting.summary" class="followup-summary"><MentionText :text="entry.meeting.summary" /></div>
                   </div>
                 </div>
-                <span class="pill" :class="entry.cancelled ? 'slate' : 'violet'" style="font-size: 10px; flex-shrink: 0">{{ entry.cancelled ? '已取消' : '会议' }}</span>
+                <span class="pill cal-pill-compact" :class="entry.cancelled ? 'slate' : 'violet'">{{ entry.cancelled ? '已取消' : '会议' }}</span>
               </div>
             </div>
           </div>
 
           <!-- 5. Daily Worklogs List -->
           <div v-if="selectedDayWorklogs.length > 0">
-            <div style="font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px">
+            <div class="cal-section-label">
               当日工时记录 ({{ selectedDayWorklogs.length }})
             </div>
             <div class="source-chip-list">
               <div
                 v-for="wl in selectedDayWorklogs"
                 :key="wl.id"
-                class="source-row"
-                style="flex-direction: column; align-items: stretch; gap: 4px"
+                class="source-row cal-worklog-row"
               >
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-                  <div style="display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap">
-                    <strong style="font-size: 11.5px; color: var(--text-primary)">
+                <div class="cal-worklog-head">
+                  <div class="cal-worklog-badges">
+                    <strong class="cal-worklog-person">
                       {{ store.getPerson(wl.personId).name.split(' ')[0] }}
                     </strong>
-                    <span v-if="wl.projectId" class="pill slate pill-square" style="font-size: 10px">
+                    <span v-if="wl.projectId" class="pill slate pill-square cal-pill-tiny">
                       {{ store.getProject(wl.projectId)?.name || wl.projectId }}
                     </span>
-                    <span v-else class="pill accent pill-square" style="font-size: 10px">日常协调</span>
+                    <span v-else class="pill accent pill-square cal-pill-tiny">日常协调</span>
                     <span
                       v-if="wl.itemId"
-                      class="item-ref-tag"
-                      style="font-size: 10.5px"
+                      class="item-ref-tag cal-ref-tag"
                       @click="store.openInspector('item', wl.itemId)"
                     >
                       {{ wl.itemId }}
                     </span>
-                    <span v-else-if="wl.itemTitle" class="pill slate" style="font-size: 10.5px; white-space: normal; overflow-wrap: anywhere">{{ wl.itemTitle }}（已删除）</span>
-                    <span v-if="wl.recurringOccurrenceDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">期次 {{ wl.recurringOccurrenceDate }}</span>
+                    <span v-else-if="wl.itemTitle" class="pill slate cal-deleted-item">{{ wl.itemTitle }}（已删除）</span>
+                    <span v-if="wl.recurringOccurrenceDate" class="mono cal-occurrence-tag">期次 {{ wl.recurringOccurrenceDate }}</span>
                     <template v-if="wl.meetingId || wl.meetingTitle">
-                      <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" style="font-size: 10.5px; max-width: 100%; overflow-wrap: anywhere; text-align: left" @click="openMeetingLog(wl)">
+                      <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag cal-meeting-ref-btn" @click="openMeetingLog(wl)">
                         会议 · {{ meetingLogInfo(wl).title }}
                       </button>
-                      <span v-else class="pill slate pill-square" style="font-size: 10px; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
-                      <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
+                      <span v-else class="pill slate pill-square cal-deleted-meeting">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
+                      <span class="mono cal-occurrence-tag">{{ meetingLogInfo(wl).dateLabel }}<template v-if="meetingLogInfo(wl).date"> {{ meetingLogInfo(wl).date }}</template></span>
                     </template>
                   </div>
-                  <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
-                    <span v-if="wl.hours !== null" class="mono tabular" style="font-size: 11.5px; font-weight: 650; color: var(--accent)">
+                  <div class="cal-worklog-actions">
+                    <span v-if="wl.hours !== null" class="mono tabular cal-worklog-hours">
                       {{ wl.hours.toFixed(1) }}h
                     </span>
-                    <span v-else class="pill warn" style="font-size: 10px">待补</span>
+                    <span v-else class="pill warn cal-pill-tiny">待补</span>
                     <button
                       type="button"
                       class="row-icon-btn danger"
@@ -1631,7 +1598,7 @@ function openYearDay(ymd: string): void {
                     </button>
                   </div>
                 </div>
-                <div style="font-size: 11.5px; color: var(--text-secondary); word-break: break-word; line-height: 1.45">
+                <div class="cal-worklog-note">
                   {{ wl.note }}
                 </div>
               </div>
@@ -1640,7 +1607,7 @@ function openYearDay(ymd: string): void {
 
           <div
             v-if="selectedDayEmpty"
-            style="text-align: center; padding: 14px 4px; font-size: 11.5px; color: var(--text-muted)"
+            class="cal-day-empty"
           >
             {{ selectedDate }} {{ selectedDayHasRecurring ? '固定事项见上方，暂无其他排期、跟进或工时记录' : '暂无排期、跟进或工时记录' }}，可在上方直接补录。
           </div>
@@ -1652,6 +1619,867 @@ function openYearDay(ymd: string): void {
 </template>
 
 <style scoped>
+.cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.cal-title {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-primary);
+}
+
+.cal-title span {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.cal-filter-cluster {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cal-person-select {
+  min-width: 0;
+  max-width: min(100%, 200px);
+}
+
+.cal-inactive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cal-checkbox {
+  cursor: pointer;
+}
+
+.cal-project-select {
+  min-width: 0;
+  max-width: min(100%, 280px);
+}
+
+.cal-toggle-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cal-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cal-today-btn {
+  height: var(--ctrl-h-sm);
+}
+
+.cal-split-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 14px;
+  align-items: start;
+}
+
+@container main-canvas (max-width: 1040px) {
+  .cal-split-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cal-main-col {
+  min-width: 0;
+}
+
+.cal-board {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.cal-board-flush {
+  margin-bottom: 0;
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+}
+
+.cal-weekday {
+  padding: 7px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.cal-weekday.weekend {
+  color: var(--text-faint);
+}
+
+.cal-weekday-clickable {
+  cursor: pointer;
+}
+
+.cal-week-day-num {
+  margin-left: 4px;
+}
+
+.cal-week-row {
+  position: relative;
+  border-bottom: 1px solid var(--border-hairline);
+  min-height: 92px;
+  display: flex;
+  flex-direction: column;
+}
+
+.cal-week-row:last-child {
+  border-bottom: none;
+}
+
+.cal-week-row-tall {
+  min-height: 220px;
+}
+
+.cal-week-bg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  pointer-events: auto;
+}
+
+.cal-day-bg {
+  border-right: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.cal-day-bg:last-child {
+  border-right: none;
+}
+
+.cal-day-bg.weekend {
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.cal-day-bg.other-month {
+  background: var(--bg-shell);
+}
+
+.cal-day-bg:hover {
+  background: var(--bg-hover);
+}
+
+.cal-day-bg.selected {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.cal-week-days-header {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  pointer-events: none;
+}
+
+.cal-day-header-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 7px 3px;
+  min-width: 0;
+}
+
+.cal-day-hours-mini {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-day-num {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 99px;
+  line-height: 18px;
+}
+
+.cal-day-num.other-month {
+  color: var(--text-faint);
+  font-weight: 450;
+}
+
+.cal-day-num.today {
+  background: var(--danger);
+  color: #fff;
+  padding: 1px 7px;
+}
+
+.cal-week-tracks {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-auto-rows: 22px;
+  row-gap: 3px;
+  padding: 2px 0 8px;
+  pointer-events: none;
+}
+
+.cal-span-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin: 0 3px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 0.1s;
+  border: 1px solid transparent;
+}
+
+.cal-span-bar:hover {
+  filter: brightness(0.95);
+}
+
+.cal-span-bar.cont-left {
+  margin-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+}
+
+.cal-span-bar.cont-right {
+  margin-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+}
+
+.cal-span-bar.kind-holiday {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+}
+
+:global([data-theme="dark"]) .cal-span-bar.kind-holiday {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}
+
+.cal-span-bar.kind-workday {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+
+:global([data-theme="dark"]) .cal-span-bar.kind-workday {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.cal-span-bar.kind-item {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cal-span-bar.kind-milestone {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.cal-span-bar.kind-meeting {
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.cal-span-bar.kind-worklog {
+  background: var(--bg-code);
+  color: var(--text-primary);
+  border-color: var(--border-hairline);
+}
+
+.cal-span-bar.kind-followup {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: rgba(217, 119, 6, 0.25);
+}
+
+.cal-span-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.cal-span-dot.is-danger {
+  background: var(--danger);
+}
+
+.cal-span-dot.is-accent {
+  background: var(--accent);
+}
+
+.cal-span-dot.is-warn {
+  background: var(--warn);
+}
+
+.cal-dot-top {
+  margin-top: 5px;
+}
+
+.cal-span-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-more-row {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  pointer-events: none;
+  padding-bottom: 4px;
+}
+
+.cal-more-btn {
+  pointer-events: auto;
+  justify-self: start;
+  margin-left: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.cal-more-btn:hover {
+  color: var(--accent);
+}
+
+.cal-year-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 12px;
+}
+
+.cal-year-grid-spaced {
+  margin-bottom: 14px;
+}
+
+.mini-cal-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 10px 11px;
+}
+
+.mini-cal-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.mini-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.mini-cal-wd {
+  text-align: center;
+  font-size: 9.5px;
+  color: var(--text-faint);
+}
+
+.mini-cal-day {
+  height: 22px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.mini-cal-day:hover {
+  background: var(--bg-hover);
+}
+
+.mini-cal-day.today {
+  background: var(--danger);
+  color: #fff;
+  font-weight: 700;
+}
+
+.cal-empty-schedule-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.cal-side-card {
+  min-width: 0;
+}
+
+.cal-side-flush {
+  margin-bottom: 0;
+}
+
+.cal-recurring-section {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.cal-recurring-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.cal-recurring-title {
+  font-size: 12px;
+}
+
+.cal-recurring-range {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.cal-recurring-row {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  gap: 7px;
+}
+
+.cal-recurring-date {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.cal-recurring-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-recurring-done {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cal-muted-sm {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cal-day-head {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 12px;
+}
+
+.cal-day-hours-summary {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cal-day-mandays {
+  color: var(--text-muted);
+}
+
+.cal-create-triggers {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+}
+
+.cal-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.cal-full-ctrl {
+  width: 100%;
+  min-width: 0;
+}
+
+.cal-create-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cal-create-date {
+  flex: 0 0 156px;
+  width: 156px;
+  height: var(--ctrl-h-sm);
+}
+
+.cal-create-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.cal-quick-form {
+  padding: 10px 12px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cal-quick-top-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cal-quick-project {
+  flex: 1;
+  min-width: 0;
+}
+
+.cal-quick-hours {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.cal-quick-bottom-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cal-quick-note-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.cal-quick-submit {
+  height: var(--ctrl-h-sm);
+  padding: 0 11px;
+}
+
+.cal-day-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.cal-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+
+.cal-clickable-row {
+  cursor: pointer;
+}
+
+.cal-row-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cal-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cal-row-body {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.cal-row-title {
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.cal-row-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.cal-row-text {
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.cal-row-id {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.cal-pill-compact {
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.cal-pill-tiny {
+  font-size: 10px;
+}
+
+.cal-due-overdue {
+  border-color: rgba(220, 38, 38, 0.3);
+}
+
+.cal-due-upcoming {
+  border-color: rgba(59, 91, 219, 0.25);
+}
+
+.cal-row-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.cal-row-icon.is-danger {
+  color: var(--danger);
+}
+
+.cal-row-icon.is-accent {
+  color: var(--accent);
+}
+
+.cal-todo-row {
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.cal-todo-check-btn {
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+.cal-check-done {
+  color: var(--ok);
+}
+
+.cal-todo-box {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.cal-todo-content {
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+}
+
+.cal-todo-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+
+.cal-todo-meeting-pill {
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.cal-todo-text {
+  word-break: break-word;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.cal-todo-text.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.cal-followup-row {
+  border-color: rgba(217, 119, 6, 0.25);
+}
+
+.cal-followup-icon {
+  color: var(--warn);
+  flex-shrink: 0;
+}
+
+.cal-milestone-row {
+  color: var(--ok);
+}
+
+.cal-meeting-row {
+  color: var(--violet);
+}
+
+.cal-icon-shrink {
+  flex-shrink: 0;
+}
+
+.cal-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-meeting-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cal-meeting-title.is-cancelled {
+  color: var(--text-muted);
+}
+
+.cal-worklog-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.cal-worklog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cal-worklog-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cal-worklog-person {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.cal-ref-tag {
+  font-size: 10.5px;
+}
+
+.cal-deleted-item {
+  font-size: 10.5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cal-occurrence-tag {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.cal-meeting-ref-btn {
+  font-size: 10.5px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.cal-deleted-meeting {
+  font-size: 10px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cal-worklog-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cal-worklog-hours {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.cal-worklog-note {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.cal-day-empty {
+  text-align: center;
+  padding: 14px 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 .followup-summary {
   color: var(--text-muted);
   display: -webkit-box;

@@ -181,7 +181,7 @@ function submitInlineSignal(): void {
           placeholder="直接输入一句话灵感、领导要求或待跟进原话（支持 @姓名 #项目），按 Enter 立即入箱..."
           @keydown.enter.prevent="submitInlineSignal"
         />
-        <span style="font-size: 11px; color: var(--text-muted); white-space: nowrap">
+        <span class="inline-save-hint">
           <kbd>Enter</kbd> 保存
         </span>
       </div>
@@ -191,13 +191,10 @@ function submitInlineSignal(): void {
           <div
             v-for="sig in store.signals"
             :key="sig.id"
-            class="radar-item"
-            style="cursor: default; padding: 13px 15px"
+            class="radar-item signal-item"
           >
-            <div style="flex: 1; min-width: 0">
-              <div
-                style="display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 11.5px; color: var(--text-muted); flex-wrap: wrap"
-              >
+            <div class="signal-main">
+              <div class="signal-meta-row">
                 <span class="mono">{{ sig.id }}</span>
                 <span class="pill slate pill-square">{{ sig.sourceHint }}</span>
                 <span>{{ sig.createdAt }}</span>
@@ -206,7 +203,7 @@ function submitInlineSignal(): void {
                 </span>
               </div>
 
-              <div style="font-size: 13.5px; line-height: 1.55; margin-bottom: 7px">
+              <div class="signal-raw-body">
                 <template v-for="(seg, idx) in parseRichText(sig.raw)" :key="idx">
                   <span
                     v-if="seg.type === 'mention'"
@@ -224,7 +221,7 @@ function submitInlineSignal(): void {
 
               <div
                 v-if="sig.aiSuggestion"
-                style="font-size: 11.5px; color: var(--violet); background: var(--violet-soft); padding: 5px 9px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 6px"
+                class="signal-ai-suggestion"
               >
                 <span>✦ {{ sig.aiSuggestion }}</span>
               </div>
@@ -232,27 +229,25 @@ function submitInlineSignal(): void {
               <!-- Inline Target Picker for Merging into an Existing Work Item -->
               <div
                 v-if="mergingSignalId === sig.id"
-                style="margin-top: 10px; padding: 9px 10px; border-radius: var(--radius-sm); background: var(--bg-surface-2); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 7px"
+                class="signal-merge-box"
               >
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-                  <span style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
+                <div class="signal-merge-head">
+                  <span class="signal-merge-title">
                     选择要并入的目标需求/任务（将作为推进记录与来源原文追加）
                   </span>
                   <input
                     v-if="store.workItems.length >= 4"
                     v-model="mergeSearch"
                     type="text"
-                    class="mini-input"
-                    style="width: 175px; height: 25px; font-size: 11.5px"
+                    class="mini-input signal-merge-search"
                     placeholder="筛选编号 / 标题 / 项目..."
                     aria-label="筛选目标需求与任务"
                   />
                 </div>
-                <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap">
+                <div class="signal-merge-controls">
                   <select
                     v-model="mergeTargetId"
-                    class="mini-select"
-                    style="flex: 1; min-width: 220px"
+                    class="mini-select signal-merge-select"
                     aria-label="选择目标需求与任务"
                   >
                     <option value="">-- 请选择要并入的目标需求或任务 --</option>
@@ -283,8 +278,7 @@ function submitInlineSignal(): void {
                   </select>
                   <button
                     type="button"
-                    class="btn-primary"
-                    style="height: 28px; font-size: 11.5px"
+                    class="btn-primary btn-merge-action"
                     :disabled="!mergeTargetId"
                     @click="confirmMerge(sig.id)"
                   >
@@ -292,8 +286,7 @@ function submitInlineSignal(): void {
                   </button>
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 28px; font-size: 11.5px"
+                    class="btn-ghost btn-merge-action"
                     @click="cancelMerge"
                   >
                     取消
@@ -302,12 +295,11 @@ function submitInlineSignal(): void {
               </div>
             </div>
 
-            <div style="display: flex; flex-direction: column; gap: 6px; flex-shrink: 0">
-              <div style="display: flex; align-items: center; gap: 5px">
+            <div class="signal-actions-col">
+              <div class="signal-promote-row">
                 <button
                   type="button"
-                  class="btn-primary"
-                  style="height: 26px; font-size: 11.5px"
+                  class="btn-primary btn-signal-action"
                   title="转为任务并入需求与任务台账（默认）"
                   @click="promoteSignal(sig, '任务')"
                 >
@@ -315,8 +307,7 @@ function submitInlineSignal(): void {
                 </button>
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 26px; font-size: 11.5px"
+                  class="btn-secondary btn-signal-action"
                   title="转为需求并入需求与任务台账"
                   @click="promoteSignal(sig, '需求')"
                 >
@@ -325,25 +316,17 @@ function submitInlineSignal(): void {
               </div>
               <button
                 type="button"
-                class="btn-secondary"
-                style="height: 26px; font-size: 11.5px"
+                class="btn-secondary btn-signal-action"
+                :class="{ 'is-active-merge': mergingSignalId === sig.id }"
                 :disabled="store.workItems.length === 0"
                 :title="store.workItems.length === 0 ? '暂无已有需求或任务，请先「转为任务」或「转为需求」' : '选择已有需求或任务并入记录'"
-                :style="
-                  store.workItems.length === 0
-                    ? { opacity: 0.5, cursor: 'not-allowed' }
-                    : mergingSignalId === sig.id
-                      ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
-                      : undefined
-                "
                 @click="openMergePicker(sig)"
               >
                 {{ mergingSignalId === sig.id ? '收起选择' : '并入已有需求与任务' }}
               </button>
               <button
                 type="button"
-                class="btn-ghost"
-                style="height: 24px; font-size: 11px"
+                class="btn-ghost btn-signal-drop"
                 @click="store.dropSignal(sig.id)"
               >
                 忽略归档
@@ -351,10 +334,150 @@ function submitInlineSignal(): void {
             </div>
           </div>
         </template>
-        <div v-else style="padding: 36px; text-align: center; color: var(--text-muted)">
+        <div v-else class="empty-inbox">
           收件箱已清空，所有原始信息均已结构化入账。
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.inline-save-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.radar-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.radar-item:last-child {
+  border-bottom: none;
+}
+
+.signal-item {
+  cursor: default;
+}
+
+.signal-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.signal-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.signal-raw-body {
+  font-size: 13.5px;
+  line-height: 1.55;
+  margin-bottom: 7px;
+  word-break: break-word;
+}
+
+.signal-ai-suggestion {
+  font-size: 11.5px;
+  color: var(--violet);
+  background: var(--violet-soft);
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.signal-merge-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.signal-merge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.signal-merge-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.signal-merge-search {
+  width: 200px;
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.signal-merge-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.signal-merge-select {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+
+.btn-merge-action {
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.signal-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.signal-promote-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-signal-action {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.is-active-merge {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-signal-drop {
+  height: 24px;
+  font-size: 11px;
+}
+
+.empty-inbox {
+  padding: 36px;
+  text-align: center;
+  color: var(--text-muted);
+}
+</style>

@@ -82,7 +82,7 @@ onMounted(async () => {
         <button type="button" class="icon-btn" aria-label="关闭新建周期任务" @click="close">✕</button>
       </div>
       <div class="field-group">
-        <label class="field-label" for="recurring-title">任务名称 <span style="color: var(--danger)">*</span></label>
+        <label class="field-label" for="recurring-title">任务名称 <span class="required-mark">*</span></label>
         <MentionEditor id="recurring-title" v-model="title" compact rows="1" class="field-input" placeholder="例如：每周定量分析报告（支持 @人员）" />
       </div>
       <div class="form-grid-2">
@@ -112,7 +112,7 @@ onMounted(async () => {
           </select>
         </div>
         <div class="field-group">
-          <label class="field-label" for="recurring-start">首次日期 <span style="color: var(--danger)">*</span></label>
+          <label class="field-label" for="recurring-start">首次日期 <span class="required-mark">*</span></label>
           <input id="recurring-start" v-model="startDate" type="date" class="field-input" required />
         </div>
         <div class="field-group">
@@ -135,11 +135,56 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.recurring-task-modal { width: min(560px, 92vw); display: flex; flex-direction: column; gap: 12px; max-height: 80vh; overflow-y: auto; }
-.modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.modal-heading h3 { margin: 0; font-size: 15px; font-weight: 650; }
-.modal-heading p, .schedule-hint { margin: 3px 0 0; font-size: 11.5px; color: var(--text-muted); }
-.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.form-error { margin: 0; font-size: 12px; color: var(--danger); }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.recurring-task-modal {
+  width: min(580px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 82vh;
+  overflow-y: auto;
+}
+
+.modal-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.modal-heading h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.modal-heading p,
+.schedule-hint {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.required-mark {
+  color: var(--danger);
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.form-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
 </style>

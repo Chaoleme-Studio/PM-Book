@@ -416,6 +416,15 @@ function submitEditPerson(): void {
         </p>
       </div>
       <div class="view-toolbar">
+        <button type="button" class="btn-primary" @click="toggleCreateCard">
+          <UserPlus v-if="!showCreateCard" :size="13" />
+          <span>{{ showCreateCard ? '收起表单' : '添加成员' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="view-filter-bar">
+      <div class="filter-group filter-group-grow">
         <div class="seg-group" role="tablist" aria-label="成员范围筛选">
           <button
             type="button"
@@ -463,14 +472,9 @@ function submitEditPerson(): void {
         <input
           v-model="searchQuery"
           type="text"
-          class="mini-input"
-          style="width: 168px"
+          class="mini-input filter-search-input"
           placeholder="搜索姓名 / 岗位 / 部门..."
         />
-        <button type="button" class="btn-primary" @click="toggleCreateCard">
-          <UserPlus v-if="!showCreateCard" :size="13" />
-          <span>{{ showCreateCard ? '收起表单' : '添加成员' }}</span>
-        </button>
       </div>
     </div>
 
@@ -481,8 +485,8 @@ function submitEditPerson(): void {
           <span>录入新成员至共享人员池</span>
           <span class="pill slate">支持内部成员与外部客户联系人</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px">
-          <span style="font-size: 11.5px; color: var(--text-secondary)">外部 / 客户人员</span>
+        <div class="switch-row-inline">
+          <span class="switch-label-sm">外部 / 客户人员</span>
           <button
             type="button"
             role="switch"
@@ -496,8 +500,8 @@ function submitEditPerson(): void {
         </div>
       </div>
 
-      <div class="panel-body padded">
-        <div class="form-grid-2" style="margin-bottom: 10px">
+      <div class="panel-body padded create-card-body">
+        <div class="form-grid-2">
           <div class="field-group">
             <label class="field-label" for="personNameInput">姓名 *</label>
             <input
@@ -549,13 +553,13 @@ function submitEditPerson(): void {
           </div>
         </div>
 
-        <div class="form-grid-2" style="margin-bottom: 10px">
+        <div class="form-grid-2">
           <div class="field-group"><label class="field-label" for="personPhone">电话（可选）</label><input id="personPhone" v-model="newPhone" type="tel" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="personEmail">邮箱（可选）</label><input id="personEmail" v-model="newEmail" type="text" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="personCompany">单位（可选）</label><input id="personCompany" v-model="newCompany" type="text" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="personNotes">备注（可选）</label><input id="personNotes" v-model="newNotes" type="text" class="field-input" /></div>
         </div>
-        <div class="field-group" style="margin-bottom: 12px">
+        <div class="field-group">
           <label class="field-label" for="personTagsInput">擅长标签（空格或逗号分隔）</label>
           <input
             id="personTagsInput"
@@ -566,7 +570,7 @@ function submitEditPerson(): void {
           />
         </div>
 
-        <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px">
+        <div class="form-footer-actions">
           <button type="button" class="btn-ghost" @click="requestCloseCreateCard">取消</button>
           <button type="submit" class="btn-primary">确认添加到人员池</button>
         </div>
@@ -584,7 +588,7 @@ function submitEditPerson(): void {
               <th>当前活跃需求 / 任务</th>
               <th>待处理 @待办</th>
               <th>本周已登记工时（{{ store.hoursPerDay }}h/人天）</th>
-              <th style="min-width: 112px; text-align: right; white-space: nowrap">操作</th>
+              <th class="th-actions">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -596,8 +600,8 @@ function submitEditPerson(): void {
                 @click="store.openInspector('person', person.id)"
               >
                 <td>
-                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-                    <span style="font-weight: 650">{{ person.name }}</span>
+                  <div class="person-name-cell">
+                    <span class="person-name-text">{{ person.name }}</span>
                     <span v-if="person.id === 'U-ME'" class="pill accent">本人</span>
                     <span v-if="person.external" class="pill violet pill-square">外部/客户</span>
                     <span v-if="person.archived" class="pill slate">
@@ -606,36 +610,35 @@ function submitEditPerson(): void {
                   </div>
                 </td>
                 <td>
-                  <span style="color: var(--text-primary)">{{ person.title || '—' }}</span>
-                  <span v-if="person.dept" style="color: var(--text-muted)"> · {{ person.dept }}</span>
+                  <span class="person-title-text">{{ person.title || '—' }}</span>
+                  <span v-if="person.dept" class="text-muted"> · {{ person.dept }}</span>
                 </td>
                 <td class="tabular">
                   <template v-if="getStats(person.id).items.length > 0">
-                    <span style="font-weight: 600">{{ getStats(person.id).items.length }} 项</span>
-                    <span style="color: var(--text-muted); margin-left: 6px; font-size: 11.5px">
+                    <span class="items-total-text">{{ getStats(person.id).items.length }} 项</span>
+                    <span class="items-breakdown-text">
                       需求 {{ getStats(person.id).reqCount }} · 任务 {{ getStats(person.id).taskCount }}
                     </span>
                   </template>
-                  <span v-else style="color: var(--text-muted)">0 项</span>
+                  <span v-else class="text-muted">0 项</span>
                 </td>
                 <td class="tabular">
                   <span v-if="getStats(person.id).pendingMentions > 0" class="pill warn">
                     {{ getStats(person.id).pendingMentions }} 条待处理
                   </span>
-                  <span v-else style="color: var(--text-muted)">0</span>
+                  <span v-else class="text-muted">0</span>
                 </td>
                 <td class="mono tabular">
                   <span>{{ getStats(person.id).hours.toFixed(1) }}h</span>
-                  <span style="color: var(--text-muted); margin-left: 4px">
+                  <span class="hours-days-sub">
                     ({{ store.hoursToManDays(getStats(person.id).hours).toFixed(1) }}天)
                   </span>
                 </td>
-                <td style="white-space: nowrap; text-align: right" @click.stop>
-                  <div style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px">
+                <td class="td-actions" @click.stop>
+                  <div class="person-row-actions">
                     <button
                       type="button"
-                      class="btn-secondary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-secondary btn-row-compact"
                       :title="`编辑成员「${person.name}」`"
                       :aria-label="`编辑成员 ${person.name}`"
                       @click="openEditModal(person)"
@@ -646,8 +649,7 @@ function submitEditPerson(): void {
                     <button
                       v-if="person.id !== 'U-ME' && !person.archived"
                       type="button"
-                      class="btn-secondary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px; color: var(--warn)"
+                      class="btn-secondary btn-row-compact btn-warn-text"
                       title="停用/归档该成员（历史工时与事项记录完整保留）"
                       @click="handleArchivePerson(person)"
                     >
@@ -657,8 +659,7 @@ function submitEditPerson(): void {
                     <button
                       v-else-if="person.id !== 'U-ME' && person.archived"
                       type="button"
-                      class="btn-secondary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px; color: var(--ok)"
+                      class="btn-secondary btn-row-compact btn-ok-text"
                       title="恢复该成员为活跃状态"
                       @click="handleRestorePerson(person.id)"
                     >
@@ -670,7 +671,7 @@ function submitEditPerson(): void {
               </tr>
             </template>
             <tr v-else>
-              <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted)">
+              <td colspan="6" class="empty-table-cell">
                 当前筛选条件下暂无人员记录
               </td>
             </tr>
@@ -688,20 +689,10 @@ function submitEditPerson(): void {
       aria-label="编辑成员信息"
       @keydown.esc.prevent.stop="requestCloseEditModal"
     >
-      <form class="action-modal-card" @submit.prevent="submitEditPerson">
-        <div
-          style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            margin-bottom: 12px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid var(--border-hairline);
-          "
-        >
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <strong style="font-size: 14px">编辑成员档案</strong>
+      <form class="action-modal-card edit-person-modal" @submit.prevent="submitEditPerson">
+        <div class="edit-modal-head">
+          <div class="edit-modal-title-group">
+            <strong class="edit-modal-title">编辑成员档案</strong>
             <span class="pill slate mono">{{ editingPerson.id }}</span>
             <span v-if="editingPerson.id === 'U-ME'" class="pill accent">本人</span>
           </div>
@@ -716,7 +707,7 @@ function submitEditPerson(): void {
           </button>
         </div>
 
-        <div class="form-grid-2" style="margin-bottom: 10px">
+        <div class="form-grid-2">
           <div class="field-group">
             <label class="field-label" for="editPersonNameInput">姓名 *</label>
             <input
@@ -767,22 +758,10 @@ function submitEditPerson(): void {
           </div>
         </div>
 
-        <div
-          style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding: 8px 10px;
-            margin-bottom: 10px;
-            border-radius: var(--radius-sm);
-            background: var(--bg-surface-2);
-            border: 1px solid var(--border-hairline);
-          "
-        >
+        <div class="external-switch-card">
           <div>
-            <div style="font-size: 12px; font-weight: 600">外部 / 客户协作者</div>
-            <div style="font-size: 11px; color: var(--text-muted)">
+            <div class="external-switch-title">外部 / 客户协作者</div>
+            <div class="external-switch-desc">
               开启后在人员池默认隐藏，但在人员提及、会议与事项协作中仍可正常引用
             </div>
           </div>
@@ -798,13 +777,13 @@ function submitEditPerson(): void {
           </button>
         </div>
 
-        <div class="form-grid-2" style="margin-bottom: 10px">
+        <div class="form-grid-2">
           <div class="field-group"><label class="field-label" for="editPersonPhone">电话（可选）</label><input id="editPersonPhone" v-model="editPhone" type="tel" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="editPersonEmail">邮箱（可选）</label><input id="editPersonEmail" v-model="editEmail" type="text" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="editPersonCompany">单位（可选）</label><input id="editPersonCompany" v-model="editCompany" type="text" class="field-input" /></div>
           <div class="field-group"><label class="field-label" for="editPersonNotes">备注（可选）</label><input id="editPersonNotes" v-model="editNotes" type="text" class="field-input" /></div>
         </div>
-        <div class="field-group" style="margin-bottom: 14px">
+        <div class="field-group">
           <label class="field-label" for="editPersonTagsInput">擅长标签（空格或逗号分隔）</label>
           <input
             id="editPersonTagsInput"
@@ -815,7 +794,7 @@ function submitEditPerson(): void {
           />
         </div>
 
-        <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px">
+        <div class="form-footer-actions">
           <button type="button" class="btn-ghost" @click="requestCloseEditModal">取消</button>
           <button type="submit" class="btn-primary">保存修改</button>
         </div>
@@ -823,3 +802,159 @@ function submitEditPerson(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.filter-group-grow {
+  flex: 1 1 100%;
+}
+
+.filter-search-input {
+  flex: 1 1 200px;
+  max-width: 280px;
+}
+
+.switch-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.switch-label-sm {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.create-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.form-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.th-actions {
+  min-width: 112px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.td-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.person-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.person-name-text {
+  font-weight: 650;
+}
+
+.person-title-text {
+  color: var(--text-primary);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.items-total-text {
+  font-weight: 600;
+}
+
+.items-breakdown-text {
+  color: var(--text-muted);
+  margin-left: 6px;
+  font-size: 11.5px;
+}
+
+.hours-days-sub {
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.person-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.btn-row-compact {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.btn-warn-text {
+  color: var(--warn);
+}
+
+.btn-ok-text {
+  color: var(--ok);
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 28px;
+  color: var(--text-muted);
+}
+
+.edit-person-modal {
+  width: min(560px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.edit-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.edit-modal-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-modal-title {
+  font-size: 14px;
+}
+
+.external-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.external-switch-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.external-switch-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+</style>

@@ -1963,8 +1963,8 @@ onUnmounted(() => {
     <template v-if="activeItem">
       <div class="inspector-head">
         <div class="inspector-top-row">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <span class="mono" style="font-size: 11.5px; color: var(--text-muted)">
+          <div class="insp-head-badges">
+            <span class="mono insp-item-id">
               {{ activeItem.id }}
             </span>
             <select
@@ -1988,8 +1988,7 @@ onUnmounted(() => {
             </span>
             <span
               v-if="activeItem.legacyType && activeItem.legacyType !== activeItem.type"
-              class="pill slate pill-square"
-              style="opacity: 0.85"
+              class="pill slate pill-square insp-legacy-pill"
               title="历史迁移来源类型"
             >
               原:{{ activeItem.legacyType }}
@@ -1999,8 +1998,7 @@ onUnmounted(() => {
             <button
               v-if="!activeItem.recurrence"
               type="button"
-              class="btn-secondary"
-              style="height: 22px; padding: 0 8px; font-size: 11px"
+              class="btn-secondary insp-convert-btn"
               title="无损转换事项类型（保留全部记录、附件、人员与工时）"
               @click="store.convertWorkItemType(activeItem.id, activeItem.type === '任务' ? '需求' : '任务')"
             >
@@ -2008,12 +2006,11 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
+          <div class="insp-head-actions">
             <button
               v-if="itemOwner"
               type="button"
-              class="mention-tag"
-              style="border: none; font-size: 11px"
+              class="mention-tag insp-owner-tag"
               title="点击查看负责人详情"
               @click="store.openInspector('person', itemOwner.id)"
             >
@@ -2021,8 +2018,7 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
-              class="text-btn"
-              style="color: var(--danger); font-size: 11px"
+              class="text-btn insp-danger-link"
               :disabled="deletingItem"
               :aria-label="`删除${activeItem.type}`"
               @click="openDeleteItemDialog"
@@ -2040,27 +2036,27 @@ onUnmounted(() => {
         </div>
 
         <h2 class="inspector-title"><MentionText :text="activeItem.titleMentionText || activeItem.title" /></h2>
-        <div style="font-size: 12px; color: var(--text-secondary)"><MentionText :text="activeItem.summary" /></div>
+        <div class="insp-subtitle"><MentionText :text="activeItem.summary" /></div>
       </div>
 
       <Teleport to="body">
         <div v-if="deleteItemPreview" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-item-title" @keydown.esc.stop.prevent="!deletingItem && (deleteItemPreview = null)">
-          <div class="action-modal-card" style="display: flex; flex-direction: column; gap: 12px">
-            <h3 id="delete-item-title" style="margin: 0">删除「{{ deleteItemPreview.title }}」？</h3>
-            <p style="margin: 0; color: var(--text-secondary); font-size: 12px">
+          <div class="action-modal-card insp-modal-card">
+            <h3 id="delete-item-title" class="insp-modal-title">删除「{{ deleteItemPreview.title }}」？</h3>
+            <p class="insp-modal-desc">
               此事项有 {{ deleteItemPreview.descendantCount }} 个下级、{{ deleteItemPreview.subtreeWorklogCount }} 条相关工作记录、{{ deleteItemPreview.fileCount }} 份关联资料，
               {{ deleteItemPreview.meetingCandidateCount }} 条会议行动和 {{ deleteItemPreview.riskCount }} 条风险关联。
             </p>
-            <label v-if="deleteItemPreview.descendantCount" style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px">
+            <label v-if="deleteItemPreview.descendantCount" class="insp-modal-check">
               <input v-model="deleteItemChildren" type="checkbox" />
               <span>一并删除全部 {{ deleteItemPreview.descendantCount }} 个下级；不勾选时保留并上提直接子项</span>
             </label>
-            <label v-if="deleteItemChildren ? deleteItemPreview.subtreeWorklogCount : deleteItemPreview.itemWorklogCount" style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px">
+            <label v-if="deleteItemChildren ? deleteItemPreview.subtreeWorklogCount : deleteItemPreview.itemWorklogCount" class="insp-modal-check">
               <input v-model="deleteItemWorklogs" type="checkbox" />
               <span>一并删除被删除事项的 {{ deleteItemChildren ? deleteItemPreview.subtreeWorklogCount : deleteItemPreview.itemWorklogCount }} 条工作记录；不勾选时保留并固定当前统计归属</span>
             </label>
-            <p style="margin: 0; color: var(--text-muted); font-size: 11.5px">会议、风险和文件的事项关联将解除；本地原文件及历史报告保留。其他窗口更新后需要重新确认。</p>
-            <div style="display: flex; justify-content: flex-end; gap: 8px">
+            <p class="insp-modal-hint">会议、风险和文件的事项关联将解除；本地原文件及历史报告保留。其他窗口更新后需要重新确认。</p>
+            <div class="insp-modal-actions">
               <button type="button" class="btn-secondary" :disabled="deletingItem" @click="deleteItemPreview = null">取消</button>
               <button type="button" class="btn-primary" :disabled="deletingItem" @click="confirmDeleteItem">{{ deletingItem ? '正在删除…' : '确认删除' }}</button>
             </div>
@@ -2108,109 +2104,100 @@ onUnmounted(() => {
         <!-- TAB 1: Overview & Structured Sources & Actions -->
         <template v-if="store.inspector.tab === 'overview'">
           <details v-if="itemDraftRecoveries.length" class="section-block" aria-label="保留的冲突草稿">
-            <summary style="cursor: pointer; color: var(--warn); font-size: 12px">已保留 {{ itemDraftRecoveries.length }} 份编号冲突前的草稿，点击查看</summary>
-            <p style="font-size: 11px; color: var(--text-muted)">这些内容与当前表单分开保存，可选择文字复制后自行整理。</p>
-            <div v-for="entry in itemDraftRecoveries" :key="entry.id" style="margin-top: 8px; font-size: 11.5px">
+            <summary class="insp-recovery-summary">已保留 {{ itemDraftRecoveries.length }} 份编号冲突前的草稿，点击查看</summary>
+            <p class="insp-hint-xs">这些内容与当前表单分开保存，可选择文字复制后自行整理。</p>
+            <div v-for="entry in itemDraftRecoveries" :key="entry.id" class="insp-recovery-entry">
               <strong>{{ entry.kind === 'progress' ? '推进草稿' : entry.kind === 'recurring' ? '周期任务草稿' : '其他草稿' }} · 原编号 {{ entry.originalItemId }}</strong>
-              <pre style="white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; color: var(--text-secondary)">{{ describeRecoveredItemDraft(entry) }}</pre>
+              <pre class="insp-recovery-pre">{{ describeRecoveredItemDraft(entry) }}</pre>
             </div>
           </details>
           <section v-if="activeItem.recurrence" class="section-block" aria-label="周期任务规则与完成记录">
             <div class="section-block-title"><span>周期与完成记录</span></div>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px">
-                <label><span class="kv-label">重复频率</span>
-                  <select v-model="recurringFrequencyDraft" class="mini-select" style="width: 100%" aria-label="周期重复频率">
+            <div class="insp-stack-md">
+              <div class="insp-grid-2">
+                <label class="insp-field"><span class="kv-label">重复频率</span>
+                  <select v-model="recurringFrequencyDraft" class="mini-select insp-full-ctrl" aria-label="周期重复频率">
                     <option value="weekly">每周</option><option value="monthly">每月</option>
                   </select>
                 </label>
-                <label><span class="kv-label">首次日期</span><input v-model="recurringStartDraft" type="date" class="mini-input" style="width: 100%" aria-label="周期首次日期" /></label>
-                <label><span class="kv-label">结束日期（可选）</span><input v-model="recurringUntilDraft" type="date" class="mini-input" style="width: 100%" aria-label="周期结束日期" /></label>
-                <div style="display: flex; align-items: center; gap: 8px; font-size: 11.5px">
+                <label class="insp-field"><span class="kv-label">首次日期</span><input v-model="recurringStartDraft" type="date" class="mini-input insp-full-ctrl" aria-label="周期首次日期" /></label>
+                <label class="insp-field"><span class="kv-label">结束日期（可选）</span><input v-model="recurringUntilDraft" type="date" class="mini-input insp-full-ctrl" aria-label="周期结束日期" /></label>
+                <div class="insp-switch-row">
                   <button type="button" role="switch" class="pm-switch" :aria-checked="recurringShowOnCalendarDraft" aria-label="在日历显示单日标记" @click="recurringShowOnCalendarDraft = !recurringShowOnCalendarDraft"><span class="pm-switch-thumb" /></button>
                   <span>在日历显示单日标记</span>
                 </div>
               </div>
-              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <div class="insp-form-row">
                 <button type="button" class="btn-secondary" @click="saveRecurringRule">保存周期设置</button>
-                <span style="font-size: 11px; color: var(--text-muted)">修改规则不会删除历史记录</span>
+                <span class="insp-hint-xs">修改规则不会删除历史记录</span>
               </div>
-              <div style="border-top: 1px solid var(--border-hairline); padding-top: 8px; font-size: 11.5px">
-                最近完成：<span v-if="recurringLastCompletion" class="mono">{{ formatRecurringCompletion(recurringLastCompletion.completedAt) }}（期次 {{ recurringLastCompletion.occurrenceDate }}）</span><span v-else style="color: var(--text-muted)">暂无完成记录</span>
+              <div class="insp-divider-top">
+                最近完成：<span v-if="recurringLastCompletion" class="mono">{{ formatRecurringCompletion(recurringLastCompletion.completedAt) }}（期次 {{ recurringLastCompletion.occurrenceDate }}）</span><span v-else class="insp-text-muted">暂无完成记录</span>
               </div>
-              <div v-if="recurringRecentOccurrences.length" style="display: flex; flex-direction: column; gap: 4px">
-                <div v-for="entry in recurringRecentOccurrences" :key="entry.date" class="source-row" style="font-size: 11px; gap: 8px">
+              <div v-if="recurringRecentOccurrences.length" class="insp-stack-xs">
+                <div v-for="entry in recurringRecentOccurrences" :key="entry.date" class="source-row insp-occurrence-row">
                   <span class="mono">{{ entry.date }}</span>
-                  <span style="flex: 1; color: var(--text-muted)">{{ entry.completion ? `完成记录 ${formatRecurringCompletion(entry.completion.completedAt)}` : '暂无完成记录' }}</span>
+                  <span class="insp-flex-1-muted">{{ entry.completion ? `完成记录 ${formatRecurringCompletion(entry.completion.completedAt)}` : '暂无完成记录' }}</span>
                   <button type="button" class="text-btn" @click="recurringCompletionDate = entry.date">{{ entry.completion ? '修改记录' : '记录完成' }}</button>
                 </div>
               </div>
-              <div v-if="recurringCompletionDraftDates.length" aria-label="未保存的完成记录草稿" style="display: flex; gap: 5px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--text-muted)">
+              <div v-if="recurringCompletionDraftDates.length" aria-label="未保存的完成记录草稿" class="insp-draft-pills">
                 <span>未保存草稿：</span>
                 <button v-for="date in recurringCompletionDraftDates" :key="date || 'unselected'" type="button" class="text-btn mono" @click="recurringCompletionDate = date">{{ date || '未选期次' }}</button>
               </div>
-              <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+              <div class="insp-form-card insp-recurring-completion-form">
                 <RecurringOccurrenceInput v-model="recurringCompletionDate" :item="activeItem" :anchor-date="store.currentDate" label="完成期次" />
-                <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px">实际完成日期 <input v-model="recurringCompletedAt" type="date" class="mini-input mono" aria-label="实际完成日期" /></label>
-                <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px">时间（可选） <input v-model="recurringCompletedTime" type="time" class="mini-input mono" aria-label="实际完成时间（可选）" /></label>
-                <input v-model="recurringCompletionNote" class="mini-input" style="flex: 1; min-width: 110px" placeholder="完成说明（可选）" aria-label="周期任务完成说明" />
+                <label class="insp-inline-field">实际完成日期 <input v-model="recurringCompletedAt" type="date" class="mini-input mono insp-date-ctrl" aria-label="实际完成日期" /></label>
+                <label class="insp-inline-field">时间（可选） <input v-model="recurringCompletedTime" type="time" class="mini-input mono insp-time-ctrl" aria-label="实际完成时间（可选）" /></label>
+                <input v-model="recurringCompletionNote" class="mini-input insp-recurring-note" placeholder="完成说明（可选）" aria-label="周期任务完成说明" />
                 <button type="button" class="btn-secondary" @click="saveRecurringCompletion">保存完成记录</button>
               </div>
             </div>
           </section>
           <div
             v-if="!activeItem.recurrence && activeItem.status === '已终止'"
-            style="
-              padding: 10px 12px;
-              border-radius: var(--radius-md);
-              background: var(--danger-soft);
-              border: 1px solid rgba(220, 38, 38, 0.25);
-              font-size: 12px;
-            "
+            class="insp-alert-danger"
           >
-            <div style="font-weight: 650; color: var(--danger); margin-bottom: 3px">
+            <div class="insp-alert-danger-title">
               ⛔ 已终止归档（永久留存全部历史与来源）
             </div>
             <div>原因：{{ activeItem.terminationReason || '明确不再开展' }}</div>
           </div>
 
           <div class="section-block">
-            <div class="section-block-title" style="margin-bottom: 6px">
+            <div class="section-block-title insp-section-title-tight">
               <span>事项核心信息与归属</span>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 6px">
-              <label style="display: flex; flex-direction: column; gap: 2px">
+            <div class="insp-stack-sm">
+              <label class="insp-field">
                 <span class="kv-label">事项标题</span>
                 <MentionEditor
                   v-model="titleDraft"
                   rows="1"
-                  class="mini-input"
-                  style="width: 100%; height: 27px; font-size: 12px; font-weight: 600"
+                  class="mini-input insp-title-editor"
                   placeholder="输入事项标题..."
                   aria-label="事项标题"
                   @blur="commitItemTitle"
                   @keydown.enter.prevent="commitItemTitle"
                 />
               </label>
-              <label style="display: flex; flex-direction: column; gap: 2px">
+              <label class="insp-field">
                 <span class="kv-label">摘要与背景说明</span>
                 <MentionEditor
                   v-model="summaryDraft"
                   rows="2"
-                  class="field-textarea"
-                  style="min-height: 44px; font-size: 11.5px; padding: 5px 8px"
+                  class="field-textarea insp-summary-editor"
                   placeholder="补充事项背景、验收口径或说明..."
                   aria-label="事项摘要"
                   @change="commitItemSummary"
                 />
               </label>
-              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
-                <label style="display: flex; flex-direction: column; gap: 2px">
+              <div class="insp-grid-2">
+                <label class="insp-field">
                   <span class="kv-label">主责人</span>
                   <select
                     :value="activeItem.ownerId"
-                    class="mini-select"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-select insp-ctrl-sm"
                     aria-label="主责人"
                     @change="handleItemOwnerChange"
                   >
@@ -2229,12 +2216,11 @@ onUnmounted(() => {
                     </optgroup>
                   </select>
                 </label>
-                <label style="display: flex; flex-direction: column; gap: 2px">
+                <label class="insp-field">
                   <span class="kv-label">归属主项目</span>
                   <select
                     :value="activeItem.projectId"
-                    class="mini-select"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-select insp-ctrl-sm"
                     aria-label="归属主项目"
                     @change="handleItemProjectChange"
                   >
@@ -2261,13 +2247,12 @@ onUnmounted(() => {
                 跳转上级 {{ activeParentItem.id }} →
               </button>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <label style="display: flex; flex-direction: column; gap: 2px">
+            <div class="insp-stack-md">
+              <label class="insp-field">
                 <span class="kv-label">上级需求（支持无限父子层级，仅可选需求节点）</span>
                 <select
                   :value="activeItem.parentId ?? ''"
-                  class="mini-select"
-                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  class="mini-select insp-ctrl-sm"
                   aria-label="上级需求"
                   @change="handleParentChange"
                 >
@@ -2280,13 +2265,12 @@ onUnmounted(() => {
 
               <div
                 v-if="activeParentItem"
-                class="source-row"
-                style="cursor: pointer"
+                class="source-row insp-clickable"
                 @click="store.openInspector('item', activeParentItem.id)"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
-                  <span class="pill violet pill-square" style="flex-shrink: 0">上级需求</span>
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550">
+                <div class="insp-row-main">
+                  <span class="pill violet pill-square insp-no-shrink">上级需求</span>
+                  <span class="insp-truncate-bold">
                     {{ activeParentItem.id }} · {{ activeParentItem.title }}
                   </span>
                 </div>
@@ -2294,57 +2278,53 @@ onUnmounted(() => {
               </div>
 
               <template v-if="activeItem.type === '需求'">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 2px">
+                <div class="insp-child-section-label">
                   <span class="kv-label">直接下级子需求与任务 ({{ directChildItems.length }})</span>
                 </div>
                 <div v-if="directChildItems.length > 0" class="source-chip-list">
                   <div
                     v-for="child in directChildItems"
                     :key="child.id"
-                    class="source-row"
-                    style="cursor: pointer"
+                    class="source-row insp-clickable"
                     @click="store.openInspector('item', child.id)"
                   >
-                    <div style="min-width: 0; flex: 1">
-                      <div style="display: flex; align-items: center; gap: 5px">
+                    <div class="insp-flex-main">
+                      <div class="insp-child-head">
                         <span
-                          class="pill pill-square"
+                          class="pill pill-square insp-pill-xs"
                           :class="child.type === '需求' ? 'violet' : 'accent'"
-                          style="font-size: 10px; padding: 1px 5px; flex-shrink: 0"
                         >
                           {{ child.type }}
                         </span>
-                        <span style="font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                        <span class="insp-truncate-bold">
                           {{ child.id }} · {{ child.title }}
                         </span>
                       </div>
-                      <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
+                      <div class="insp-child-meta">
                         @{{ store.getPerson(child.ownerId).name.split(' ')[0] }}
                         · {{ child.recurrence ? (child.recurrence.frequency === 'weekly' ? '每周' : '每月') : (child.dueDate || '未设截止') }}
                         · 累计 {{ (store.workspaceRollup.byItemId.get(child.id)?.cumulativeHours ?? 0).toFixed(1) }}h
                       </div>
                     </div>
                     <span
-                      class="pill"
+                      class="pill insp-no-shrink"
                       :class="child.recurrence ? 'accent' : pillTone(store.getStatusMeta(child.status).tone)"
-                      style="flex-shrink: 0"
                     >
                       {{ child.recurrence ? '周期任务' : child.status }}
                     </span>
                   </div>
                 </div>
-                <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+                <div v-else class="insp-empty-hint">
                   暂无下级子需求或任务，可在下方直接拆解添加。
                 </div>
 
                 <form
-                  style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap"
+                  class="insp-inline-add"
                   @submit.prevent="submitQuickChild"
                 >
                   <select
                     v-model="childTypeDraft"
-                    class="mini-select"
-                    style="width: 82px; height: 26px; font-size: 11.5px"
+                    class="mini-select insp-child-type-select"
                     aria-label="子项类型"
                   >
                     <option value="任务">任务</option>
@@ -2353,15 +2333,13 @@ onUnmounted(() => {
                   <input
                     v-model="childTitleDraft"
                     type="text"
-                    class="mini-input"
-                    style="flex: 1; min-width: 140px; height: 26px; font-size: 11.5px"
+                    class="mini-input insp-inline-add-input"
                     placeholder="输入子需求或任务标题（自动继承项目与合同模块）..."
                     aria-label="新建子项标题"
                   />
                   <button
                     type="submit"
-                    class="btn-secondary"
-                    style="height: 26px; font-size: 11.5px"
+                    class="btn-secondary insp-inline-add-btn"
                     :disabled="!childTitleDraft.trim()"
                   >
                     <Plus :size="12" />
@@ -2378,21 +2356,19 @@ onUnmounted(() => {
               <span>{{ activeItem.recurrence ? '风险标记与工时汇总' : '截止日期、风险标记与工时汇总' }}</span>
               <span
                 v-if="itemRollupBucket.descendantHours > 0"
-                class="pill accent tabular"
-                style="font-size: 10.5px"
+                class="pill accent tabular insp-pill-sm"
               >
                 累计 {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h
               </span>
             </div>
-            <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px">
-              <div v-if="!activeItem.recurrence" style="display: flex; flex-direction: column; gap: 3px">
-                <div style="display: flex; align-items: center; justify-content: space-between">
+            <div class="insp-grid-2-mb">
+              <div v-if="!activeItem.recurrence" class="insp-field-tight">
+                <div class="insp-label-row">
                   <span class="kv-label">截止日期（可选）</span>
                   <button
                     v-if="dueDateDraft || activeItem.dueDate"
                     type="button"
-                    class="text-btn"
-                    style="font-size: 10.5px"
+                    class="text-btn insp-text-btn-xs"
                     @click="clearDueDate"
                   >
                     清空
@@ -2401,24 +2377,18 @@ onUnmounted(() => {
                 <input
                   v-model="dueDateDraft"
                   type="date"
-                  class="mini-input mono"
-                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  class="mini-input mono insp-ctrl-sm"
                   aria-label="截止日期"
                   @change="commitDueDate"
                 />
               </div>
 
-              <div style="display: flex; flex-direction: column; gap: 3px">
+              <div class="insp-field-tight">
                 <span class="kv-label">风险标记</span>
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 26px; justify-content: flex-start; font-size: 11.5px"
-                  :style="
-                    activeItem.riskFlag
-                      ? { background: 'var(--danger-soft)', borderColor: 'rgba(220, 38, 38, 0.35)', color: 'var(--danger)' }
-                      : undefined
-                  "
+                  class="btn-secondary insp-risk-btn"
+                  :class="{ 'is-active': activeItem.riskFlag }"
                   @click="toggleRiskFlag"
                 >
                   <span>{{ activeItem.riskFlag ? '⚠ 已标记风险（点击取消）' : '☆ 正常（点击标记风险）' }}</span>
@@ -2428,14 +2398,13 @@ onUnmounted(() => {
 
             <label
               v-if="activeItem.riskFlag || activeItem.riskNote"
-              style="display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px"
+              class="insp-field-tight insp-mb-8"
             >
               <span class="kv-label">风险说明</span>
               <input
                 v-model="riskNoteDraft"
                 type="text"
-                class="mini-input"
-                style="width: 100%; height: 26px; font-size: 11.5px"
+                class="mini-input insp-ctrl-sm"
                 placeholder="填写风险原因、卡点影响或缓解措施..."
                 aria-label="风险说明"
                 @change="commitRiskNote"
@@ -2443,20 +2412,12 @@ onUnmounted(() => {
               />
             </label>
 
-            <div
-              style="
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 8px;
-                padding-top: 8px;
-                border-top: 1px solid var(--border-hairline);
-              "
-            >
+            <div class="insp-rollup-grid">
               <div class="kv-item">
                 <span class="kv-label">本级直接投入</span>
                 <span class="kv-val tabular">
                   {{ itemRollupBucket.directHours.toFixed(1) }}h
-                  <span style="font-size: 11px; color: var(--text-muted); font-weight: 400">
+                  <span class="insp-sub-unit">
                     ({{ store.hoursToManDays(itemRollupBucket.directHours).toFixed(2) }} 人天)
                   </span>
                 </span>
@@ -2465,7 +2426,7 @@ onUnmounted(() => {
                 <span class="kv-label">含下级累计投入（已去重）</span>
                 <span class="kv-val tabular">
                   {{ itemRollupBucket.cumulativeHours.toFixed(1) }}h
-                  <span style="font-size: 11px; color: var(--text-muted); font-weight: 400">
+                  <span class="insp-sub-unit">
                     ({{ store.hoursToManDays(itemRollupBucket.cumulativeHours).toFixed(2) }} 人天)
                   </span>
                 </span>
@@ -2480,8 +2441,7 @@ onUnmounted(() => {
               <div class="seg-group">
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 7px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn"
                   :class="{ active: itemEffectiveContractScope === 'in' }"
                   @click="setContractScope('in')"
                 >
@@ -2489,8 +2449,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 7px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn"
                   :class="{ active: itemEffectiveContractScope === 'out' }"
                   @click="setContractScope('out')"
                 >
@@ -2499,13 +2458,12 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div style="display: flex; flex-direction: column; gap: 8px">
-              <label style="display: flex; flex-direction: column; gap: 2px">
+            <div class="insp-stack-md">
+              <label class="insp-field">
                 <span class="kv-label">合同 / 多级功能模块</span>
                 <select
                   :value="selectedContractModuleKey"
-                  class="mini-select"
-                  style="width: 100%; height: 26px; font-size: 11.5px"
+                  class="mini-select insp-ctrl-sm"
                   aria-label="合同功能模块"
                   @change="handleContractModuleChange"
                 >
@@ -2529,33 +2487,23 @@ onUnmounted(() => {
               <!-- Module Change Directory Migration Prompt -->
               <div
                 v-if="pendingDirMigration && pendingDirMigration.itemId === activeItem.id"
-                style="
-                  padding: 8px 10px;
-                  border-radius: var(--radius-sm);
-                  background: var(--warn-soft);
-                  border: 1px solid rgba(217, 119, 6, 0.32);
-                  display: flex;
-                  flex-direction: column;
-                  gap: 6px;
-                  font-size: 11.5px;
-                "
+                class="insp-alert-warn"
               >
-                <div style="font-weight: 650; color: var(--warn)">
+                <div class="insp-alert-warn-title">
                   {{
                     /^(?:[A-Za-z]:[\\/]|\/|\\\\|\/\/)/.test(pendingDirMigration.oldDir)
                       ? '所属项目或目录路径已变更，是否迁移本地工作文件夹至当前项目目录？'
                       : '所属功能模块已变更，是否同步迁移本地工作文件夹？'
                   }}
                 </div>
-                <div class="mono" style="font-size: 10.5px; color: var(--text-secondary); word-break: break-all">
+                <div class="mono insp-path-text">
                   <div>原目录：{{ pendingDirMigration.oldDir }}</div>
                   <div>新目录：{{ pendingDirMigration.newDir }}</div>
                 </div>
-                <div style="display: flex; gap: 6px; align-items: center">
+                <div class="insp-form-row">
                   <button
                     type="button"
-                    class="btn-primary"
-                    style="height: 24px; font-size: 11px; padding: 0 9px"
+                    class="btn-primary insp-btn-xs"
                     :disabled="migratingDir"
                     @click="confirmMigrateDirectory"
                   >
@@ -2563,8 +2511,7 @@ onUnmounted(() => {
                   </button>
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 24px; font-size: 11px; padding: 0 7px"
+                    class="btn-ghost insp-btn-xs-ghost"
                     @click="dismissPendingDirMigration"
                   >
                     暂不迁移
@@ -2573,35 +2520,23 @@ onUnmounted(() => {
               </div>
 
               <!-- Local Working Directory (On-Demand Creation) -->
-              <div
-                style="
-                  padding: 8px 9px;
-                  border-radius: var(--radius-sm);
-                  background: var(--bg-surface-2);
-                  border: 1px solid var(--border-hairline);
-                  display: flex;
-                  flex-direction: column;
-                  gap: 6px;
-                "
-              >
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
+              <div class="insp-dir-box">
+                <div class="insp-label-row insp-wrap">
                   <span class="kv-label">本地工作目录（首次粘贴截图或添加附件时按需创建目录）</span>
                   <span
-                    class="pill pill-square"
+                    class="pill pill-square insp-pill-xxs"
                     :class="activeItem.boundFolderPath ? 'ok' : 'slate'"
-                    style="font-size: 10px"
                   >
                     {{ activeItem.boundFolderPath ? '已绑定自定义目录' : '按规则自动映射' }}
                   </span>
                 </div>
-                <div class="mono" style="font-size: 11px; color: var(--text-primary); word-break: break-all">
+                <div class="mono insp-dir-path">
                   {{ itemExpectedDir || '04 工作记录/未关联合同模块的工作' }}
                 </div>
-                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+                <div class="insp-form-row">
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary insp-btn-xs"
                     @click="handleBindWorkItemFolder"
                   >
                     <FolderOpen :size="12" />
@@ -2609,8 +2544,7 @@ onUnmounted(() => {
                   </button>
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary insp-btn-xs"
                     @click="handleOpenWorkItemDir"
                   >
                     <span>打开目录</span>
@@ -2618,8 +2552,7 @@ onUnmounted(() => {
                   <button
                     v-if="activeItem.boundFolderPath"
                     type="button"
-                    class="text-btn"
-                    style="font-size: 11px; color: var(--text-muted)"
+                    class="text-btn insp-muted-link"
                     @click="store.bindWorkItemFolder(activeItem.id, '')"
                   >
                     恢复默认规则目录
@@ -2627,24 +2560,22 @@ onUnmounted(() => {
                 </div>
                 <form
                   v-if="editingManualDir"
-                  style="display: flex; gap: 6px; align-items: center; margin-top: 2px"
+                  class="insp-manual-dir-form"
                   @submit.prevent="submitManualFolderBind"
                 >
                   <input
                     v-model="manualDirDraft"
                     type="text"
-                    class="mini-input mono"
-                    style="flex: 1; height: 24px; font-size: 11px"
+                    class="mini-input mono insp-manual-dir-input"
                     placeholder="输入相对项目根目录的文件夹路径..."
                     aria-label="自定义相对工作目录"
                   />
-                  <button type="submit" class="btn-primary" style="height: 24px; font-size: 11px; padding: 0 8px">
+                  <button type="submit" class="btn-primary insp-btn-xs">
                     确认绑定
                   </button>
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 24px; font-size: 11px; padding: 0 6px"
+                    class="btn-ghost insp-btn-xs-ghost"
                     @click="editingManualDir = false"
                   >
                     取消
@@ -2663,52 +2594,47 @@ onUnmounted(() => {
               <label
                 v-for="todo in itemMentionTodos"
                 :key="todo.id"
-                class="source-row"
-                style="cursor: pointer; align-items: flex-start"
+                class="source-row insp-todo-row"
               >
-                <div style="display: flex; align-items: flex-start; gap: 7px; min-width: 0; flex: 1">
+                <div class="insp-todo-main">
                   <input
                     type="checkbox"
-                    style="margin-top: 2px"
+                    class="insp-todo-check"
                     :checked="todo.status === 'done'"
                     @change="store.toggleMentionTodo(todo.id)"
                   />
-                  <div style="min-width: 0; flex: 1">
-                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                  <div class="insp-flex-main">
+                    <div class="insp-todo-meta">
                       <span
                         class="mention-tag"
                         @click.stop.prevent="store.openInspector('person', todo.personId)"
                       >
                         @{{ store.getPerson(todo.personId).name }}
                       </span>
-                      <span class="pill slate pill-square" style="font-size: 10px">
+                      <span class="pill slate pill-square insp-pill-xxs">
                         {{ mentionSourceLabel(todo.sourceKind) }}
                       </span>
-                      <span v-if="todo.dueDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                      <span v-if="todo.dueDate" class="mono insp-pill-date">
                         {{ todo.dueDate }}
                       </span>
                     </div>
                     <div
-                      style="margin-top: 3px; word-break: break-word"
-                      :style="{
-                        textDecoration: todo.status === 'done' ? 'line-through' : 'none',
-                        color: todo.status === 'done' ? 'var(--text-muted)' : 'var(--text-primary)',
-                      }"
+                      class="insp-todo-text"
+                      :class="{ 'is-done': todo.status === 'done' }"
                     >
                       <MentionText :text="todo.text" />
                     </div>
                   </div>
                 </div>
                 <span
-                  class="pill"
+                  class="pill insp-no-shrink"
                   :class="todo.status === 'done' ? 'ok' : 'warn'"
-                  style="flex-shrink: 0"
                 >
                   {{ todo.status === 'done' ? '已处理' : '待处理' }}
                 </span>
               </label>
             </div>
-            <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+            <div v-else class="insp-empty-hint">
               暂无历史 @待办；在推进记录或正文中 @人员 会加入事项参与人
             </div>
           </div>
@@ -2729,9 +2655,7 @@ onUnmounted(() => {
                 {{ itemEffectiveLastMovedAt || '未记录' }}
                 <strong
                   v-if="itemStaleDays !== null"
-                  :style="{
-                    color: itemStaleDays >= 14 && itemIsActive ? 'var(--danger)' : 'inherit',
-                  }"
+                  :class="{ 'insp-stale-danger': itemStaleDays >= 14 && itemIsActive }"
                 >
                   · {{ itemStaleDays }} 天
                 </strong>
@@ -2742,8 +2666,7 @@ onUnmounted(() => {
               <input
                 v-model="plannedAtDraft"
                 type="date"
-                class="mini-input mono"
-                style="width: 100%; height: 25px; font-size: 11.5px"
+                class="mini-input mono insp-ctrl-xs"
                 aria-label="计划完成时间"
                 @change="commitPlannedAndFollowUp"
               />
@@ -2753,26 +2676,21 @@ onUnmounted(() => {
               <input
                 v-model="nextFollowUpAtDraft"
                 type="date"
-                class="mini-input mono"
-                style="width: 100%; height: 25px; font-size: 11.5px"
+                class="mini-input mono insp-ctrl-xs"
                 aria-label="下次跟进提醒日期"
                 @change="commitPlannedAndFollowUp"
               />
             </div>
-            <div
-              class="kv-item"
-              style="grid-column: 1 / -1; border-top: 1px solid var(--border-hairline); padding-top: 8px; margin-top: 2px"
-            >
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px">
+            <div class="kv-item insp-kv-span">
+              <div class="insp-kv-span-head">
                 <span class="kv-label">历史提出日期与精度（修改不影响最近推进时间）</span>
               </div>
-              <div style="display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px">
-                <label style="display: flex; flex-direction: column; gap: 2px">
+              <div class="insp-raised-grid">
+                <label class="insp-field">
                   <span class="kv-label">提出时间精度</span>
                   <select
                     v-model="raisedPrecisionDraft"
-                    class="mini-select"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-select insp-ctrl-sm"
                     aria-label="提出时间精度"
                     @change="handleRaisedPrecisionChange"
                   >
@@ -2781,14 +2699,13 @@ onUnmounted(() => {
                     <option value="unknown">时间不明</option>
                   </select>
                 </label>
-                <label style="display: flex; flex-direction: column; gap: 2px">
+                <label class="insp-field">
                   <span class="kv-label">提出时间</span>
                   <input
                     v-if="raisedPrecisionDraft === 'day'"
                     v-model="raisedAtDraft"
                     type="date"
-                    class="mini-input mono"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-input mono insp-ctrl-sm"
                     aria-label="提出日期"
                     @change="commitRaisedMeta"
                   />
@@ -2796,8 +2713,7 @@ onUnmounted(() => {
                     v-else-if="raisedPrecisionDraft === 'month'"
                     v-model="raisedAtDraft"
                     type="month"
-                    class="mini-input mono"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-input mono insp-ctrl-sm"
                     aria-label="提出月份"
                     @change="commitRaisedMeta"
                   />
@@ -2805,8 +2721,7 @@ onUnmounted(() => {
                     v-else
                     v-model="raisedAtDraft"
                     type="text"
-                    class="mini-input"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-input insp-ctrl-sm"
                     placeholder="选填，如：时间不明 / 约去年底"
                     aria-label="模糊提出时间说明"
                     @change="commitRaisedMeta"
@@ -2817,10 +2732,9 @@ onUnmounted(() => {
             </div>
             <div
               v-if="!activeItem.recurrence"
-              class="kv-item"
-              style="grid-column: 1 / -1; border-top: 1px solid var(--border-hairline); padding-top: 8px; margin-top: 2px"
+              class="kv-item insp-kv-span"
             >
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px">
+              <div class="insp-kv-span-head">
                 <span class="kv-label">日历排期（用于日历跨天条）</span>
                 <button
                   v-if="scheduleStartDraft || scheduleEndDraft || activeItem.startDate || activeItem.endDate"
@@ -2831,25 +2745,23 @@ onUnmounted(() => {
                   清除排期
                 </button>
               </div>
-              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
-                <label style="display: flex; flex-direction: column; gap: 2px">
+              <div class="insp-grid-2">
+                <label class="insp-field">
                   <span class="kv-label">排期开始</span>
                   <input
                     v-model="scheduleStartDraft"
                     type="date"
-                    class="mini-input mono"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-input mono insp-ctrl-sm"
                     aria-label="排期开始日期"
                     @change="commitScheduleDates"
                   />
                 </label>
-                <label style="display: flex; flex-direction: column; gap: 2px">
+                <label class="insp-field">
                   <span class="kv-label">排期结束</span>
                   <input
                     v-model="scheduleEndDraft"
                     type="date"
-                    class="mini-input mono"
-                    style="width: 100%; height: 26px; font-size: 11.5px"
+                    class="mini-input mono insp-ctrl-sm"
                     aria-label="排期结束日期"
                     @change="commitScheduleDates"
                   />
@@ -2870,11 +2782,10 @@ onUnmounted(() => {
                 @{{ itemOwner.name }}
               </span>
             </div>
-            <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
+            <div class="insp-chip-wrap">
               <span
                 v-if="itemProject"
-                class="pill accent pill-square"
-                style="cursor: pointer"
+                class="pill accent pill-square insp-clickable"
                 @click="store.openInNewTab('items', itemProject.id)"
               >
                 主项目：{{ itemProject.name }}
@@ -2883,17 +2794,16 @@ onUnmounted(() => {
               <span
                 v-for="rp in itemRelatedProjects"
                 :key="rp.id"
-                class="pill violet pill-square"
-                style="gap: 4px"
+                class="pill violet pill-square insp-pill-removable"
               >
-                <span style="cursor: pointer" @click="store.openInNewTab('items', rp.id)">
+                <span class="insp-clickable" @click="store.openInNewTab('items', rp.id)">
                   关联：{{ rp.name }}
                 </span>
                 <button
                   type="button"
                   title="移除跨项目关联"
                   aria-label="移除跨项目关联"
-                  style="border: none; background: transparent; padding: 0 2px; font-size: 12px; line-height: 1; color: inherit; opacity: 0.8"
+                  class="insp-chip-close"
                   @click.stop="store.toggleWorkItemRelatedProject(activeItem.id, rp.id)"
                 >
                   ×
@@ -2902,8 +2812,7 @@ onUnmounted(() => {
               <select
                 v-if="availableRelatedProjects.length > 0"
                 v-model="relatedProjectToAdd"
-                class="mini-select"
-                style="height: 24px; font-size: 11px; max-width: 170px"
+                class="mini-select insp-header-select"
                 aria-label="添加关联项目"
                 @change="handleAddRelatedProject"
               >
@@ -2922,8 +2831,7 @@ onUnmounted(() => {
               <select
                 v-if="availableInternalParticipants.length > 0 || availableExternalParticipants.length > 0"
                 v-model="participantToAdd"
-                class="mini-select"
-                style="height: 24px; font-size: 11px; max-width: 150px"
+                class="mini-select insp-header-select"
                 aria-label="添加参与人员"
                 @change="handleAddParticipant"
               >
@@ -2940,13 +2848,12 @@ onUnmounted(() => {
                 </optgroup>
               </select>
             </div>
-            <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
+            <div class="insp-chip-wrap">
               <template v-if="itemParticipants.length > 0">
                 <span
                   v-for="person in itemParticipants"
                   :key="person.id"
-                  class="mention-tag"
-                  style="gap: 4px"
+                  class="mention-tag insp-pill-removable"
                 >
                   <span @click="store.openInspector('person', person.id)">
                     @{{ person.name }}
@@ -2955,14 +2862,14 @@ onUnmounted(() => {
                     type="button"
                     title="移除参与人员"
                     aria-label="移除参与人员"
-                    style="border: none; background: transparent; padding: 0 2px; font-size: 12px; line-height: 1; color: inherit; opacity: 0.8; cursor: pointer"
+                    class="insp-chip-close"
                     @click.stop="store.toggleWorkItemParticipant(activeItem.id, person.id)"
                   >
                     ×
                   </button>
                 </span>
               </template>
-              <span v-else style="font-size: 11.5px; color: var(--text-muted)">
+              <span v-else class="insp-empty-hint">
                 暂未添加协作成员（可按需从右上角选择）
               </span>
             </div>
@@ -2972,35 +2879,32 @@ onUnmounted(() => {
           <div class="section-block">
             <div class="section-block-title">
               <span>多人分工（按需添加，不自动通知对方）</span>
-              <span class="tabular" style="font-weight: 500; color: var(--text-muted)">
+              <span class="tabular insp-count-muted">
                 {{ itemAssignments.length }} 项
               </span>
             </div>
-            <div class="source-chip-list" style="margin-bottom: 8px">
+            <div class="source-chip-list insp-mb-8">
               <template v-if="itemAssignments.length > 0">
                 <div
                   v-for="asg in itemAssignments"
                   :key="asg.id"
-                  class="source-row"
-                  style="gap: 6px"
+                  class="source-row insp-asg-row"
                 >
-                  <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                  <div class="insp-row-main">
                     <span
-                      class="mention-tag"
-                      style="flex-shrink: 0"
+                      class="mention-tag insp-no-shrink"
                       @click="store.openInspector('person', asg.personId)"
                     >
                       @{{ store.getPerson(asg.personId).name.split(' ')[0] }}
                     </span>
-                    <span style="word-break: break-word; color: var(--text-primary)">
+                    <span class="insp-wrap-text">
                       {{ asg.task }}
                     </span>
                   </div>
-                  <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0">
+                  <div class="insp-row-controls">
                     <input
                       type="date"
-                      class="mini-input mono"
-                      style="width: 112px; height: 22px; font-size: 10.5px; padding: 0 4px"
+                      class="mini-input mono insp-asg-date"
                       :value="asg.dueDate ?? ''"
                       title="分工目标日期（可选）"
                       aria-label="分工目标日期"
@@ -3019,8 +2923,7 @@ onUnmounted(() => {
                     </select>
                     <button
                       type="button"
-                      class="icon-btn"
-                      style="width: 20px; height: 20px; font-size: 13px"
+                      class="icon-btn insp-icon-xs"
                       title="移除该分工"
                       aria-label="移除该分工"
                       @click="store.removeWorkItemAssignment(activeItem.id, asg.id)"
@@ -3030,18 +2933,17 @@ onUnmounted(() => {
                   </div>
                 </div>
               </template>
-              <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+              <div v-else class="insp-empty-hint">
                 暂无多人分工，可在下方快速拆分各角色任务。
               </div>
             </div>
             <form
-              style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap"
+              class="insp-inline-add"
               @submit.prevent="submitAssignment"
             >
               <select
                 v-model="asgPersonId"
-                class="mini-select"
-                style="width: 115px; height: 26px; font-size: 11.5px"
+                class="mini-select insp-asg-person"
                 aria-label="分工执行人"
               >
                 <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
@@ -3058,22 +2960,19 @@ onUnmounted(() => {
               <input
                 v-model="asgTaskDraft"
                 type="text"
-                class="mini-input"
-                style="flex: 1; min-width: 120px; height: 26px; font-size: 11.5px"
+                class="mini-input insp-asg-task"
                 placeholder="输入具体分工内容..."
               />
               <input
                 v-model="asgDueDateDraft"
                 type="date"
-                class="mini-input mono"
-                style="width: 118px; height: 26px; font-size: 11px"
+                class="mini-input mono insp-asg-due"
                 title="目标日期（可选）"
                 aria-label="分工目标日期（可选）"
               />
               <button
                 type="submit"
-                class="btn-secondary"
-                style="height: 26px; font-size: 11.5px"
+                class="btn-secondary insp-inline-add-btn"
                 :disabled="!asgTaskDraft.trim()"
               >
                 添加分工
@@ -3083,72 +2982,67 @@ onUnmounted(() => {
 
           <!-- Optional Actionable Follow-up, Estimate & Related Items -->
           <div class="section-block">
-            <div class="section-block-title" style="margin-bottom: 6px">
+            <div class="section-block-title insp-section-title-tight">
               <span>跟进动作、预计工时与关联事项（选填）</span>
-              <span v-if="activeItem.estimatedHours" class="pill slate tabular" style="font-size: 10.5px">
+              <span v-if="activeItem.estimatedHours" class="pill slate tabular insp-pill-sm">
                 已录 {{ itemTotalHours.toFixed(1) }}h / 预计 {{ activeItem.estimatedHours }}h
               </span>
             </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px">
-              <label style="display: flex; flex-direction: column; gap: 2px">
+            <div class="insp-grid-2-mb">
+              <label class="insp-field">
                 <span class="kv-label">在等谁 / 等什么</span>
                 <input
                   v-model="waitingOnDraft"
                   type="text"
-                  class="mini-input"
-                  style="height: 25px; font-size: 11.5px"
+                  class="mini-input insp-ctrl-xs"
                   placeholder="如：等甲方确认报价"
                   @change="commitFollowUpFields"
                 />
               </label>
-              <label style="display: flex; flex-direction: column; gap: 2px">
+              <label class="insp-field">
                 <span class="kv-label">下一步具体动作</span>
                 <input
                   v-model="nextActionDraft"
                   type="text"
-                  class="mini-input"
-                  style="height: 25px; font-size: 11.5px"
+                  class="mini-input insp-ctrl-xs"
                   placeholder="如：周五电话跟进签字"
                   @change="commitFollowUpFields"
                 />
               </label>
-              <label style="display: flex; flex-direction: column; gap: 2px">
+              <label class="insp-field">
                 <span class="kv-label">下次回顾日期</span>
                 <input
                   v-model="reviewAtDraft"
                   type="date"
-                  class="mini-input mono"
-                  style="height: 25px; font-size: 11.5px"
+                  class="mini-input mono insp-ctrl-xs"
                   @change="commitFollowUpFields"
                 />
               </label>
-              <label style="display: flex; flex-direction: column; gap: 2px">
+              <label class="insp-field">
                 <span class="kv-label">预计投入 (小时)</span>
                 <input
                   v-model="estimatedHoursDraft"
                   type="number"
                   min="0.5"
                   step="0.5"
-                  class="mini-input tabular"
-                  style="height: 25px; font-size: 11.5px"
+                  class="mini-input tabular insp-ctrl-xs"
                   placeholder="留空不设预计"
                   @change="commitFollowUpFields"
                 />
               </label>
             </div>
-            <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
+            <div class="insp-chip-wrap">
               <span
                 v-for="lid in activeItem.linkedItemIds ?? []"
                 :key="lid"
-                class="pill slate pill-square"
-                style="gap: 4px"
+                class="pill slate pill-square insp-pill-removable"
               >
-                <span style="cursor: pointer" @click="store.openInspector('item', lid)">
+                <span class="insp-clickable" @click="store.openInspector('item', lid)">
                   依赖/关联：{{ lid }}
                 </span>
                 <button
                   type="button"
-                  style="border: none; background: transparent; padding: 0; color: inherit; cursor: pointer"
+                  class="insp-chip-close"
                   @click.stop="removeLinkedItem(lid)"
                 >
                   ×
@@ -3157,8 +3051,7 @@ onUnmounted(() => {
               <select
                 v-if="availableLinkedItems.length > 0"
                 v-model="linkedItemToAdd"
-                class="mini-select"
-                style="height: 24px; font-size: 11px; max-width: 190px"
+                class="mini-select insp-header-select-wide"
                 aria-label="关联其他事项"
                 @change="handleAddLinkedItem"
               >
@@ -3172,7 +3065,7 @@ onUnmounted(() => {
 
           <!-- Optional Dev Stage / Tag -->
           <div class="section-block">
-            <div class="section-block-title" style="margin-bottom: 6px">
+            <div class="section-block-title insp-section-title-tight">
               <span>研发阶段/标签（可选）</span>
               <span v-if="activeItem.devStage" class="pill slate pill-square">
                 {{ activeItem.devStage }}
@@ -3181,8 +3074,7 @@ onUnmounted(() => {
             <input
               v-model="devStageDraft"
               type="text"
-              class="mini-input"
-              style="width: 100%; height: 26px; font-size: 11.5px"
+              class="mini-input insp-ctrl-sm"
               placeholder="例如：需求评审 / 联调中 / 待提测 / V2.1（回车或失焦自动保存）"
               @blur="commitDevStage"
               @keydown.enter.prevent="commitDevStage"
@@ -3193,7 +3085,7 @@ onUnmounted(() => {
           <div class="section-block">
             <div class="section-block-title">
               <span>合同条款依据 (按需关联，非强制)</span>
-              <div v-if="activeItem.contractRef" style="display: flex; align-items: center; gap: 8px">
+              <div v-if="activeItem.contractRef" class="insp-form-row">
                 <button
                   type="button"
                   class="text-btn"
@@ -3203,8 +3095,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="text-btn"
-                  style="color: var(--text-muted)"
+                  class="text-btn insp-muted-link"
                   @click="store.setWorkItemContractRef(activeItem.id, null)"
                 >
                   解除关联
@@ -3213,14 +3104,13 @@ onUnmounted(() => {
             </div>
             <div
               v-if="activeItem.contractRef"
-              style="font-size: 12px; color: var(--text-primary); margin-bottom: 6px"
+              class="insp-contract-summary"
             >
               📄 {{ activeContractSummary }}
             </div>
             <template v-if="contractClauseOptions.length > 0">
               <select
-                class="mini-select"
-                style="width: 100%; height: 26px; font-size: 11.5px"
+                class="mini-select insp-ctrl-sm"
                 :value="selectedContractClauseKey"
                 aria-label="关联合同条款"
                 @change="handleContractClauseChange"
@@ -3244,13 +3134,12 @@ onUnmounted(() => {
             </template>
             <div
               v-else
-              style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted)"
+              class="insp-empty-row"
             >
               <span>暂无可选合同条款，可先在「合同与付款」中创建条款。</span>
               <button
                 type="button"
-                class="text-btn"
-                style="flex-shrink: 0"
+                class="text-btn insp-no-shrink"
                 @click="store.navigate('contracts', activeItem.projectId)"
               >
                 去创建 →
@@ -3272,23 +3161,13 @@ onUnmounted(() => {
             </div>
             <form
               v-if="addingSource"
-              style="
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-                margin-bottom: 8px;
-                padding: 8px;
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-                border: 1px solid var(--border-hairline);
-              "
+              class="insp-source-form insp-mb-8"
               @submit.prevent="submitWorkItemSource"
             >
-              <div style="display: flex; gap: 6px; align-items: center">
+              <div class="insp-source-type-row">
                 <select
                   v-model="sourceTypeDraft"
-                  class="mini-select"
-                  style="width: 102px; height: 25px; font-size: 11.5px; flex-shrink: 0"
+                  class="mini-select insp-source-type-select"
                   aria-label="来源类型"
                 >
                   <option v-for="st in SOURCE_TYPES" :key="st" :value="st">
@@ -3298,21 +3177,19 @@ onUnmounted(() => {
                 <input
                   v-model="sourceLabelDraft"
                   type="text"
-                  class="mini-input"
-                  style="flex: 1; height: 25px; font-size: 11.5px"
+                  class="mini-input insp-ctrl-sm"
                   placeholder="来源标题/出处（如：甲方群沟通 / 评审邮件）"
                   aria-label="来源标题"
                 />
               </div>
               <div
                 v-if="sourceTypeDraft === '会议原文' || sourceTypeDraft === '本地文件'"
-                style="display: flex; gap: 6px; align-items: center"
+                class="insp-source-picker-row"
               >
                 <select
                   v-if="sourceTypeDraft === '会议原文'"
                   v-model="sourceRefIdDraft"
-                  class="mini-select"
-                  style="width: 100%; height: 25px; font-size: 11.5px"
+                  class="mini-select insp-ctrl-sm"
                   aria-label="关联已有会议"
                   @change="handleNewSourceObjectPick"
                 >
@@ -3324,8 +3201,7 @@ onUnmounted(() => {
                 <select
                   v-else
                   v-model="sourceRefIdDraft"
-                  class="mini-select"
-                  style="width: 100%; height: 25px; font-size: 11.5px"
+                  class="mini-select insp-ctrl-sm"
                   aria-label="关联已有本地文件"
                   @change="handleNewSourceObjectPick"
                 >
@@ -3335,19 +3211,17 @@ onUnmounted(() => {
                   </option>
                 </select>
               </div>
-              <div style="display: flex; gap: 6px; align-items: center">
+              <div class="insp-source-actions-row">
                 <input
                   v-model="sourceQuoteDraft"
                   type="text"
-                  class="mini-input"
-                  style="flex: 1; height: 25px; font-size: 11.5px"
+                  class="mini-input insp-source-quote-input"
                   placeholder="原话摘录或要点依据（可留空）"
                   aria-label="来源摘录"
                 />
                 <button
                   type="submit"
-                  class="btn-secondary"
-                  style="height: 25px; font-size: 11.5px; flex-shrink: 0"
+                  class="btn-secondary insp-source-action-btn"
                   :disabled="!sourceLabelDraft.trim() && !sourceQuoteDraft.trim() && !sourceRefIdDraft"
                 >
                   保存来源
@@ -3359,112 +3233,94 @@ onUnmounted(() => {
                 <div
                   v-for="(src, idx) in activeItem.sources ?? []"
                   :key="idx"
-                  class="source-row"
-                  style="flex-direction: column; align-items: flex-start; gap: 4px"
+                  class="source-row insp-source-card"
                 >
                   <template v-if="editingSourceIdx === idx">
-                    <div style="display: flex; width: 100%; gap: 6px; align-items: center">
+                    <div class="insp-source-edit-wrap">
+                      <div class="insp-source-type-row">
+                        <select
+                          v-model="editSourceType"
+                          class="mini-select insp-source-type-select"
+                          aria-label="编辑来源类型"
+                        >
+                          <option v-for="st in SOURCE_TYPES" :key="st" :value="st">
+                            {{ st }}
+                          </option>
+                        </select>
+                        <input
+                          v-model="editSourceLabel"
+                          type="text"
+                          class="mini-input insp-ctrl-sm"
+                          placeholder="来源标题/出处"
+                          aria-label="编辑来源标题"
+                        />
+                      </div>
                       <select
-                        v-model="editSourceType"
-                        class="mini-select"
-                        style="width: 98px; height: 24px; font-size: 11px; flex-shrink: 0"
-                        aria-label="编辑来源类型"
+                        v-if="editSourceType === '会议原文'"
+                        v-model="editSourceRefId"
+                        class="mini-select insp-ctrl-sm"
+                        aria-label="编辑关联会议"
+                        @change="handleEditSourceObjectPick"
                       >
-                        <option v-for="st in SOURCE_TYPES" :key="st" :value="st">
-                          {{ st }}
+                        <option value="">不关联具体会议</option>
+                        <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
+                          {{ m.date }} · {{ m.title }}
                         </option>
                       </select>
-                      <input
-                        v-model="editSourceLabel"
-                        type="text"
-                        class="mini-input"
-                        style="flex: 1; height: 24px; font-size: 11px"
-                        placeholder="来源标题/出处"
-                        aria-label="编辑来源标题"
-                      />
-                    </div>
-                    <select
-                      v-if="editSourceType === '会议原文'"
-                      v-model="editSourceRefId"
-                      class="mini-select"
-                      style="width: 100%; height: 24px; font-size: 11px"
-                      aria-label="编辑关联会议"
-                      @change="handleEditSourceObjectPick"
-                    >
-                      <option value="">不关联具体会议</option>
-                      <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
-                        {{ m.date }} · {{ m.title }}
-                      </option>
-                    </select>
-                    <select
-                      v-else-if="editSourceType === '本地文件'"
-                      v-model="editSourceRefId"
-                      class="mini-select"
-                      style="width: 100%; height: 24px; font-size: 11px"
-                      aria-label="编辑关联文件"
-                      @change="handleEditSourceObjectPick"
-                    >
-                      <option value="">不关联具体文件</option>
-                      <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
-                        {{ f.folder }}/{{ f.name }}
-                      </option>
-                    </select>
-                    <div style="display: flex; width: 100%; gap: 6px; align-items: center">
-                      <input
-                        v-model="editSourceQuote"
-                        type="text"
-                        class="mini-input"
-                        style="flex: 1; height: 24px; font-size: 11px"
-                        placeholder="原话摘录或要点依据"
-                        aria-label="编辑来源摘录"
-                      />
-                      <button
-                        type="button"
-                        class="btn-secondary"
-                        style="height: 24px; padding: 0 8px; font-size: 11px"
-                        @click="saveEditSource(idx)"
+                      <select
+                        v-else-if="editSourceType === '本地文件'"
+                        v-model="editSourceRefId"
+                        class="mini-select insp-ctrl-sm"
+                        aria-label="编辑关联文件"
+                        @change="handleEditSourceObjectPick"
                       >
-                        保存
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-ghost"
-                        style="height: 24px; padding: 0 6px; font-size: 11px"
-                        @click="cancelEditSource"
-                      >
-                        取消
-                      </button>
+                        <option value="">不关联具体文件</option>
+                        <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
+                          {{ f.folder }}/{{ f.name }}
+                        </option>
+                      </select>
+                      <div class="insp-source-actions-row">
+                        <input
+                          v-model="editSourceQuote"
+                          type="text"
+                          class="mini-input insp-source-quote-input"
+                          placeholder="原话摘录或要点依据"
+                          aria-label="编辑来源摘录"
+                        />
+                        <button
+                          type="button"
+                          class="btn-secondary insp-source-action-btn"
+                          @click="saveEditSource(idx)"
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-ghost insp-btn-xs-ghost"
+                          @click="cancelEditSource"
+                        >
+                          取消
+                        </button>
+                      </div>
                     </div>
                   </template>
                   <template v-else>
-                    <div style="display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px">
-                      <span class="pill violet pill-square" style="flex-shrink: 0">{{ src.type }}</span>
-                      <span
-                        style="
-                          flex: 1;
-                          min-width: 0;
-                          font-size: 11px;
-                          color: var(--text-muted);
-                          overflow: hidden;
-                          text-overflow: ellipsis;
-                          white-space: nowrap;
-                        "
-                      >
+                    <div class="insp-source-head">
+                      <span class="pill violet pill-square insp-no-shrink">{{ src.type }}</span>
+                      <span class="insp-source-label">
                         {{ src.label }}
                       </span>
                       <button
                         v-if="canJumpSource(src)"
                         type="button"
-                        class="text-btn"
-                        style="font-size: 11px; flex-shrink: 0"
+                        class="text-btn insp-link-xs insp-no-shrink"
                         @click="jumpToSource(src)"
                       >
                         {{ canJumpSource(src) === 'meeting' ? '打开会议 →' : '查看文件 →' }}
                       </button>
                       <button
                         type="button"
-                        class="icon-btn"
-                        style="width: 20px; height: 20px; flex-shrink: 0"
+                        class="icon-btn insp-icon-xs"
                         title="编辑该条来源"
                         aria-label="编辑该条来源"
                         @click="startEditSource(idx, src)"
@@ -3473,8 +3329,7 @@ onUnmounted(() => {
                       </button>
                       <button
                         type="button"
-                        class="icon-btn"
-                        style="width: 20px; height: 20px; font-size: 13px; flex-shrink: 0"
+                        class="icon-btn insp-icon-xs"
                         title="移除该条来源"
                         aria-label="移除该条来源"
                         @click="
@@ -3485,11 +3340,11 @@ onUnmounted(() => {
                         ×
                       </button>
                     </div>
-                    <div v-if="src.quote" style="color: var(--text-secondary)">“<MentionText :text="src.quote" />”</div>
+                    <div v-if="src.quote" class="insp-source-quote">“<MentionText :text="src.quote" />”</div>
                   </template>
                 </div>
               </template>
-              <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+              <div v-else class="insp-empty-hint">
                 暂无外部来源记录（可点击右上角「+ 添加来源」手工补录）
               </div>
             </div>
@@ -3500,12 +3355,12 @@ onUnmounted(() => {
             <div class="section-block-title">
               <span>具体执行行动项 ({{ itemDoneActionCount }}/{{ activeItem.actions.length }})</span>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 6px">
+            <div class="insp-stack-sm">
               <template v-if="activeItem.actions.length > 0">
                 <label
                   v-for="act in activeItem.actions"
                   :key="act.id"
-                  style="display: flex; align-items: flex-start; gap: 7px; font-size: 12px; cursor: pointer"
+                  class="insp-action-item"
                 >
                   <input
                     type="checkbox"
@@ -3513,20 +3368,17 @@ onUnmounted(() => {
                     @change="store.toggleWorkItemAction(activeItem.id, act.id)"
                   />
                   <span
-                    :style="{
-                      flex: 1,
-                      textDecoration: act.done ? 'line-through' : 'none',
-                      color: act.done ? 'var(--text-muted)' : 'var(--text-primary)',
-                    }"
+                    class="insp-action-title"
+                    :class="{ 'is-done': act.done }"
                   >
                     {{ act.title }}
                   </span>
-                  <span style="font-size: 11px; color: var(--text-muted); flex-shrink: 0">
+                  <span class="insp-hint-xs insp-no-shrink">
                     @{{ store.getPerson(act.ownerId).name.split(' ')[0] }}
                   </span>
                 </label>
               </template>
-              <div v-else style="font-size: 11.5px; color: var(--text-muted)">
+              <div v-else class="insp-empty-hint">
                 暂无拆分执行任务
               </div>
             </div>
@@ -3535,21 +3387,16 @@ onUnmounted(() => {
           <!-- Quick Progress Composer (Supports Paste Screenshot, Drag-Drop, @Mention & Attachments) -->
           <div
             class="progress-composer"
-            :style="
-              isComposerDragOver
-                ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
-                : undefined
-            "
+            :class="{ 'is-dragover': isComposerDragOver }"
             @dragover.prevent="isComposerDragOver = true"
             @dragleave="isComposerDragOver = false"
             @drop.prevent="handleComposerDrop"
           >
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
-              <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+            <div class="insp-composer-top">
+              <div class="insp-composer-tools">
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 23px; font-size: 11px; padding: 0 7px"
+                  class="btn-secondary insp-att-btn"
                   title="选择本地文件并关联到本次推进"
                   @click="handlePickComposerFiles"
                 >
@@ -3560,8 +3407,7 @@ onUnmounted(() => {
               <div class="seg-group" title="拖入或选择外部文件时的处理方式">
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 6px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn-sm"
                   :class="{ active: fileImportMode === 'copy' }"
                   @click="fileImportMode = 'copy'"
                 >
@@ -3569,8 +3415,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 6px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn-sm"
                   :class="{ active: fileImportMode === 'reference' }"
                   @click="fileImportMode = 'reference'"
                 >
@@ -3589,39 +3434,28 @@ onUnmounted(() => {
 
             <div
               v-if="stagedAttachments.length > 0"
-              style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center"
+              class="insp-att-grid"
             >
               <div
                 v-for="att in stagedAttachments"
                 :key="att.id"
-                style="
-                  display: inline-flex;
-                  align-items: center;
-                  gap: 6px;
-                  padding: 3px 6px;
-                  border-radius: var(--radius-xs);
-                  background: var(--bg-surface);
-                  border: 1px solid var(--border-hairline);
-                  font-size: 11px;
-                  max-width: 200px;
-                "
+                class="insp-att-chip"
               >
                 <img
                   v-if="isImageFile(att) && getFileMediaSrc(att)"
                   :src="getFileMediaSrc(att)"
                   :alt="att.name"
-                  style="width: 28px; height: 28px; object-fit: cover; border-radius: 3px; flex-shrink: 0"
+                  class="insp-att-thumb"
                 />
                 <span
-                  style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  class="insp-att-name"
                   :title="att.name"
                 >
                   {{ att.name }}
                 </span>
                 <button
                   type="button"
-                  class="icon-btn"
-                  style="width: 16px; height: 16px; font-size: 12px; flex-shrink: 0"
+                  class="icon-btn insp-att-remove"
                   title="从本次推进移除该附件"
                   aria-label="从本次推进移除该附件"
                   @click="removeStagedAttachment(att.id)"
@@ -3632,14 +3466,13 @@ onUnmounted(() => {
             </div>
 
             <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
-              <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
+            <div class="insp-composer-footer">
+              <div class="insp-hours-box">
                 <span>同步记工时:</span>
                 <input
                   v-model="hoursInput"
                   type="number"
-                  class="mini-input tabular"
-                  style="width: 58px; height: 24px"
+                  class="mini-input tabular insp-hours-input"
                   min="0"
                   max="24"
                   step="0.5"
@@ -3649,8 +3482,7 @@ onUnmounted(() => {
               </div>
               <button
                 type="button"
-                class="btn-primary"
-                style="height: 26px; font-size: 11.5px"
+                class="btn-primary insp-submit-btn"
                 :disabled="!progressDraft.trim() && (Number(String(hoursInput ?? '').trim()) || 0) <= 0 && stagedAttachments.length === 0"
                 @click="submitProgress"
               >
@@ -3664,21 +3496,16 @@ onUnmounted(() => {
         <template v-else-if="store.inspector.tab === 'timeline'">
           <div
             class="progress-composer"
-            :style="
-              isComposerDragOver
-                ? { borderColor: 'var(--accent)', background: 'var(--accent-soft)' }
-                : undefined
-            "
+            :class="{ 'is-dragover': isComposerDragOver }"
             @dragover.prevent="isComposerDragOver = true"
             @dragleave="isComposerDragOver = false"
             @drop.prevent="handleComposerDrop"
           >
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
-              <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+            <div class="insp-composer-top">
+              <div class="insp-composer-tools">
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 23px; font-size: 11px; padding: 0 7px"
+                  class="btn-secondary insp-att-btn"
                   title="选择本地文件并关联到本次推进"
                   @click="handlePickComposerFiles"
                 >
@@ -3689,8 +3516,7 @@ onUnmounted(() => {
               <div class="seg-group" title="拖入或选择外部文件时的处理方式">
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 6px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn-sm"
                   :class="{ active: fileImportMode === 'copy' }"
                   @click="fileImportMode = 'copy'"
                 >
@@ -3698,8 +3524,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  class="seg-btn"
-                  style="padding: 1px 6px; font-size: 10.5px"
+                  class="seg-btn insp-seg-btn-sm"
                   :class="{ active: fileImportMode === 'reference' }"
                   @click="fileImportMode = 'reference'"
                 >
@@ -3718,39 +3543,28 @@ onUnmounted(() => {
 
             <div
               v-if="stagedAttachments.length > 0"
-              style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center"
+              class="insp-att-grid"
             >
               <div
                 v-for="att in stagedAttachments"
                 :key="att.id"
-                style="
-                  display: inline-flex;
-                  align-items: center;
-                  gap: 6px;
-                  padding: 3px 6px;
-                  border-radius: var(--radius-xs);
-                  background: var(--bg-surface);
-                  border: 1px solid var(--border-hairline);
-                  font-size: 11px;
-                  max-width: 200px;
-                "
+                class="insp-att-chip"
               >
                 <img
                   v-if="isImageFile(att) && getFileMediaSrc(att)"
                   :src="getFileMediaSrc(att)"
                   :alt="att.name"
-                  style="width: 28px; height: 28px; object-fit: cover; border-radius: 3px; flex-shrink: 0"
+                  class="insp-att-thumb"
                 />
                 <span
-                  style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                  class="insp-att-name"
                   :title="att.name"
                 >
                   {{ att.name }}
                 </span>
                 <button
                   type="button"
-                  class="icon-btn"
-                  style="width: 16px; height: 16px; font-size: 12px; flex-shrink: 0"
+                  class="icon-btn insp-att-remove"
                   title="从本次推进移除该附件"
                   aria-label="从本次推进移除该附件"
                   @click="removeStagedAttachment(att.id)"
@@ -3761,14 +3575,13 @@ onUnmounted(() => {
             </div>
 
             <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
-              <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
+            <div class="insp-composer-footer">
+              <div class="insp-hours-box">
                 <span>同步记工时:</span>
                 <input
                   v-model="hoursInput"
                   type="number"
-                  class="mini-input tabular"
-                  style="width: 58px; height: 24px"
+                  class="mini-input tabular insp-hours-input"
                   min="0"
                   max="24"
                   step="0.5"
@@ -3778,8 +3591,7 @@ onUnmounted(() => {
               </div>
               <button
                 type="button"
-                class="btn-primary"
-                style="height: 26px; font-size: 11.5px"
+                class="btn-primary insp-submit-btn"
                 :disabled="!progressDraft.trim() && (Number(String(hoursInput ?? '').trim()) || 0) <= 0 && stagedAttachments.length === 0"
                 @click="submitProgress"
               >
@@ -3801,58 +3613,43 @@ onUnmounted(() => {
               >
                 <div class="timeline-head">
                   <span class="mono">{{ act.date }}</span>
-                  <span v-if="act.recurringOccurrenceDate" class="mono" style="color: var(--text-muted)">期次 {{ act.recurringOccurrenceDate }}</span>
+                  <span v-if="act.recurringOccurrenceDate" class="mono insp-text-muted">期次 {{ act.recurringOccurrenceDate }}</span>
                   <strong>{{ act.actor }}</strong>
                   <span class="pill pill-square" :class="activityKindLabel(act.kind).tone">
                     {{ activityKindLabel(act.kind).text }}
                   </span>
                 </div>
-                <div style="margin-top: 2px; white-space: pre-wrap"><MentionText :text="act.text" /></div>
+                <div class="insp-timeline-text"><MentionText :text="act.text" /></div>
                 <div
                   v-if="getActivityAttachments(act).length > 0"
-                  style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px"
+                  class="insp-timeline-atts"
                 >
                   <template v-for="att in getActivityAttachments(act)" :key="att.id">
                     <div
                       v-if="isImageFile(att) && getFileMediaSrc(att)"
-                      style="
-                        display: flex;
-                        flex-direction: column;
-                        gap: 2px;
-                        cursor: pointer;
-                        max-width: 140px;
-                      "
+                      class="insp-timeline-img-card"
                       :title="`点击打开原图：${att.absolutePath || att.name}`"
                       @click="openAttachmentFile(att)"
                     >
                       <img
                         :src="getFileMediaSrc(att)"
                         :alt="att.name"
-                        style="
-                          max-height: 78px;
-                          max-width: 140px;
-                          object-fit: cover;
-                          border-radius: var(--radius-xs);
-                          border: 1px solid var(--border-hairline);
-                        "
+                        class="insp-timeline-img"
                       />
-                      <span
-                        style="font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                      >
+                      <span class="insp-timeline-img-name">
                         {{ att.name }}
                       </span>
                     </div>
                     <button
                       v-else
                       type="button"
-                      class="btn-secondary"
-                      style="height: 24px; font-size: 11px; padding: 0 8px"
+                      class="btn-secondary insp-btn-xs"
                       :title="att.absolutePath || att.relativePath || att.name"
                       @click="openAttachmentFile(att)"
                     >
                       <Paperclip :size="11" />
                       <span>{{ att.name }}</span>
-                      <span v-if="att.size" style="color: var(--text-muted)">({{ att.size }})</span>
+                      <span v-if="att.size" class="insp-text-muted">({{ att.size }})</span>
                     </button>
                   </template>
                 </div>
@@ -3870,17 +3667,16 @@ onUnmounted(() => {
                 {{ activeItem.boundFolderPath ? '已绑定自定义目录' : '按规则自动计算' }}
               </span>
             </div>
-            <div class="mono" style="font-size: 11px; color: var(--text-primary); word-break: break-all; margin-bottom: 6px">
+            <div class="mono insp-dir-path insp-mb-6">
               {{ itemExpectedDir || '04 工作记录/未关联合同模块的工作' }}
             </div>
-            <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px">
+            <div class="insp-hint-xs insp-mb-8">
               首次粘贴截图或添加附件时按需创建目录，避免无效空文件夹堆积。
             </div>
-            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+            <div class="insp-form-row">
               <button
                 type="button"
-                class="btn-secondary"
-                style="height: 25px; font-size: 11px; padding: 0 8px"
+                class="btn-secondary insp-btn-xs"
                 @click="handleBindWorkItemFolder"
               >
                 <FolderOpen :size="12" />
@@ -3888,8 +3684,7 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                class="btn-secondary"
-                style="height: 25px; font-size: 11px; padding: 0 8px"
+                class="btn-secondary insp-btn-xs"
                 @click="handleOpenWorkItemDir"
               >
                 <span>打开目录</span>
@@ -3908,11 +3703,10 @@ onUnmounted(() => {
                 去资料库管理 →
               </button>
             </div>
-            <div v-if="availableFilesToLinkForItem.length > 0" style="margin-bottom: 8px">
+            <div v-if="availableFilesToLinkForItem.length > 0" class="insp-mb-8">
               <select
                 v-model="fileToLink"
-                class="mini-select"
-                style="width: 100%; height: 26px; font-size: 11.5px"
+                class="mini-select insp-ctrl-sm"
                 aria-label="关联本地文件"
                 @change="handleLinkFileToItem"
               >
@@ -3931,40 +3725,35 @@ onUnmounted(() => {
                 <div
                   v-for="f in itemLinkedFiles"
                   :key="f.id"
-                  class="source-row"
-                  style="cursor: pointer"
+                  class="source-row insp-clickable"
                   @click="store.openInspector('file', f.id)"
                 >
                   <img
                     v-if="isImageFile(f) && getFileMediaSrc(f)"
                     :src="getFileMediaSrc(f)"
                     :alt="f.name"
-                    style="width: 32px; height: 32px; object-fit: cover; border-radius: 4px; flex-shrink: 0"
+                    class="insp-file-thumb"
                   />
-                  <div style="min-width: 0; flex: 1">
-                    <div style="display: flex; align-items: center; gap: 5px">
-                      <span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                  <div class="insp-flex-main">
+                    <div class="insp-child-head">
+                      <span class="insp-file-name">
                         {{ f.name }}
                       </span>
-                      <span v-if="f.activityId" class="pill violet pill-square" style="font-size: 10px; flex-shrink: 0">
+                      <span v-if="f.activityId" class="pill violet pill-square insp-pill-xxs insp-no-shrink">
                         推进附件
                       </span>
                     </div>
-                    <div
-                      class="mono"
-                      style="font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                    >
+                    <div class="mono insp-file-path">
                       {{ f.absolutePath || f.relativePath || `${f.folder}/${f.name}` }}
                     </div>
                   </div>
-                  <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
+                  <div class="insp-row-controls">
                     <span class="pill" :class="f.status === 'missing' ? 'danger' : 'ok'">
                       {{ f.status === 'missing' ? '路径失效' : f.size }}
                     </span>
                     <button
                       type="button"
-                      class="icon-btn"
-                      style="width: 20px; height: 20px; font-size: 13px"
+                      class="icon-btn insp-icon-xs"
                       title="解除该文件关联（不删除文件记录）"
                       aria-label="解除该文件关联"
                       @click.stop="store.toggleWorkItemFileLink(activeItem.id, f.id)"
@@ -3974,7 +3763,7 @@ onUnmounted(() => {
                   </div>
                 </div>
               </template>
-              <div v-else style="font-size: 12px; color: var(--text-muted)">
+              <div v-else class="insp-empty-hint">
                 尚未绑定本地文件或事项目录
               </div>
             </div>
@@ -4006,19 +3795,18 @@ onUnmounted(() => {
             <div class="source-chip-list">
               <template v-if="itemWorklogs.length > 0">
                 <div v-for="wl in itemWorklogs" :key="wl.id" class="source-row">
-                  <div style="min-width: 0">
+                  <div class="insp-flex-main">
                     <strong>{{ wl.date }}</strong> · {{ store.getPerson(wl.personId).name.split(' ')[0] }}：{{ wl.note }}
                   </div>
                   <span
-                    class="mono pill"
+                    class="mono pill insp-no-shrink"
                     :class="wl.hours !== null ? 'ok' : 'warn'"
-                    style="flex-shrink: 0"
                   >
                     {{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补工时' }}
                   </span>
                 </div>
               </template>
-              <div v-else style="font-size: 12px; color: var(--text-muted)">
+              <div v-else class="insp-empty-hint">
                 暂无工时明细（可在全貌或推进页追加进展时顺带登记工时）
               </div>
             </div>
@@ -4033,7 +3821,7 @@ onUnmounted(() => {
     <template v-else-if="activePerson">
       <div class="inspector-head">
         <div class="inspector-top-row">
-          <div style="display: flex; align-items: center; gap: 6px">
+          <div class="insp-head-badges">
             <span class="pill accent pill-square">{{ activePerson.temporary ? '临时人员' : '人员档案 · 全局共用' }}</span>
             <span v-if="activePerson.external" class="pill warn pill-square">外部干系人</span>
           </div>
@@ -4048,16 +3836,16 @@ onUnmounted(() => {
           </button>
         </div>
         <h2 class="inspector-title">{{ activePerson.name }}</h2>
-        <div style="font-size: 12px; color: var(--text-muted)">
+        <div class="insp-meta-muted">
           {{ activePerson.title }} · {{ activePerson.dept }} · 周产能 {{ activePerson.capacityHours }}h
         </div>
-        <div v-if="activePerson.company || activePerson.phone || activePerson.email || activePerson.notes" style="display: grid; gap: 5px; margin-top: 10px; font-size: 12px; overflow-wrap: anywhere">
+        <div v-if="activePerson.company || activePerson.phone || activePerson.email || activePerson.notes" class="insp-person-extra">
           <span v-if="activePerson.company">单位：{{ activePerson.company }}</span>
           <span v-if="activePerson.phone">电话：{{ activePerson.phone }}</span>
           <span v-if="activePerson.email">邮箱：{{ activePerson.email }}</span>
           <span v-if="activePerson.notes">备注：{{ activePerson.notes }}</span>
         </div>
-        <button v-if="activePerson.temporary" type="button" class="btn-secondary" style="margin-top: 10px" @click="store.updatePerson(activePerson.id, { temporary: false })">加入共享人员池</button>
+        <button v-if="activePerson.temporary" type="button" class="btn-secondary insp-person-pool-btn" @click="store.updatePerson(activePerson.id, { temporary: false })">加入共享人员池</button>
       </div>
 
       <div class="inspector-body">
@@ -4074,12 +3862,12 @@ onUnmounted(() => {
             <span class="kv-label">本周已登记工时</span>
             <span class="kv-val tabular">
               {{ personWeekHours.toFixed(1) }}h ({{ store.hoursToManDays(personWeekHours).toFixed(2) }}人天)
-              <span v-if="personWeekPlannedHours > 0" style="font-size: 11px; font-weight: 400; color: var(--text-muted); margin-left: 4px">
+              <span v-if="personWeekPlannedHours > 0" class="insp-sub-unit-ml">
                 · 计划/预填 {{ personWeekPlannedHours.toFixed(1) }}h
               </span>
               <span
                 v-if="personTotalHours > personWeekHours"
-                style="font-size: 11px; font-weight: 400; color: var(--text-muted); margin-left: 4px"
+                class="insp-sub-unit-ml"
               >
                 · 累计 {{ personTotalHours.toFixed(1) }}h
               </span>
@@ -4100,20 +3888,19 @@ onUnmounted(() => {
               <div
                 v-for="m in personMemberships"
                 :key="m.project.id"
-                class="source-row"
-                style="cursor: pointer"
+                class="source-row insp-clickable"
                 @click="store.openInNewTab('items', m.project.id)"
               >
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                <span class="insp-truncate">
                   <strong>{{ m.project.name }}</strong>
-                  <span style="color: var(--text-muted); margin-left: 6px; font-size: 11px">
+                  <span class="insp-person-since">
                     自 {{ m.since }}
                   </span>
                 </span>
                 <span class="pill slate pill-square">{{ m.role }}</span>
               </div>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂未关联到任何项目</div>
+            <div v-else class="insp-empty-hint">暂未关联到任何项目</div>
           </div>
         </div>
 
@@ -4128,55 +3915,49 @@ onUnmounted(() => {
               <label
                 v-for="todo in personMentionTodos"
                 :key="todo.id"
-                class="source-row"
-                style="cursor: pointer; align-items: flex-start"
+                class="source-row insp-todo-row"
               >
-                <div style="display: flex; align-items: flex-start; gap: 7px; min-width: 0; flex: 1">
+                <div class="insp-todo-main">
                   <input
                     type="checkbox"
-                    style="margin-top: 2px"
+                    class="insp-todo-check"
                     :checked="todo.status === 'done'"
                     @change="store.toggleMentionTodo(todo.id)"
                   />
-                  <div style="min-width: 0; flex: 1">
-                    <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
-                      <span class="pill slate pill-square" style="font-size: 10px">
+                  <div class="insp-flex-main">
+                    <div class="insp-todo-meta">
+                      <span class="pill slate pill-square insp-pill-xxs">
                         {{ mentionSourceLabel(todo.sourceKind) }}
                       </span>
                       <button
                         v-if="todo.targetItemId"
                         type="button"
-                        class="text-btn"
-                        style="font-size: 11px"
+                        class="text-btn insp-link-xs"
                         @click.stop.prevent="store.openInspector('item', todo.targetItemId)"
                       >
                         {{ todo.targetItemId }} →
                       </button>
-                      <span v-if="todo.dueDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                      <span v-if="todo.dueDate" class="mono insp-pill-date">
                         {{ todo.dueDate }}
                       </span>
                     </div>
                     <div
-                      style="margin-top: 3px; word-break: break-word"
-                      :style="{
-                        textDecoration: todo.status === 'done' ? 'line-through' : 'none',
-                        color: todo.status === 'done' ? 'var(--text-muted)' : 'var(--text-primary)',
-                      }"
+                      class="insp-todo-text"
+                      :class="{ 'is-done': todo.status === 'done' }"
                     >
                       <MentionText :text="todo.text" />
                     </div>
                   </div>
                 </div>
                 <span
-                  class="pill"
+                  class="pill insp-no-shrink"
                   :class="todo.status === 'done' ? 'ok' : 'warn'"
-                  style="flex-shrink: 0"
                 >
                   {{ todo.status === 'done' ? '已处理' : '待处理' }}
                 </span>
               </label>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无名下历史 @待办记录</div>
+            <div v-else class="insp-empty-hint">暂无名下历史 @待办记录</div>
           </div>
         </div>
 
@@ -4191,15 +3972,14 @@ onUnmounted(() => {
               <div
                 v-for="w in personOwnedItems"
                 :key="w.id"
-                class="source-row"
-                style="cursor: pointer"
+                class="source-row insp-clickable"
                 @click="store.openInspector('item', w.id)"
               >
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">
+                <span class="insp-row-truncate-flex">
                   {{ w.id }} · {{ w.title }}
                 </span>
-                <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
-                  <span class="pill slate pill-square" style="font-size: 10px">
+                <div class="insp-row-controls">
+                  <span class="pill slate pill-square insp-pill-xxs">
                     {{
                       w.ownerId === activePerson.id
                         ? '主责'
@@ -4214,18 +3994,18 @@ onUnmounted(() => {
                 </div>
               </div>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无负责、参与或分工事项</div>
+            <div v-else class="insp-empty-hint">暂无负责、参与或分工事项</div>
           </div>
         </div>
 
         <div class="section-block">
           <div class="section-block-title">
             <span>近期工时记录 ({{ personWorklogs.length }})</span>
-            <span class="tabular" style="color: var(--accent)">
+            <span class="tabular insp-count-accent">
               本周 {{ personWeekHours.toFixed(1) }}h
               <span
                 v-if="personTotalHours > personWeekHours"
-                style="color: var(--text-muted); font-weight: 400"
+                class="insp-sub-unit-normal"
               >
                 / 累计 {{ personTotalHours.toFixed(1) }}h
               </span>
@@ -4234,28 +4014,26 @@ onUnmounted(() => {
           <div class="source-chip-list">
             <template v-if="personWorklogs.length > 0">
               <div v-for="log in personWorklogs" :key="log.id" class="source-row">
-                <div style="min-width: 0; display: flex; align-items: center; gap: 6px; flex: 1">
+                <div class="insp-worklog-main">
                   <span
-                    class="pill pill-square"
+                    class="pill pill-square insp-no-shrink"
                     :class="isCurrentWeekWorklog(log.date) ? 'accent' : 'slate'"
-                    style="flex-shrink: 0"
                   >
                     {{ isCurrentWeekWorklog(log.date) ? '本周' : '历史' }}
                   </span>
-                  <div style="min-width: 0">
+                  <div class="insp-min-w-0">
                     <strong>{{ log.date }}</strong> · {{ log.projectId ? (store.getProject(log.projectId)?.name || log.projectId) : '日常跨项目协调' }}：{{ log.note }}
                   </div>
                 </div>
                 <span
-                  class="mono pill"
+                  class="mono pill insp-no-shrink"
                   :class="log.hours === null ? 'warn' : isCurrentWeekWorklog(log.date) ? 'ok' : 'slate'"
-                  style="flex-shrink: 0"
                 >
                   {{ log.hours !== null ? `${log.hours.toFixed(1)}h` : '待补工时' }}{{ isPlannedWorklog(log) ? ' · 计划/预填' : '' }}
                 </span>
               </div>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂无工时记录</div>
+            <div v-else class="insp-empty-hint">暂无工时记录</div>
           </div>
         </div>
       </div>
@@ -4267,8 +4045,8 @@ onUnmounted(() => {
     <template v-else-if="activeFile">
       <div class="inspector-head">
         <div class="inspector-top-row">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-            <span class="mono" style="font-size: 11.5px; color: var(--text-muted)">
+          <div class="insp-head-badges">
+            <span class="mono insp-item-id">
               {{ activeFile.id }}
             </span>
             <span class="pill" :class="activeFile.status === 'ok' ? 'ok' : 'danger'">
@@ -4289,8 +4067,8 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <h2 class="inspector-title" style="word-break: break-all">{{ activeFile.name }}</h2>
-        <div style="font-size: 12px; color: var(--text-muted)" class="tabular">
+        <h2 class="inspector-title insp-title-break">{{ activeFile.name }}</h2>
+        <div class="insp-meta-muted tabular">
           {{ activeFile.folder }} · {{ activeFile.ext.toUpperCase() }} · {{ activeFile.size }} · {{ activeFile.updatedAt }}
         </div>
       </div>
@@ -4300,11 +4078,11 @@ onUnmounted(() => {
         <div class="section-block">
           <div class="section-block-title">
             <span>QuickLook 摘要预览</span>
-            <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+            <span class="mono insp-pill-date">
               {{ activeFile.folder }}
             </span>
           </div>
-          <div style="font-size: 12.5px; line-height: 1.55; color: var(--text-primary)">
+          <div class="insp-file-preview">
             {{ activeFile.preview }}
           </div>
         </div>
@@ -4312,22 +4090,13 @@ onUnmounted(() => {
         <!-- Missing Link Repair Alert -->
         <div
           v-if="activeFile.status === 'missing'"
-          style="
-            padding: 10px 12px;
-            border-radius: var(--radius-md);
-            background: var(--danger-soft);
-            border: 1px solid rgba(220, 38, 38, 0.25);
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-          "
+          class="insp-alert-danger insp-alert-stack"
         >
-          <div style="font-size: 12px; color: var(--danger)">
-            <div style="font-weight: 650">⚠ 检测到原本地路径已移动或重命名</div>
+          <div class="insp-alert-danger-head">
+            <div class="insp-alert-danger-title-plain">⚠ 检测到原本地路径已移动或重命名</div>
             <div
               v-if="activeFile.detectedCandidate"
-              class="mono"
-              style="margin-top: 4px; font-size: 11px; word-break: break-all"
+              class="mono insp-candidate-path"
             >
               候选新路径：{{ activeFile.detectedCandidate }}
             </div>
@@ -4335,8 +4104,7 @@ onUnmounted(() => {
           <div>
             <button
               type="button"
-              class="btn-primary"
-              style="height: 26px; font-size: 11.5px"
+              class="btn-primary insp-submit-btn"
               @click="store.relinkFile(activeFile.id)"
             >
               一键修复路径映射（保留全部事项引用）
@@ -4349,16 +4117,7 @@ onUnmounted(() => {
           <div class="section-block-title">
             <span>物理磁盘路径（原件不复制入库）</span>
           </div>
-          <div
-            class="mono"
-            style="
-              padding: 7px 9px;
-              border-radius: var(--radius-sm);
-              background: var(--bg-code);
-              font-size: 11px;
-              word-break: break-all;
-            "
-          >
+          <div class="mono insp-file-disk-path">
             {{
               activeFile.absolutePath ||
               activeFile.expectedPath ||
@@ -4367,20 +4126,18 @@ onUnmounted(() => {
           </div>
           <div
             v-if="activeFile.absolutePath"
-            style="display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px"
+            class="insp-file-actions"
           >
             <button
               type="button"
-              class="btn-primary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-primary insp-btn-file-action"
               @click="openLocalPath(activeFile.absolutePath)"
             >
               用系统默认程序打开
             </button>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-secondary insp-btn-file-action"
               @click="revealLocalPath(activeFile.absolutePath)"
             >
               在访达 / 资源管理器中显示
@@ -4393,11 +4150,10 @@ onUnmounted(() => {
           <div class="section-block-title">
             <span>关联业务事项 ({{ fileLinkedWorkItems.length }})</span>
           </div>
-          <div v-if="availableItemsToLinkForFile.length > 0" style="margin-bottom: 8px">
+          <div v-if="availableItemsToLinkForFile.length > 0" class="insp-mb-8">
             <select
               v-model="itemToLinkForFile"
-              class="mini-select"
-              style="width: 100%; height: 26px; font-size: 11.5px"
+              class="mini-select insp-ctrl-sm"
               aria-label="关联业务事项"
               @change="handleLinkItemToFile"
             >
@@ -4412,21 +4168,19 @@ onUnmounted(() => {
               <div
                 v-for="w in fileLinkedWorkItems"
                 :key="w.id"
-                class="source-row"
-                style="cursor: pointer"
+                class="source-row insp-clickable"
                 @click="store.openInspector('item', w.id)"
               >
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">
+                <span class="insp-row-truncate-flex">
                   {{ w.id }} · {{ w.title }}
                 </span>
-                <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
+                <div class="insp-row-controls">
                   <span class="pill" :class="w.recurrence ? 'accent' : pillTone(store.getStatusMeta(w.status).tone)">
                     {{ w.recurrence ? '周期任务' : w.status }}
                   </span>
                   <button
                     type="button"
-                    class="icon-btn"
-                    style="width: 20px; height: 20px; font-size: 13px"
+                    class="icon-btn insp-icon-xs"
                     title="解除与该事项的关联"
                     aria-label="解除与该事项的关联"
                     @click.stop="store.toggleWorkItemFileLink(w.id, activeFile.id)"
@@ -4436,7 +4190,7 @@ onUnmounted(() => {
                 </div>
               </div>
             </template>
-            <div v-else style="font-size: 12px; color: var(--text-muted)">暂未关联到具体事项</div>
+            <div v-else class="insp-empty-hint">暂未关联到具体事项</div>
           </div>
         </div>
       </div>
@@ -4447,10 +4201,9 @@ onUnmounted(() => {
          ================================================================== -->
     <div
       v-else
-      class="inspector-body"
-      style="align-items: center; justify-content: center; text-align: center; gap: 10px"
+      class="inspector-body insp-empty-state"
     >
-      <div style="font-size: 13px; font-weight: 600; color: var(--text-secondary)">
+      <div class="insp-empty-title">
         当前查看的对象已被移除或不存在
       </div>
       <button type="button" class="btn-secondary" @click="store.closeInspector()">
@@ -4459,3 +4212,1253 @@ onUnmounted(() => {
     </div>
   </aside>
 </template>
+
+<style scoped>
+/* ==========================================================================
+   Right Inspector Shell, Resizer, Tabs & Timeline
+   ========================================================================== */
+.split-resizer {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border-hairline);
+  transition: background 0.12s;
+  flex-shrink: 0;
+}
+
+.split-resizer:hover,
+.split-resizer.dragging {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.inspector-pane {
+  width: var(--inspector-w);
+  max-width: 55vw;
+  flex-shrink: 0;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg-shell);
+  border-left: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-head {
+  padding: 12px 15px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inspector-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.insp-title-break {
+  word-break: break-all;
+}
+
+.inspector-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.insp-tab {
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.insp-tab:hover {
+  color: var(--text-primary);
+}
+
+.insp-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.inspector-body {
+  padding: 13px 15px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  position: relative;
+  padding-left: 14px;
+}
+
+.timeline-list::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 5px;
+  bottom: 5px;
+  width: 1.5px;
+  background: var(--border-hairline);
+}
+
+.timeline-entry {
+  position: relative;
+  font-size: 12px;
+}
+
+.timeline-entry::before {
+  content: "";
+  position: absolute;
+  left: -13px;
+  top: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--accent);
+  border: 2px solid var(--bg-surface);
+}
+
+.timeline-entry.pause::before {
+  background: var(--warn);
+}
+
+.timeline-entry.terminate::before {
+  background: var(--danger);
+}
+
+.timeline-entry.done::before {
+  background: var(--ok);
+}
+
+.timeline-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Header, Metadata & Modal
+   ========================================================================== */
+.insp-head-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.insp-item-id {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.insp-legacy-pill {
+  opacity: 0.85;
+}
+
+.insp-convert-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.insp-owner-tag {
+  border: none;
+  font-size: 11px;
+}
+
+.insp-danger-link {
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.insp-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.insp-meta-muted {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.insp-person-extra {
+  display: grid;
+  gap: 5px;
+  margin-top: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.insp-person-pool-btn {
+  margin-top: 10px;
+}
+
+.insp-modal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.insp-modal-title {
+  margin: 0;
+}
+
+.insp-modal-desc {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.insp-modal-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.insp-modal-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.insp-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ==========================================================================
+   Shared Layout & Form Helpers
+   ========================================================================== */
+.insp-stack-xs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.insp-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.insp-stack-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insp-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.insp-grid-2-mb {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.insp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.insp-field-tight {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.insp-form-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.insp-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.insp-wrap {
+  flex-wrap: wrap;
+}
+
+.insp-full-ctrl {
+  width: 100%;
+}
+
+.insp-ctrl-sm {
+  width: 100%;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-ctrl-xs {
+  width: 100%;
+  height: 26px;
+  font-size: 11.5px;
+}
+
+:deep(.insp-title-editor) {
+  width: 100%;
+  height: 28px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+:deep(.insp-summary-editor) {
+  min-height: 46px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+}
+
+.insp-section-title-tight {
+  margin-bottom: 6px;
+}
+
+.insp-mb-6 {
+  margin-bottom: 6px;
+}
+
+.insp-mb-8 {
+  margin-bottom: 8px;
+}
+
+.insp-min-w-0 {
+  min-width: 0;
+}
+
+.insp-flex-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.insp-no-shrink {
+  flex-shrink: 0;
+}
+
+.insp-clickable {
+  cursor: pointer;
+}
+
+.insp-text-muted {
+  color: var(--text-muted);
+}
+
+.insp-hint-xs {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.insp-empty-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.insp-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.insp-text-btn-xs {
+  font-size: 10.5px;
+}
+
+.insp-link-xs {
+  font-size: 11px;
+}
+
+.insp-muted-link {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.insp-pill-sm {
+  font-size: 10.5px;
+}
+
+.insp-pill-xs {
+  font-size: 10px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.insp-pill-xxs {
+  font-size: 10px;
+}
+
+.insp-pill-date {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.insp-icon-xs {
+  width: 20px;
+  height: 20px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.insp-btn-xs {
+  height: 25px;
+  font-size: 11px;
+  padding: 0 9px;
+}
+
+.insp-btn-xs-ghost {
+  height: 25px;
+  font-size: 11px;
+  padding: 0 7px;
+}
+
+.insp-seg-btn {
+  padding: 1px 7px;
+  font-size: 10.5px;
+}
+
+.insp-seg-btn-sm {
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+/* ==========================================================================
+   Alerts, Draft Recovery & Recurring Task Sub-Forms
+   ========================================================================== */
+.insp-recovery-summary {
+  cursor: pointer;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.insp-recovery-entry {
+  margin-top: 8px;
+  font-size: 11.5px;
+}
+
+.insp-recovery-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0;
+  color: var(--text-secondary);
+}
+
+.insp-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.insp-divider-top {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+  font-size: 11.5px;
+}
+
+.insp-occurrence-row {
+  font-size: 11px;
+  gap: 8px;
+}
+
+.insp-flex-1-muted {
+  flex: 1;
+  color: var(--text-muted);
+}
+
+.insp-draft-pills {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.insp-form-card {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.insp-recurring-completion-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.insp-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.insp-date-ctrl {
+  min-width: 126px;
+}
+
+.insp-time-ctrl {
+  min-width: 96px;
+}
+
+.insp-recurring-note {
+  flex: 1 1 140px;
+  min-width: 130px;
+}
+
+.insp-alert-danger {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  font-size: 12px;
+}
+
+.insp-alert-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insp-alert-danger-head {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.insp-alert-danger-title {
+  font-weight: 650;
+  color: var(--danger);
+  margin-bottom: 3px;
+}
+
+.insp-alert-danger-title-plain {
+  font-weight: 650;
+}
+
+.insp-candidate-path {
+  margin-top: 4px;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.insp-alert-warn {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid rgba(217, 119, 6, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.insp-alert-warn-title {
+  font-weight: 650;
+  color: var(--warn);
+}
+
+.insp-path-text {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+/* ==========================================================================
+   Hierarchy, Risk, Rollup, Directory & KV Grid
+   ========================================================================== */
+.insp-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.insp-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.insp-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-truncate-bold {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+.insp-row-truncate-flex {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.insp-child-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2px;
+}
+
+.insp-child-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.insp-child-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.insp-inline-add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.insp-child-type-select {
+  min-width: 106px;
+  height: 27px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.insp-inline-add-input {
+  flex: 1 1 150px;
+  min-width: 140px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-inline-add-btn {
+  height: 27px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.insp-risk-btn {
+  height: 27px;
+  justify-content: flex-start;
+  font-size: 11.5px;
+}
+
+.insp-risk-btn.is-active {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.insp-rollup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.insp-sub-unit {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.insp-sub-unit-ml {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.insp-sub-unit-normal {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.insp-dir-box {
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.insp-dir-path {
+  font-size: 11px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.insp-manual-dir-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 9px;
+  margin-top: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.insp-manual-dir-input {
+  flex: 1 1 160px;
+  min-width: 140px;
+  height: 26px;
+  font-size: 11px;
+}
+
+.insp-stale-danger {
+  color: var(--danger);
+}
+
+.insp-kv-span {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+  margin-top: 2px;
+}
+
+.insp-kv-span-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.insp-raised-grid {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* ==========================================================================
+   Todos, Chips, Assignments, Sources & Checklist
+   ========================================================================== */
+.insp-todo-row {
+  cursor: pointer;
+  align-items: flex-start;
+}
+
+.insp-todo-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.insp-todo-check {
+  margin-top: 2px;
+}
+
+.insp-todo-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.insp-todo-text {
+  margin-top: 3px;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.insp-todo-text.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.insp-chip-wrap {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.insp-pill-removable {
+  gap: 4px;
+}
+
+.insp-chip-close {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+.insp-header-select {
+  height: 25px;
+  font-size: 11px;
+  min-width: 128px;
+  max-width: 185px;
+}
+
+.insp-header-select-wide {
+  height: 25px;
+  font-size: 11px;
+  min-width: 150px;
+  max-width: 210px;
+}
+
+.insp-count-muted {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.insp-count-accent {
+  color: var(--accent);
+}
+
+.insp-asg-row {
+  gap: 6px;
+}
+
+.insp-wrap-text {
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.insp-asg-date {
+  min-width: 124px;
+  height: 24px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.insp-asg-person {
+  min-width: 126px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-asg-task {
+  flex: 1 1 140px;
+  min-width: 130px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-asg-due {
+  min-width: 128px;
+  height: 27px;
+  font-size: 11px;
+}
+
+.insp-contract-summary {
+  font-size: 12px;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.insp-source-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.insp-source-edit-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 2px;
+}
+
+.insp-source-type-row {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+
+.insp-source-type-select {
+  width: 100%;
+  min-width: 120px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-source-picker-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+}
+
+.insp-source-actions-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+}
+
+.insp-source-quote-input {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-source-action-btn {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.insp-source-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.insp-source-head {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.insp-source-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-source-quote {
+  color: var(--text-secondary);
+}
+
+.insp-action-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.insp-action-title {
+  flex: 1;
+  color: var(--text-primary);
+}
+
+.insp-action-title.is-done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Progress Composer & Attachments
+   ========================================================================== */
+.progress-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.progress-composer.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.progress-composer :deep(textarea) {
+  width: 100%;
+  border: none;
+  background: transparent;
+  resize: vertical;
+  min-height: 52px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.insp-composer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.insp-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.insp-att-btn {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.insp-att-grid {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.insp-att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  max-width: 210px;
+}
+
+.insp-att-thumb {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.insp-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-att-remove {
+  width: 16px;
+  height: 16px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.insp-composer-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.insp-hours-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.insp-hours-input {
+  width: 78px;
+  min-width: 74px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.insp-submit-btn {
+  height: 27px;
+  font-size: 11.5px;
+}
+
+/* ==========================================================================
+   Timeline Media, Files Tab, Person Inspector & File QuickLook
+   ========================================================================== */
+.insp-timeline-text {
+  margin-top: 2px;
+  white-space: pre-wrap;
+}
+
+.insp-timeline-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.insp-timeline-img-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  max-width: 140px;
+}
+
+.insp-timeline-img {
+  max-height: 78px;
+  max-width: 140px;
+  object-fit: cover;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+}
+
+.insp-timeline-img-name {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-file-thumb {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.insp-file-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-file-path {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-person-since {
+  color: var(--text-muted);
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+.insp-worklog-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.insp-file-preview {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.insp-file-disk-path {
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.insp-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.insp-btn-file-action {
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-empty-state {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.insp-empty-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+</style>

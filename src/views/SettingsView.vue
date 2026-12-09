@@ -473,8 +473,8 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     <!-- 2-Column Settings Grid -->
     <div class="settings-grid">
       <!-- Left Column: System Integration + Theme & Worklog Preferences -->
-      <div style="display: flex; flex-direction: column; gap: 14px">
-        <section class="panel-card" style="margin-bottom: 0">
+      <div class="settings-col-stack">
+        <section class="panel-card panel-card--tight">
           <div class="panel-head">
             <div class="panel-title">系统集成与窗口行为</div>
             <span class="pill slate">{{ systemName }}</span>
@@ -484,14 +484,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             <div
               v-if="errorMsg"
               role="alert"
-              style="
-                margin: 10px 14px 0;
-                padding: 8px 10px;
-                border-radius: var(--radius-sm);
-                background: var(--danger-soft);
-                color: var(--danger);
-                font-size: 12px;
-              "
+              class="settings-error-alert"
             >
               {{ errorMsg }}
             </div>
@@ -520,7 +513,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             <!-- Tray / Menu Bar Icon -->
             <div class="setting-row">
               <div>
-                <div style="display: flex; align-items: center; flex-wrap: wrap">
+                <div class="tray-title-row">
                   <span class="setting-title">
                     {{ platform === 'darwin' ? '顶部状态栏图标' : '顶部状态栏 / 系统托盘图标' }}
                   </span>
@@ -599,23 +592,15 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               </button>
             </div>
 
-            <div
-              style="
-                padding: 10px 14px;
-                background: var(--bg-surface-2);
-                border-top: 1px solid var(--border-hairline);
-                font-size: 11.5px;
-                color: var(--text-muted);
-              "
-            >
-              <strong style="color: var(--text-secondary)">平台兼容说明：</strong>
+            <div class="platform-note-box">
+              <strong class="platform-note-label">平台兼容说明：</strong>
               {{ platformNote }}
             </div>
           </div>
         </section>
 
         <!-- Theme & Hours-Per-Day Card -->
-        <section class="panel-card" style="margin-bottom: 0">
+        <section class="panel-card panel-card--tight">
           <div class="panel-head">
             <div class="panel-title">外观主题与工时换算</div>
             <span class="pill accent tabular">{{ store.hoursPerDay }}h / 人天</span>
@@ -649,33 +634,31 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             <!-- Hours Per Day Conversion -->
             <div class="setting-row">
               <div>
-                <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
-                  <Clock :size="13" style="color: var(--accent)" />
+                <div class="setting-title setting-title-row">
+                  <Clock :size="13" class="icon-accent" />
                   <span>每日标准工时换算</span>
                 </div>
                 <div class="setting-desc">
                   用于将原始工时（小时）实时折算为项目人天与周期统计（范围 1–24 小时，默认 8 小时/人天）。
                 </div>
               </div>
-              <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
+              <div class="inline-number-control">
                 <input
                   v-model.number="hoursDraft"
                   type="number"
                   min="1"
                   max="24"
                   step="0.5"
-                  class="mini-input tabular"
-                  style="width: 72px; text-align: right"
+                  class="mini-input tabular hours-number-input"
                   aria-label="每日标准工时（小时）"
                   @change="applyHoursPerDay"
                   @keydown.enter="applyHoursPerDay"
                 />
-                <span style="font-size: 11.5px; color: var(--text-muted)">小时/天</span>
+                <span class="unit-label">小时/天</span>
                 <button
                   v-if="hoursDraft !== store.hoursPerDay"
                   type="button"
-                  class="btn-primary"
-                  style="height: 28px; padding: 0 9px; font-size: 11.5px"
+                  class="btn-primary btn-apply-sm"
                   @click="applyHoursPerDay"
                 >
                   应用
@@ -687,10 +670,10 @@ function handleImportLegacyDatabase(targetPath?: string): void {
       </div>
 
       <!-- Right Column: Local SQLite Database & Backups -->
-      <section class="panel-card" style="margin-bottom: 0">
+      <section class="panel-card panel-card--tight">
         <div class="panel-head">
           <div class="panel-title">
-            <Database :size="14" style="color: var(--accent)" />
+            <Database :size="14" class="icon-accent" />
             <span>本地 SQLite 数据库与备份</span>
           </div>
           <span class="pill" :class="store.isSampleMode ? 'warn' : 'ok'">
@@ -700,20 +683,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
         <div class="panel-body">
           <!-- Local SQLite Storage Path + Actions -->
-          <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
-            <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px">
-              <div style="min-width: 0; flex: 1">
+          <div class="setting-row setting-row--col">
+            <div class="db-path-header">
+              <div class="flex-1-min0">
                 <div class="setting-title">当前 SQLite 数据库路径（默认主目录 .pmbook）</div>
-                <div
-                  class="mono"
-                  style="
-                    font-size: 11px;
-                    color: var(--text-muted);
-                    margin-top: 4px;
-                    word-break: break-all;
-                    user-select: all;
-                  "
-                >
+                <div class="mono db-path-value">
                   {{ store.storagePath }}
                 </div>
               </div>
@@ -728,23 +702,13 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               </button>
             </div>
 
-            <div
-              style="
-                padding: 9px 11px;
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-                border: 1px solid var(--border-hairline);
-                font-size: 11.5px;
-                color: var(--text-secondary);
-                line-height: 1.6;
-              "
-            >
+            <div class="db-info-card">
               <div>
                 <strong>统一存储位置：</strong>业务数据统一存放于当前操作系统用户主目录下的 <code>.pmbook</code> 目录
                 （macOS / Linux 为 <code>~/.pmbook</code>，Windows 为 <code>%USERPROFILE%\.pmbook</code>），内含
                 <code>pmbook.db</code>、<code>config.json</code>、<code>backups/</code>、<code>drafts/</code> 与 <code>logs/</code>。
               </div>
-              <div style="margin-top: 4px">
+              <div class="db-info-sub">
                 <strong>自动迁移与目录隔离：</strong>旧版 AppData 目录中的历史数据在首次启动时会自动先写入 <code>backups/</code> 备份再无损迁移至 <code>.pmbook</code>；应用数据库与你在项目中绑定的本地业务文件夹严格分离，绝不向项目业务目录写入数据库或系统配置文件。
               </div>
             </div>
@@ -752,20 +716,12 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             <div
               v-if="store.isSampleMode"
               role="status"
-              style="
-                padding: 8px 10px;
-                border-radius: var(--radius-sm);
-                background: var(--warn-soft, var(--bg-surface-2));
-                border: 1px solid var(--warn);
-                font-size: 11.5px;
-                color: var(--warn);
-                line-height: 1.55;
-              "
+              class="sample-lock-notice"
             >
               当前处于示例隔离工作区（pmbook-sample.db）。为防止误操作覆盖正式数据，正式库备份导出、目录迁移与外部库导入替换已锁定；请先点击上方「退出示例库（切回真实数据）」后再操作。
             </div>
 
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <div class="db-actions-row">
               <button
                 type="button"
                 class="btn-primary"
@@ -795,65 +751,39 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               </button>
             </div>
 
-            <div style="font-size: 11px; color: var(--text-muted); line-height: 1.5">
+            <div class="db-footnote">
               注：导入外部或旧版 .db 将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动备份当前库）。
             </div>
 
             <div
               v-if="migrationCandidateList.length > 0"
-              style="
-                padding: 9px 11px;
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-                border: 1px solid var(--border-hairline);
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-              "
+              class="migration-list-box"
             >
-              <div style="font-size: 11.5px; font-weight: 600; color: var(--text-secondary)">
+              <div class="migration-list-title">
                 检测到以下历史旧库候选路径（多旧库并存时可按需指定为主库导入）：
               </div>
               <div
                 v-for="cand in migrationCandidateList"
                 :key="cand.path"
-                style="
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 8px;
-                  padding: 6px 8px;
-                  border-radius: var(--radius-xs);
-                  background: var(--bg-surface);
-                  border: 1px solid var(--border-hairline);
-                "
+                class="migration-candidate-row"
               >
-                <div style="min-width: 0; flex: 1">
+                <div class="flex-1-min0">
                   <div
-                    class="mono"
-                    style="
-                      font-size: 11px;
-                      color: var(--text-primary);
-                      overflow: hidden;
-                      text-overflow: ellipsis;
-                      white-space: nowrap;
-                    "
+                    class="mono migration-cand-label"
                     :title="cand.path"
                   >
                     {{ cand.label }}
                   </div>
                   <div
                     v-if="cand.label !== cand.path || cand.sizeBytes"
-                    class="mono tabular"
-                    style="font-size: 10.5px; color: var(--text-muted); word-break: break-all"
+                    class="mono tabular migration-cand-path"
                   >
                     {{ cand.path }}{{ cand.sizeBytes ? ` · ${formatBytes(cand.sizeBytes)}` : '' }}
                   </div>
                 </div>
                 <button
                   type="button"
-                  class="btn-secondary"
-                  style="height: 24px; padding: 0 8px; font-size: 11px; flex-shrink: 0"
+                  class="btn-secondary btn-import-cand"
                   :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
                   @click="handleImportLegacyDatabase(cand.path)"
                 >
@@ -864,11 +794,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           </div>
 
           <!-- Automatic Daily Backups List -->
-          <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 8px">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+          <div class="setting-row setting-row--col-tight">
+            <div class="section-row-head">
               <div>
-                <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
-                  <ShieldCheck :size="13" style="color: var(--ok)" />
+                <div class="setting-title setting-title-row">
+                  <ShieldCheck :size="13" class="icon-ok" />
                   <span>自动每日备份</span>
                 </div>
                 <div class="setting-desc">
@@ -880,50 +810,28 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
             <div
               v-if="store.backups.length > 0"
-              style="
-                max-height: 170px;
-                overflow-y: auto;
-                border: 1px solid var(--border-hairline);
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-              "
+              class="backup-list-box"
             >
               <div
                 v-for="bk in store.backups"
                 :key="bk.filePath"
-                style="
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 8px;
-                  padding: 6px 10px;
-                  border-bottom: 1px solid var(--border-hairline);
-                  font-size: 11.5px;
-                "
+                class="backup-row"
               >
-                <div style="min-width: 0; flex: 1">
+                <div class="flex-1-min0">
                   <div
-                    class="mono"
-                    style="
-                      font-size: 11px;
-                      color: var(--text-primary);
-                      overflow: hidden;
-                      text-overflow: ellipsis;
-                      white-space: nowrap;
-                    "
+                    class="mono backup-name"
                     :title="bk.filePath"
                   >
                     {{ bk.name }}
                   </div>
-                  <div class="mono tabular" style="font-size: 10.5px; color: var(--text-muted)">
+                  <div class="mono tabular backup-meta">
                     {{ formatBackupTime(bk.createdAt) }} · {{ formatBytes(bk.sizeBytes) }}
                   </div>
                 </div>
                 <button
                   v-if="desktop?.revealLocalPath"
                   type="button"
-                  class="btn-ghost"
-                  style="height: 23px; padding: 0 7px; font-size: 11px"
+                  class="btn-ghost btn-reveal-sm"
                   @click="handleRevealPath(bk.filePath)"
                 >
                   显示
@@ -932,14 +840,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </div>
             <div
               v-else
-              style="
-                padding: 10px 12px;
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-                border: 1px dashed var(--border-hairline);
-                font-size: 11.5px;
-                color: var(--text-muted);
-              "
+              class="backup-empty-box"
             >
               暂无自动备份记录（桌面端每日首次读写 SQLite 时会自动生成，也可点击上方手动导出 .db 备份）。
             </div>
@@ -948,7 +849,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           <!-- Isolated Sample Workspace Switch -->
           <div class="setting-row">
             <div>
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+              <div class="setting-title-row">
                 <span class="setting-title">隔离示例工作区</span>
                 <span class="pill" :class="store.isSampleMode ? 'warn' : 'slate'">
                   {{ store.isSampleMode ? '当前：示例库' : '当前：真实生产库' }}
@@ -988,7 +889,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 清空前会自动备份当前数据库文件，再恢复零数据纯净状态（绝不影响硬盘上的任何项目原文件）。
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
+            <div class="inline-number-control">
               <button
                 v-if="confirmClear"
                 type="button"
@@ -1000,12 +901,8 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               <button
                 type="button"
                 class="btn-secondary"
+                :class="confirmClear ? 'btn-clear-confirm' : 'btn-clear-idle'"
                 :disabled="Boolean(store.workspaceTransitionLabel)"
-                :style="
-                  confirmClear
-                    ? 'background: var(--danger); color: #fff; border-color: var(--danger)'
-                    : 'color: var(--danger)'
-                "
                 @click="handleClearWorkspace"
               >
                 <Trash2 :size="13" />
@@ -1018,10 +915,10 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     </div>
 
     <!-- Full-Width Business Templates & Workspace Configuration Card -->
-    <section class="panel-card" style="margin-top: 14px; margin-bottom: 0">
+    <section class="panel-card panel-card--top-gap">
       <div class="panel-head">
         <div class="panel-title">
-          <FolderTree :size="14" style="color: var(--accent)" />
+          <FolderTree :size="14" class="icon-accent" />
           <span>业务模板与目录配置</span>
         </div>
         <span class="pill slate tabular">
@@ -1033,11 +930,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
       <div class="panel-body">
         <!-- 1. Project Folder Templates -->
-        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+        <div class="setting-row setting-row--col">
+          <div class="section-head-wrap">
             <div>
-              <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
-                <FolderTree :size="13" style="color: var(--accent)" />
+              <div class="setting-title setting-title-row">
+                <FolderTree :size="13" class="icon-accent" />
                 <span>项目目录初始化模板清单</span>
                 <span class="pill accent tabular">{{ store.workspaceConfig.folderTemplates.length }} 项</span>
               </div>
@@ -1047,8 +944,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </div>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-secondary btn-reset-sm"
               @click="store.resetFolderTemplates()"
             >
               <RotateCcw :size="12" />
@@ -1057,23 +953,12 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           </div>
 
           <!-- Toggle: defaultAutoInitFolders -->
-          <div
-            style="
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              gap: 12px;
-              padding: 9px 12px;
-              border-radius: var(--radius-sm);
-              background: var(--bg-surface-2);
-              border: 1px solid var(--border-hairline);
-            "
-          >
+          <div class="auto-init-card">
             <div>
-              <div style="font-size: 12.5px; font-weight: 600">
+              <div class="auto-init-title">
                 新建项目绑定目录后自动初始化目录结构
               </div>
-              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
+              <div class="auto-init-desc">
                 开启后，在「新建项目」弹窗填写或选择本地根目录时将默认勾选自动按模板创建目录（<code>defaultAutoInitFolders</code>）。
               </div>
             </div>
@@ -1090,33 +975,18 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           </div>
 
           <!-- Editable/Removable Folder List -->
-          <div
-            style="
-              display: grid;
-              grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-              gap: 7px;
-            "
-          >
+          <div class="folder-template-grid">
             <div
               v-for="(folder, idx) in store.workspaceConfig.folderTemplates"
               :key="`${idx}-${folder}`"
-              style="
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                padding: 4px 6px;
-                border-radius: var(--radius-sm);
-                background: var(--bg-surface-2);
-                border: 1px solid var(--border-hairline);
-              "
+              class="folder-template-item"
             >
-              <span class="mono tabular" style="font-size: 10.5px; color: var(--text-faint); flex-shrink: 0">
+              <span class="mono tabular folder-template-idx">
                 #{{ String(idx + 1).padStart(2, '0') }}
               </span>
               <input
                 type="text"
-                class="mini-input mono"
-                style="flex: 1; min-width: 0; height: 24px; font-size: 11.5px; border-color: transparent; background: transparent"
+                class="mini-input mono folder-template-input"
                 :value="folder"
                 aria-label="编辑目录模板名称"
                 @change="updateFolderTemplate(idx, $event)"
@@ -1124,8 +994,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               />
               <button
                 type="button"
-                class="row-icon-btn danger"
-                style="width: 22px; height: 22px"
+                class="row-icon-btn danger btn-remove-22"
                 title="移除该目录模板"
                 aria-label="移除该目录模板"
                 @click="removeFolderTemplate(idx)"
@@ -1137,14 +1006,13 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
           <!-- Add New Folder Form -->
           <form
-            style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+            class="template-add-form"
             @submit.prevent="addFolderTemplate"
           >
             <input
               v-model="newFolderDraft"
               type="text"
-              class="mini-input mono"
-              style="flex: 1; min-width: 240px"
+              class="mini-input mono folder-add-input"
               placeholder="输入新目录名或嵌套路径（例如：03-合同与付款/发票）..."
               aria-label="新增目录模板"
             />
@@ -1160,11 +1028,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
         </div>
 
         <!-- 2. Custom Project Role Presets Pool -->
-        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+        <div class="setting-row setting-row--col">
+          <div class="section-head-wrap">
             <div>
-              <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
-                <Users :size="13" style="color: var(--violet)" />
+              <div class="setting-title setting-title-row">
+                <Users :size="13" class="icon-violet" />
                 <span>自定义项目角色预设池</span>
                 <span class="pill violet tabular">{{ store.workspaceConfig.rolePresets.length }} 个</span>
               </div>
@@ -1174,8 +1042,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </div>
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 26px; font-size: 11.5px"
+              class="btn-ghost btn-ghost-reset"
               @click="resetRolePresets"
             >
               <RotateCcw :size="12" />
@@ -1183,18 +1050,16 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </button>
           </div>
 
-          <div style="display: flex; flex-wrap: wrap; gap: 7px">
+          <div class="chip-pool-wrap">
             <span
               v-for="(role, rIdx) in store.workspaceConfig.rolePresets"
               :key="`${role}-${rIdx}`"
-              class="pill slate"
-              style="padding: 3px 6px 3px 9px; gap: 5px; font-size: 11.5px"
+              class="pill slate preset-chip"
             >
               <span>{{ role }}</span>
               <button
                 type="button"
-                class="icon-btn"
-                style="width: 16px; height: 16px; border-radius: 99px"
+                class="icon-btn preset-chip-remove"
                 title="移除该角色预设"
                 aria-label="移除该角色预设"
                 @click="removeRolePreset(rIdx)"
@@ -1204,21 +1069,20 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </span>
             <span
               v-if="store.workspaceConfig.rolePresets.length === 0"
-              style="font-size: 11.5px; color: var(--text-muted)"
+              class="empty-chip-hint"
             >
               暂无预设角色，请在下方添加或点击恢复默认。
             </span>
           </div>
 
           <form
-            style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+            class="template-add-form"
             @submit.prevent="addRolePreset"
           >
             <input
               v-model="newRoleDraft"
               type="text"
-              class="mini-input"
-              style="flex: 1; min-width: 220px; max-width: 360px"
+              class="mini-input chip-add-input"
               placeholder="新增项目角色预设（例如：安全合规官 / 实施顾问）..."
               aria-label="新增项目角色预设"
             />
@@ -1234,11 +1098,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
         </div>
 
         <!-- 2b. Configurable Work Categories Pool -->
-        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+        <div class="setting-row setting-row--col">
+          <div class="section-head-wrap">
             <div>
-              <div class="setting-title" style="display: flex; align-items: center; gap: 6px">
-                <Clock :size="13" style="color: var(--accent)" />
+              <div class="setting-title setting-title-row">
+                <Clock :size="13" class="icon-accent" />
                 <span>自定义工时「工作类别」池</span>
                 <span class="pill accent tabular">{{ configuredWorkCategories.length }} 类</span>
               </div>
@@ -1248,8 +1112,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </div>
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 26px; font-size: 11.5px"
+              class="btn-ghost btn-ghost-reset"
               @click="resetWorkCategories"
             >
               <RotateCcw :size="12" />
@@ -1257,18 +1120,16 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </button>
           </div>
 
-          <div style="display: flex; flex-wrap: wrap; gap: 7px">
+          <div class="chip-pool-wrap">
             <span
               v-for="(cat, cIdx) in configuredWorkCategories"
               :key="`${cat}-${cIdx}`"
-              class="pill slate"
-              style="padding: 3px 6px 3px 9px; gap: 5px; font-size: 11.5px"
+              class="pill slate preset-chip"
             >
               <span>{{ cat }}</span>
               <button
                 type="button"
-                class="icon-btn"
-                style="width: 16px; height: 16px; border-radius: 99px"
+                class="icon-btn preset-chip-remove"
                 title="移除该工作类别"
                 aria-label="移除该工作类别"
                 @click="removeWorkCategory(cIdx)"
@@ -1279,14 +1140,13 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           </div>
 
           <form
-            style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+            class="template-add-form"
             @submit.prevent="addWorkCategory"
           >
             <input
               v-model="newWorkCategoryDraft"
               type="text"
-              class="mini-input"
-              style="flex: 1; min-width: 220px; max-width: 360px"
+              class="mini-input chip-add-input"
               placeholder="新增工作类别（例如：商务投标 / 培训宣贯）..."
               aria-label="新增工作类别"
             />
@@ -1302,11 +1162,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
         </div>
 
         <!-- 3. Workhours Weekly Target & Auto Calendar Rules -->
-        <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+        <div class="setting-row setting-row--col">
+          <div class="section-head-wrap-lg">
             <div>
-              <div class="setting-title" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
-                <Calendar :size="13" style="color: var(--ok)" />
+              <div class="setting-title setting-title-row">
+                <Calendar :size="13" class="icon-ok" />
                 <span>工时目标与法定日历</span>
                 <span class="pill ok">自动生效 · 无需维护</span>
               </div>
@@ -1314,26 +1174,24 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 系统已内置国家法定节假日、调休补班与周末休息日规则，日历与工时看板开箱自动识别，日常无需人工维护。
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
-              <span style="font-size: 12px; color: var(--text-secondary)">每周参考目标</span>
+            <div class="inline-number-control">
+              <span class="target-label">每周参考目标</span>
               <input
                 v-model.number="weeklyTargetDraft"
                 type="number"
                 min="1"
                 max="168"
                 step="1"
-                class="mini-input tabular"
-                style="width: 72px; text-align: right"
+                class="mini-input tabular weekly-target-input"
                 aria-label="每周目标工时（小时）"
                 @change="applyWeeklyTargetHours"
                 @keydown.enter="applyWeeklyTargetHours"
               />
-              <span style="font-size: 11.5px; color: var(--text-muted)">小时/周</span>
+              <span class="unit-label">小时/周</span>
               <button
                 v-if="weeklyTargetDraft !== store.workspaceConfig.weeklyTargetHours"
                 type="button"
-                class="btn-primary"
-                style="height: 28px; padding: 0 9px; font-size: 11.5px"
+                class="btn-primary btn-apply-sm"
                 @click="applyWeeklyTargetHours"
               >
                 应用
@@ -1341,41 +1199,25 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </div>
           </div>
 
-          <details
-            style="
-              border: 1px solid var(--border-hairline);
-              border-radius: var(--radius-sm);
-              background: var(--bg-surface-2);
-              padding: 7px 10px;
-            "
-          >
-            <summary
-              style="
-                cursor: pointer;
-                font-size: 11.5px;
-                color: var(--text-secondary);
-                user-select: none;
-              "
-            >
+          <details class="holiday-details">
+            <summary class="holiday-summary">
               企业特殊假期 / 调休覆盖（可选，已内置 {{ sortedHolidayRules.length }} 条法定日期，默认无需调整）
             </summary>
 
-            <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px">
+            <div class="holiday-editor-body">
               <form
-                style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+                class="template-add-form"
                 @submit.prevent="addHolidayRule"
               >
                 <input
                   v-model="holidayDateDraft"
                   type="date"
-                  class="mini-input mono tabular"
-                  style="width: 142px"
+                  class="mini-input mono tabular holiday-date-input"
                   aria-label="日历规则日期"
                 />
                 <select
                   v-model="holidayTypeDraft"
-                  class="mini-select"
-                  style="width: 118px"
+                  class="mini-select holiday-type-select"
                   aria-label="日历规则类型"
                 >
                   <option value="holiday">放假休息</option>
@@ -1384,8 +1226,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 <input
                   v-model="holidayLabelDraft"
                   type="text"
-                  class="mini-input"
-                  style="flex: 1; min-width: 180px"
+                  class="mini-input holiday-label-input"
                   placeholder="说明（如：司庆放假 / 内部调休）..."
                   aria-label="节日或调休说明"
                 />
@@ -1395,8 +1236,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 </button>
                 <button
                   type="button"
-                  class="btn-ghost"
-                  style="height: 28px; font-size: 11.5px"
+                  class="btn-ghost btn-holiday-reset"
                   @click="store.resetDefaultHolidays()"
                 >
                   <RotateCcw :size="11" />
@@ -1406,40 +1246,31 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
               <div
                 v-if="sortedHolidayRules.length > 0"
-                style="
-                  max-height: 160px;
-                  overflow-y: auto;
-                  display: grid;
-                  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-                  gap: 6px;
-                "
+                class="holiday-rules-grid"
               >
                 <div
                   v-for="[dateKey, rule] in sortedHolidayRules"
                   :key="dateKey"
-                  class="source-row"
-                  style="padding: 4px 7px; gap: 6px; background: var(--bg-surface)"
+                  class="source-row holiday-rule-row"
                 >
-                  <span class="mono tabular" style="font-size: 11px; color: var(--text-secondary)">
+                  <span class="mono tabular holiday-rule-date">
                     {{ dateKey }}
                   </span>
                   <span
-                    class="pill"
+                    class="pill pill-xs"
                     :class="rule.type === 'holiday' ? 'danger' : 'warn'"
-                    style="font-size: 10px; padding: 1px 5px"
                   >
                     {{ rule.type === 'holiday' ? '放假' : '补班' }}
                   </span>
                   <span
-                    style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px"
+                    class="holiday-rule-label"
                     :title="rule.label"
                   >
                     {{ rule.label }}
                   </span>
                   <button
                     type="button"
-                    class="row-icon-btn danger"
-                    style="width: 20px; height: 20px"
+                    class="row-icon-btn danger btn-remove-20"
                     title="移除该日期规则"
                     aria-label="移除该日期规则"
                     @click="removeHolidayRule(dateKey)"
@@ -1455,24 +1286,24 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     </section>
 
     <!-- App Version & Update Check Panel -->
-    <section class="panel-card" style="margin-top: 14px; margin-bottom: 0">
+    <section class="panel-card panel-card--top-gap">
       <div class="panel-head">
         <div class="panel-title">
-          <RefreshCw :size="14" style="color: var(--accent)" />
+          <RefreshCw :size="14" class="icon-accent" />
           <span>应用版本与检查更新</span>
         </div>
         <span class="pill slate mono">v{{ appVersion }}</span>
       </div>
       <div class="panel-body">
-        <div class="setting-row" style="flex-wrap: wrap">
+        <div class="setting-row setting-row--wrap">
           <div>
             <div class="setting-title">检查 GitHub Releases 更新清单（免登录免认证）</div>
             <div class="setting-desc">
               直接获取公开版本发布的 <code>update.json</code> 元数据与 SHA-256 校验值；开启右侧开关可同时检测 RC / Beta 预发布版本（仅校元数据，不自动下载安装）。
             </div>
           </div>
-          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
-            <label style="display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-secondary); cursor: pointer">
+          <div class="update-controls-group">
+            <label class="prerelease-toggle-label">
               <span>包含预发布版本</span>
               <button
                 type="button"
@@ -1497,9 +1328,9 @@ function handleImportLegacyDatabase(targetPath?: string): void {
           </div>
         </div>
 
-        <div v-if="updateResult" class="setting-row" style="flex-direction: column; align-items: stretch; gap: 8px">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+        <div v-if="updateResult" class="setting-row setting-row--col-tight">
+          <div class="section-row-head-wrap">
+            <div class="update-badges-row">
               <span
                 class="pill"
                 :class="!updateResult.ok ? 'danger' : updateResult.noStableRelease ? 'warn' : updateResult.hasUpdate ? 'accent' : 'ok'"
@@ -1518,7 +1349,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               <span v-if="updateResult.ok && !updateResult.noStableRelease" class="pill slate">
                 {{ updateResult.manifestValidated ? 'update.json 元数据已校验（未下载安装包）' : '兼容旧版 Release 资产' }}
               </span>
-              <span v-if="updateResult.publishedAt" class="mono" style="font-size: 11px; color: var(--text-muted)">
+              <span v-if="updateResult.publishedAt" class="mono update-published-at">
                 发布于 {{ updateResult.publishedAt.slice(0, 10) }}
               </span>
             </div>
@@ -1533,21 +1364,21 @@ function handleImportLegacyDatabase(targetPath?: string): void {
             </button>
           </div>
 
-          <div v-if="updateResult.ok && updateResult.hasUpdate" style="font-size: 11px; color: var(--text-muted)">
+          <div v-if="updateResult.ok && updateResult.hasUpdate" class="update-download-hint">
             点击右侧下载将通过系统浏览器打开 GitHub；若为私有仓库，请确保系统浏览器已登录有权限的 GitHub 账号（应用不会向浏览器传递令牌）。
           </div>
-          <div v-if="updateResult.error" style="font-size: 12px; color: var(--danger)">
+          <div v-if="updateResult.error" class="update-error-text">
             {{ updateResult.error }}
           </div>
-          <div v-if="updateResult.sha256" class="mono" style="font-size: 11px; color: var(--text-muted); word-break: break-all">
+          <div v-if="updateResult.sha256" class="mono update-sha-text">
             SHA-256: {{ updateResult.sha256 }}
           </div>
-          <div v-else-if="updateResult.shaWarning" style="font-size: 11.5px; color: var(--warn)">
+          <div v-else-if="updateResult.shaWarning" class="update-sha-warn">
             {{ updateResult.shaWarning }}
           </div>
           <div
             v-if="updateResult.notes"
-            style="font-size: 12px; color: var(--text-secondary); white-space: pre-wrap; max-height: 140px; overflow-y: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-surface-2); border: 1px solid var(--border-hairline)"
+            class="update-notes-box"
           >
             {{ updateResult.notes }}
           </div>
@@ -1556,3 +1387,619 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     </section>
   </div>
 </template>
+
+<style scoped>
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+@container main-canvas (max-width: 980px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1024px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.settings-col-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel-card--tight {
+  margin-bottom: 0;
+}
+
+.panel-card--top-gap {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.setting-row:last-child {
+  border-bottom: none;
+}
+
+.setting-row--col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.setting-row--col-tight {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.setting-row--wrap {
+  flex-wrap: wrap;
+}
+
+.setting-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.setting-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.setting-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.5;
+}
+
+.tray-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.tray-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tray-preview-chip img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: block;
+}
+
+.settings-error-alert {
+  margin: 10px 14px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.platform-note-box {
+  padding: 10px 14px;
+  background: var(--bg-surface-2);
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.platform-note-label {
+  color: var(--text-secondary);
+}
+
+.icon-accent {
+  color: var(--accent);
+}
+
+.icon-ok {
+  color: var(--ok);
+}
+
+.icon-violet {
+  color: var(--violet);
+}
+
+.inline-number-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hours-number-input,
+.weekly-target-input {
+  width: 84px;
+  text-align: right;
+}
+
+.unit-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.target-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.btn-apply-sm {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.flex-1-min0 {
+  min-width: 0;
+  flex: 1;
+}
+
+.db-path-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.db-path-value {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.db-info-card {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.db-info-sub {
+  margin-top: 4px;
+}
+
+.sample-lock-notice {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft, var(--bg-surface-2));
+  border: 1px solid var(--warn);
+  font-size: 11.5px;
+  color: var(--warn);
+  line-height: 1.55;
+}
+
+.db-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.db-footnote {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.migration-list-box {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.migration-list-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.migration-candidate-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.migration-cand-label {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.migration-cand-path {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.btn-import-cand {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.section-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-row-head-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.backup-list-box {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+}
+
+.backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+}
+
+.backup-row:last-child {
+  border-bottom: none;
+}
+
+.backup-name {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.btn-reveal-sm {
+  height: 23px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.backup-empty-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px dashed var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.btn-clear-idle {
+  color: var(--danger);
+}
+
+.btn-clear-confirm {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+}
+
+.section-head-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.section-head-wrap-lg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.btn-reset-sm {
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.btn-ghost-reset {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.auto-init-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.auto-init-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.auto-init-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.folder-template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 7px;
+}
+
+.folder-template-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.folder-template-idx {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.folder-template-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  font-size: 11.5px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn-remove-22 {
+  width: 22px;
+  height: 22px;
+}
+
+.btn-remove-20 {
+  width: 20px;
+  height: 20px;
+}
+
+.template-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.folder-add-input {
+  flex: 1 1 240px;
+  min-width: 240px;
+}
+
+.chip-pool-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.preset-chip {
+  padding: 3px 6px 3px 9px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.preset-chip-remove {
+  width: 16px;
+  height: 16px;
+  border-radius: 99px;
+}
+
+.empty-chip-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.chip-add-input {
+  flex: 1 1 220px;
+  min-width: 220px;
+  max-width: 360px;
+}
+
+.holiday-details {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  padding: 7px 10px;
+}
+
+.holiday-summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.holiday-editor-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.holiday-date-input {
+  width: 148px;
+}
+
+.holiday-type-select {
+  width: 120px;
+}
+
+.holiday-label-input {
+  flex: 1 1 180px;
+  min-width: 180px;
+}
+
+.btn-holiday-reset {
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.holiday-rules-grid {
+  max-height: 160px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px;
+}
+
+.holiday-rule-row {
+  padding: 4px 7px;
+  gap: 6px;
+  background: var(--bg-surface);
+}
+
+.holiday-rule-date {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pill-xs {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.holiday-rule-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.update-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prerelease-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.update-badges-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-published-at {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.update-download-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.update-error-text {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.update-sha-text {
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.update-sha-warn {
+  font-size: 11.5px;
+  color: var(--warn);
+}
+
+.update-notes-box {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+</style>

@@ -51,8 +51,8 @@ function onSelect(event: Event): void {
 </script>
 
 <template>
-  <label style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0">
-    <span style="font-size: 11px; color: var(--text-muted)">{{ label }}</span>
+  <label class="recurring-occurrence-input">
+    <span class="occurrence-label">{{ label }}</span>
     <select v-if="!manual" class="mini-select mono" :value="modelValue" :aria-label="label" @change="onSelect">
       <option value="">请选择期次</option>
       <option v-for="date in choices" :key="date" :value="date">{{ date }}</option>
@@ -64,3 +64,18 @@ function onSelect(event: Event): void {
     </template>
   </label>
 </template>
+
+<style scoped>
+.recurring-occurrence-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.occurrence-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+</style>

@@ -239,7 +239,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
         <span class="scope-text">
           {{ store.scopedProject ? store.scopedProject.name : `全部项目 (${store.activeProjects.length})` }}
         </span>
-        <ChevronsUpDown :size="13" style="flex-shrink: 0; color: var(--text-muted)" />
+        <ChevronsUpDown :size="13" class="scope-chevron" />
       </button>
       <div class="scope-subline tabular">
         <template v-if="store.scopedProject">
@@ -264,7 +264,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
           :title="store.railCollapsed ? item.label : undefined"
           @click="store.navigate(item.route)"
         >
-          <component :is="item.icon" :size="15" style="flex-shrink: 0" />
+          <component :is="item.icon" :size="15" class="nav-icon" />
           <span class="nav-label">{{ item.label }}</span>
           <span
             v-if="item.badge !== undefined"
@@ -281,7 +281,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
     <div class="pinned-section">
       <div class="nav-group-label">
         <span>常用聚焦项目</span>
-        <span class="tabular" style="color: var(--text-muted)">
+        <span class="tabular pinned-count">
           {{ store.recommendedProjects.length }} / {{ store.activeProjects.length }}
         </span>
       </div>
@@ -297,7 +297,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
             @click="store.openInNewTab('items', proj.id)"
           >
             <span class="tab-proj-dot" :style="{ background: proj.color }" />
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1">
+            <span class="pinned-proj-name">
               {{ proj.name }}
             </span>
             <span class="pinned-proj-role">{{ proj.myRole.slice(0, 2) }}</span>
@@ -306,11 +306,10 @@ const navGroups = computed<NavGroupDef[]>(() => [
         <button
           v-else
           type="button"
-          class="pinned-proj-btn"
-          style="color: var(--accent)"
+          class="pinned-proj-btn pinned-proj-add"
           @click="store.newProjectModalOpen = true"
         >
-          <Plus :size="13" style="flex-shrink: 0" />
+          <Plus :size="13" class="nav-icon" />
           <span>新建项目</span>
         </button>
       </div>
@@ -322,22 +321,11 @@ const navGroups = computed<NavGroupDef[]>(() => [
         <span class="pulse-dot" />
         <span>本地目录已绑定 · 存储就绪</span>
       </div>
-      <div
-        class="nav-footer-actions"
-        :style="
-          store.railCollapsed
-            ? { flexDirection: 'column', gap: '6px', alignItems: 'center', padding: '0' }
-            : { alignItems: 'center' }
-        "
-      >
+      <div class="nav-footer-actions">
         <button
           type="button"
-          class="icon-btn"
-          :style="
-            store.activeTab.route === 'settings'
-              ? { color: 'var(--accent)', background: 'var(--accent-soft)' }
-              : undefined
-          "
+          class="icon-btn nav-settings-btn"
+          :class="{ active: store.activeTab.route === 'settings' }"
           title="系统设置"
           aria-label="系统设置"
           @click="store.navigate('settings')"
@@ -358,3 +346,308 @@ const navGroups = computed<NavGroupDef[]>(() => [
     </div>
   </aside>
 </template>
+
+<style scoped>
+.nav-rail {
+  width: var(--rail-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-shell);
+  border-right: 1px solid var(--border-hairline);
+  overflow: hidden;
+  transition: width 0.16s ease;
+}
+
+.nav-rail.collapsed {
+  width: 58px;
+}
+
+.nav-rail.collapsed .scope-card,
+.nav-rail.collapsed .nav-group-label,
+.nav-rail.collapsed .nav-label,
+.nav-rail.collapsed .nav-badge,
+.nav-rail.collapsed .pinned-section,
+.nav-rail.collapsed .sync-status,
+.nav-rail.collapsed #btnResetDemo {
+  display: none;
+}
+
+.nav-rail.collapsed .nav-item {
+  justify-content: center;
+  padding: 0;
+  width: 38px;
+  height: 34px;
+  margin: 0 auto 2px;
+}
+
+.nav-rail.collapsed .nav-footer-actions {
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.scope-card {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.scope-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 5px;
+}
+
+.scope-selector {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: left;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.scope-selector:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.scope-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.scope-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.scope-subline {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.nav-groups {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-faint);
+  letter-spacing: 0.02em;
+}
+
+.nav-group-label:first-child {
+  padding-top: 2px;
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 0.1s, color 0.1s;
+}
+
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.nav-item.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.nav-icon {
+  flex-shrink: 0;
+}
+
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-code);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.nav-badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.nav-badge.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.nav-badge.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pinned-section {
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.pinned-count {
+  color: var(--text-muted);
+}
+
+.pinned-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.pinned-proj-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+  transition: background-color 0.1s, color 0.1s;
+}
+
+.pinned-proj-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pinned-proj-btn.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pinned-proj-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.pinned-proj-role {
+  font-size: 10px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.pinned-proj-add {
+  color: var(--accent);
+}
+
+.nav-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sync-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+  flex-shrink: 0;
+}
+
+.nav-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nav-settings-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+</style>

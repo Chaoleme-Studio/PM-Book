@@ -560,9 +560,9 @@ function moveSelection(delta: number): void {
     @click.self="close"
     @keydown.esc.prevent="close"
   >
-    <div class="cmd-card" style="width: min(720px, 94vw)">
+    <div class="cmd-card">
       <div class="cmd-input-wrap">
-        <Search :size="16" style="color: var(--text-muted); flex-shrink: 0" />
+        <Search :size="16" class="cmd-search-icon" />
         <input
           ref="inputRef"
           v-model="query"
@@ -575,35 +575,23 @@ function moveSelection(delta: number): void {
         />
         <span
           v-if="query.trim()"
-          class="mono tabular"
-          style="font-size: 11px; color: var(--text-muted); white-space: nowrap"
+          class="mono tabular cmd-hit-count"
         >
           {{ results.length }} 条命中
         </span>
         <kbd>ESC</kbd>
       </div>
 
-      <div ref="resultsWrapRef" class="cmd-results" style="max-height: 440px">
+      <div ref="resultsWrapRef" class="cmd-results">
         <div
           v-if="results.length === 0"
-          style="padding: 28px 12px; text-align: center; font-size: 12px; color: var(--text-muted)"
+          class="cmd-empty"
         >
           未找到匹配「{{ query }}」的内容
         </div>
 
         <template v-for="grp in groupedResults" :key="grp.label">
-          <div
-            style="
-              padding: 6px 10px 3px;
-              font-size: 10.5px;
-              font-weight: 650;
-              color: var(--text-faint);
-              letter-spacing: 0.03em;
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-            "
-          >
+          <div class="cmd-group-header">
             <span>{{ grp.label }}</span>
             <span class="mono tabular">{{ grp.items.length }}</span>
           </div>
@@ -612,65 +600,180 @@ function moveSelection(delta: number): void {
             v-for="r in grp.items"
             :key="r.key"
             class="cmd-row"
+            :class="{ active: r.flatIdx === selectedIndex }"
             :data-selected="r.flatIdx === selectedIndex ? 'true' : 'false'"
-            :style="r.flatIdx === selectedIndex ? { background: 'var(--bg-active)' } : undefined"
             @mouseenter="selectedIndex = r.flatIdx"
             @click="runEntry(r)"
           >
-            <div style="display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1">
-              <span class="pill pill-square" :class="r.tone" style="margin-top: 1px; flex-shrink: 0">
+            <div class="cmd-row-main">
+              <span class="pill pill-square cmd-row-badge" :class="r.tone">
                 {{ r.badge }}
               </span>
-              <div style="min-width: 0; flex: 1">
-                <div
-                  style="
-                    font-weight: 550;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                    color: var(--text-primary);
-                  "
-                >
+              <div class="cmd-row-text">
+                <div class="cmd-row-title">
                   {{ r.title }}
                 </div>
                 <div
                   v-if="r.snippet"
-                  style="
-                    font-size: 11px;
-                    color: var(--text-muted);
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    white-space: nowrap;
-                    margin-top: 1px;
-                  "
+                  class="cmd-row-snippet"
                 >
                   {{ r.snippet }}
                 </div>
               </div>
             </div>
-            <span style="font-size: 11px; color: var(--text-muted); flex-shrink: 0; white-space: nowrap">
+            <span class="cmd-row-meta">
               {{ r.meta }}
             </span>
           </div>
         </template>
       </div>
 
-      <div
-        style="
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-          padding: 7px 14px;
-          background: var(--bg-surface-2);
-          border-top: 1px solid var(--border-hairline);
-          font-size: 11px;
-          color: var(--text-muted);
-        "
-      >
+      <div class="cmd-footer">
         <span>检索项目、需求与任务、合同模块、@待办、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）</span>
-        <span style="white-space: nowrap; flex-shrink: 0">↑↓ 选择 · Enter 打开</span>
+        <span class="cmd-footer-hint">↑↓ 选择 · Enter 打开</span>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.cmd-card {
+  width: min(640px, 92vw);
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.cmd-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.cmd-search-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cmd-input-wrap input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.cmd-hit-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cmd-results {
+  max-height: 440px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.cmd-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.cmd-group-header {
+  padding: 6px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-faint);
+  letter-spacing: 0.03em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cmd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.08s;
+}
+
+.cmd-row:hover {
+  background: var(--bg-hover);
+}
+
+.cmd-row.active,
+.cmd-row[data-selected="true"] {
+  background: var(--bg-active);
+}
+
+.cmd-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cmd-row-badge {
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.cmd-row-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.cmd-row-title {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.cmd-row-snippet {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+.cmd-row-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.cmd-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--bg-surface-2);
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cmd-footer-hint {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+</style>

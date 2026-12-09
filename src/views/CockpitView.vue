@@ -341,15 +341,15 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span>快速开始你的纯净生产工作区</span>
             <span class="pill ok">Local-First</span>
           </div>
-          <span style="font-size: 11.5px; color: var(--text-muted)">
+          <span class="panel-head-note">
             所有数据均保存在本机，硬盘项目文件仅做路径映射
           </span>
         </div>
         <div class="panel-body padded">
-          <p style="margin: 0 0 14px; font-size: 13px; color: var(--text-secondary); line-height: 1.6">
+          <p class="empty-lead">
             当前工作区尚未录入项目或事项。建议从绑定第一个真实项目目录开始，或先建立共享人员池；如果想快速浏览多项目组合、跨月台账与验收资料映射的效果，也可以一键载入示例工作区体验（随时可在设置中清空）。
           </p>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="empty-actions">
             <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
               <FolderPlus :size="13" />
               <span>新建项目并绑定本地文件夹</span>
@@ -370,7 +370,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span>01 · 本地目录直连</span>
             <span class="pill accent">不复制文件</span>
           </div>
-          <div class="signal-val" style="font-size: 15px; font-weight: 650">
+          <div class="signal-val signal-val--sm">
             绑定项目根目录
           </div>
           <div class="signal-sub">
@@ -383,7 +383,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span>02 · 先记事实后整理</span>
             <span class="pill violet">⌃Space</span>
           </div>
-          <div class="signal-val" style="font-size: 15px; font-weight: 650">
+          <div class="signal-val signal-val--sm">
             随手记入收件箱
           </div>
           <div class="signal-sub">
@@ -396,7 +396,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span>03 · 共享人员资源池</span>
             <span class="pill slate">跨项目共用</span>
           </div>
-          <div class="signal-val" style="font-size: 15px; font-weight: 650">
+          <div class="signal-val signal-val--sm">
             {{ store.people.length }} 位已维护成员
           </div>
           <div class="signal-sub">
@@ -409,7 +409,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             <span>04 · 体验完整能力</span>
             <span class="pill ok">可随时清空</span>
           </div>
-          <div class="signal-val" style="font-size: 15px; font-weight: 650">
+          <div class="signal-val signal-val--sm">
             载入示例工作区
           </div>
           <div class="signal-sub">
@@ -453,7 +453,7 @@ function getMeetingElapsedDays(dateStr: string): number {
           </div>
           <div class="signal-val">
             {{ store.activeProjects.length }}
-            <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">个项目</span>
+            <span class="signal-unit">个项目</span>
           </div>
           <div class="signal-sub">
             <span>主责/负责 {{ leadCount }}</span> ·
@@ -471,15 +471,14 @@ function getMeetingElapsedDays(dateStr: string): number {
           </div>
           <div class="signal-val">
             {{ activeItems.length }}
-            <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">活跃事项</span>
+            <span class="signal-unit">活跃事项</span>
           </div>
           <div class="signal-sub">
             <span v-if="maxAgeDays !== null">跨月留存最久 {{ maxAgeDays }} 天</span>
             <span v-else>提出时间待补</span> ·
             <span>收件箱 {{ store.signals.length }} 待梳</span> ·
             <span
-              class="pill accent"
-              style="font-size: 10px; padding: 0 5px; cursor: pointer"
+              class="pill accent pill-inline-link"
               title="点击前往台账查看 @待办 提醒"
               @click.stop="store.navigate('items')"
             >
@@ -495,7 +494,7 @@ function getMeetingElapsedDays(dateStr: string): number {
           </div>
           <div class="signal-val">
             {{ meetingLeftovers.length }}
-            <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">条行动</span>
+            <span class="signal-unit">条行动</span>
           </div>
           <div class="signal-sub">
             <span>来自 {{ store.meetings.length }} 场已录纪要会议</span>
@@ -509,7 +508,7 @@ function getMeetingElapsedDays(dateStr: string): number {
           </div>
           <div class="signal-val">
             {{ store.hoursToManDays(teamWeekHours).toFixed(1) }}
-            <span style="font-size: 12px; font-weight: 500; color: var(--text-muted)">人天</span>
+            <span class="signal-unit">人天</span>
           </div>
           <div class="signal-sub">
             <span>本人 {{ myWeekHours.toFixed(1) }}h ({{ store.hoursToManDays(myWeekHours).toFixed(2) }}人天)</span>
@@ -526,12 +525,11 @@ function getMeetingElapsedDays(dateStr: string): number {
                 <span>项目全景矩阵</span>
                 <span class="pill slate">{{ visibleProjs.length }}</span>
               </div>
-              <div style="display: flex; align-items: center; gap: 8px">
+              <div class="panel-head-actions">
                 <button
                   type="button"
-                  class="seg-btn"
+                  class="seg-btn filter-toggle-btn"
                   :class="{ active: onlyAlert }"
-                  style="border: 1px solid var(--border-hairline)"
                   @click="onlyAlert = !onlyAlert"
                 >
                   仅看风险/关注
@@ -567,33 +565,31 @@ function getMeetingElapsedDays(dateStr: string): number {
                     class="proj-card"
                     @click="store.navigate('items', p.id)"
                   >
-                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-                      <span style="font-weight: 650; font-size: 13px; display: flex; align-items: center; gap: 6px">
+                    <div class="proj-card-top">
+                      <span class="proj-card-name">
                         <span class="tab-proj-dot" :style="{ background: p.color }" />
                         {{ p.name }}
                       </span>
                       <span class="pill" :class="healthTone(p.health)">{{ p.health }}</span>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted)">
+                    <div class="proj-card-meta">
                       <span class="pill slate pill-square">{{ p.myRole }}</span>
                       <span>{{ p.phase }}</span>
                     </div>
                     <div class="progress-mini">
-                      <div class="progress-track" style="flex: 1">
+                      <div class="progress-track progress-track-flex">
                         <div
                           class="progress-fill"
                           :class="healthTone(p.health)"
                           :style="{ width: `${p.progress}%` }"
                         />
                       </div>
-                      <span class="tabular" style="font-size: 11px; font-weight: 600">{{ p.progress }}%</span>
+                      <span class="tabular progress-pct">{{ p.progress }}%</span>
                     </div>
-                    <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted)">
+                    <div class="proj-card-foot">
                       <span>
                         活跃 {{ getProjectActiveItems(p.id).length }} 项 · 预警
-                        <strong
-                          :style="{ color: getProjectAttentionCount(p.id) ? 'var(--warn)' : 'inherit' }"
-                        >
+                        <strong :class="{ 'is-warn': getProjectAttentionCount(p.id) > 0 }">
                           {{ getProjectAttentionCount(p.id) }}
                         </strong>
                       </span>
@@ -603,10 +599,10 @@ function getMeetingElapsedDays(dateStr: string): number {
                     </div>
                   </div>
                 </div>
-                <div v-else style="padding: 20px; text-align: center; color: var(--text-muted)">
+                <div v-else class="empty-block">
                   当前筛选条件下暂无项目
                 </div>
-                <div v-if="visibleProjs.length > 12" style="margin-top: 10px; text-align: center">
+                <div v-if="visibleProjs.length > 12" class="more-projects-row">
                   <button type="button" class="btn-secondary" @click="store.navigate('projects')">
                     查看全部 {{ visibleProjs.length }} 个项目矩阵 →
                   </button>
@@ -641,11 +637,11 @@ function getMeetingElapsedDays(dateStr: string): number {
                           @click="store.navigate('items', p.id)"
                         >
                           <td>
-                            <div style="display: flex; align-items: center; gap: 7px">
+                            <div class="proj-cell-main">
                               <span class="tab-proj-dot" :style="{ background: p.color }" />
                               <div>
-                                <div style="font-weight: 600">{{ p.name }}</div>
-                                <div style="font-size: 11px; color: var(--text-muted)">
+                                <div class="proj-cell-title">{{ p.name }}</div>
+                                <div class="proj-cell-sub">
                                   {{ p.client }} · {{ p.phase }}
                                 </div>
                               </div>
@@ -663,7 +659,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                                   :style="{ width: `${p.progress}%` }"
                                 />
                               </div>
-                              <span class="tabular" style="font-size: 11.5px">{{ p.progress }}%</span>
+                              <span class="tabular progress-pct-md">{{ p.progress }}%</span>
                             </div>
                           </td>
                           <td class="tabular">{{ getProjectActiveItems(p.id).length }}</td>
@@ -680,7 +676,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                             <template v-else>0</template>
                           </td>
                           <td
-                            style="max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-secondary)"
+                            class="milestone-cell"
                             :title="getProjectNextMilestone(p)"
                           >
                             {{ getProjectNextMilestone(p) }}
@@ -689,16 +685,14 @@ function getMeetingElapsedDays(dateStr: string): number {
                       </template>
                     </template>
                     <tr v-else>
-                      <td colspan="7" style="text-align: center; padding: 22px; color: var(--text-muted)">
+                      <td colspan="7" class="empty-table-cell">
                         当前筛选条件下暂无项目
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <div
-                style="padding: 8px 12px; background: var(--bg-surface-2); border-top: 1px solid var(--border-hairline); display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--text-muted)"
-              >
+              <div class="panel-foot-bar">
                 <span>高密度视角默认按角色折叠展示重点项目，避免50个项目铺满屏幕。</span>
                 <button type="button" class="text-btn" @click="store.navigate('projects')">
                   打开完整 {{ store.activeProjects.length }} 项目矩阵 →
@@ -726,11 +720,10 @@ function getMeetingElapsedDays(dateStr: string): number {
                   class="radar-item"
                   @click="openMeeting(entry.meeting.id)"
                 >
-                  <div style="min-width: 0; flex: 1">
-                    <div style="font-size: 12.5px; font-weight: 500">
+                  <div class="radar-main">
+                    <div class="radar-text">
                       <span
-                        class="mention-tag"
-                        style="margin-right: 4px"
+                        class="mention-tag radar-owner-tag"
                         @click.stop="store.openInspector('person', entry.candidate.ownerId)"
                       >
                         @{{ store.getPerson(entry.candidate.ownerId).name.split(' ')[0] }}
@@ -755,12 +748,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                       </span>
                       <span>出自：{{ entry.meeting.title }} ({{ entry.meeting.date }})</span>
                       <span
-                        :style="{
-                          color:
-                            getMeetingElapsedDays(entry.meeting.date) >= 7
-                              ? 'var(--warn)'
-                              : 'var(--text-muted)',
-                        }"
+                        :class="getMeetingElapsedDays(entry.meeting.date) >= 7 ? 'is-warn' : 'is-muted'"
                       >
                         已过 {{ getMeetingElapsedDays(entry.meeting.date) }} 天
                       </span>
@@ -768,15 +756,14 @@ function getMeetingElapsedDays(dateStr: string): number {
                   </div>
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 24px; font-size: 11px; flex-shrink: 0"
+                    class="btn-secondary btn-compact"
                     @click.stop="store.confirmMeetingCandidate(entry.meeting.id, entry.candidate.id)"
                   >
                     ✓ 已落实
                   </button>
                 </div>
               </template>
-              <div v-else style="padding: 18px; text-align: center; color: var(--text-muted)">
+              <div v-else class="empty-block-sm">
                 当前范围内会议行动项均已闭环
               </div>
             </div>
@@ -792,8 +779,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                 <span class="pill warn">{{ attentionList.length }}</span>
                 <span
                   v-if="pendingMentionTodosCount > 0"
-                  class="pill accent"
-                  style="cursor: pointer"
+                  class="pill accent pill-clickable"
                   title="点击前往事项台账查看待处理 @待办"
                   @click="store.navigate('items')"
                 >
@@ -812,12 +798,10 @@ function getMeetingElapsedDays(dateStr: string): number {
                   class="radar-item"
                   @click="store.openInspector('item', w.id)"
                 >
-                  <div style="min-width: 0; flex: 1">
-                    <div style="display: flex; align-items: center; gap: 6px">
-                      <span class="mono" style="font-size: 11px; color: var(--text-muted)">{{ w.id }}</span>
-                      <span
-                        style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                      >
+                  <div class="radar-main">
+                    <div class="radar-title-row">
+                      <span class="mono radar-id">{{ w.id }}</span>
+                      <span class="radar-item-title">
                         {{ w.title }}
                       </span>
                     </div>
@@ -825,14 +809,13 @@ function getMeetingElapsedDays(dateStr: string): number {
                       <span class="pill" :class="w.recurrence ? 'slate' : pillTone(store.getStatusMeta(w.status).tone)">
                         {{ workItemStatusLabel(w) }}
                       </span>
-                      <span v-if="w.riskFlag" class="pill danger" style="font-size: 10px; padding: 1px 5px">
+                      <span v-if="w.riskFlag" class="pill danger pill-xs">
                         风险
                       </span>
                       <span
                         v-if="w.dueDate"
-                        class="pill"
+                        class="pill pill-xs"
                         :class="w.dueDate.slice(0, 10) < today ? 'danger' : w.dueDate.slice(0, 10) === today ? 'warn' : 'slate'"
-                        style="font-size: 10px; padding: 1px 5px"
                       >
                         {{ w.dueDate.slice(0, 10) < today ? `已超期 ${w.dueDate.slice(0, 10)}` : w.dueDate.slice(0, 10) === today ? '今日截止' : `截止 ${w.dueDate.slice(0, 10)}` }}
                       </span>
@@ -841,10 +824,8 @@ function getMeetingElapsedDays(dateStr: string): number {
                       <span>{{ getAgeLabel(w) }}</span>
                       <span
                         v-if="getStaleDays(w) !== null"
-                        :style="{
-                          color: (getStaleDays(w) ?? 0) >= 14 ? 'var(--danger)' : 'var(--warn)',
-                          fontWeight: 600,
-                        }"
+                        class="stale-text"
+                        :class="(getStaleDays(w) ?? 0) >= 14 ? 'is-danger' : 'is-warn'"
                       >
                         {{ getStaleDays(w) }}天未推进
                       </span>
@@ -853,8 +834,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                   </div>
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 24px; font-size: 11px; flex-shrink: 0"
+                    class="btn-ghost btn-compact"
                     title="快速追加今日跟进"
                     @click.stop="quickBumpItem(w.id)"
                   >
@@ -862,7 +842,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                   </button>
                 </div>
               </template>
-              <div v-else style="padding: 18px; text-align: center; color: var(--text-muted)">
+              <div v-else class="empty-block-sm">
                 当前范围内暂无阻塞或长期停滞事项
               </div>
             </div>
@@ -887,15 +867,15 @@ function getMeetingElapsedDays(dateStr: string): number {
                   class="radar-item"
                   @click="store.openInspector('person', person.id)"
                 >
-                  <div style="flex: 1; min-width: 0">
-                    <div style="display: flex; align-items: center; justify-content: space-between">
-                      <span style="font-weight: 600">
+                  <div class="radar-main">
+                    <div class="person-pulse-row">
+                      <span class="person-pulse-name">
                         {{ person.name }}
-                        <span style="font-weight: 400; font-size: 11px; color: var(--text-muted)">
+                        <span class="person-pulse-title">
                           · {{ person.title }}
                         </span>
                       </span>
-                      <span class="mono tabular" style="font-size: 11.5px; font-weight: 600">
+                      <span class="mono tabular person-pulse-hours">
                         {{ getPersonStats(person.id).hours.toFixed(1) }}h
                       </span>
                     </div>
@@ -904,7 +884,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                       <span>负责/参与 <strong>{{ getPersonStats(person.id).items.length }}</strong> 项</span>
                       <span
                         v-if="getPersonStats(person.id).waitingItems.length"
-                        style="color: var(--warn)"
+                        class="is-warn"
                       >
                         卡点/待反馈 {{ getPersonStats(person.id).waitingItems.length }}
                       </span>
@@ -912,7 +892,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                   </div>
                 </div>
               </template>
-              <div v-else style="padding: 18px; text-align: center; color: var(--text-muted)">
+              <div v-else class="empty-block-sm">
                 暂无内部人员记录
               </div>
             </div>
@@ -922,3 +902,310 @@ function getMeetingElapsedDays(dateStr: string): number {
     </template>
   </div>
 </template>
+
+<style scoped>
+.panel-head-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.empty-lead {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.signal-val--sm {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.signal-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.pill-inline-link {
+  font-size: 10px;
+  padding: 0 5px;
+  cursor: pointer;
+}
+
+.pill-clickable {
+  cursor: pointer;
+}
+
+.pill-xs {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.filter-toggle-btn {
+  border: 1px solid var(--border-hairline);
+}
+
+.cockpit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(290px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.cockpit-grid.inspector-open {
+  grid-template-columns: 1fr;
+}
+
+@container main-canvas (max-width: 980px) {
+  .cockpit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1024px) {
+  .cockpit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.project-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.proj-card {
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.proj-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.proj-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.proj-card-name {
+  font-weight: 650;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.proj-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.progress-track-flex {
+  flex: 1;
+}
+
+.progress-pct {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.progress-pct-md {
+  font-size: 11.5px;
+}
+
+.proj-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.more-projects-row {
+  margin-top: 10px;
+  text-align: center;
+}
+
+.proj-cell-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.proj-cell-title {
+  font-weight: 600;
+}
+
+.proj-cell-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.milestone-cell {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.empty-block {
+  padding: 20px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.empty-block-sm {
+  padding: 18px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 22px;
+  color: var(--text-muted);
+}
+
+.panel-foot-bar {
+  padding: 8px 12px;
+  background: var(--bg-surface-2);
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.radar-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--border-hairline);
+  cursor: pointer;
+  transition: background-color 0.08s;
+}
+
+.radar-item:last-child {
+  border-bottom: none;
+}
+
+.radar-item:hover {
+  background: var(--bg-hover);
+}
+
+.radar-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.radar-text {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.radar-owner-tag {
+  margin-right: 4px;
+}
+
+.radar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.radar-id {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.radar-item-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.radar-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.btn-compact {
+  height: 24px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.person-pulse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.person-pulse-name {
+  font-weight: 600;
+}
+
+.person-pulse-title {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.person-pulse-hours {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.is-warn {
+  color: var(--warn);
+}
+
+.is-danger {
+  color: var(--danger);
+}
+
+.is-muted {
+  color: var(--text-muted);
+}
+
+.stale-text {
+  font-weight: 600;
+}
+</style>

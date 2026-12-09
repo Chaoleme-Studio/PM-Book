@@ -407,6 +407,15 @@ function submitEditProject(): void {
           </button>
         </div>
 
+        <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
+          <Plus :size="13" />
+          <span>新建项目</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="view-filter-bar">
+      <div class="filter-group filter-group-grow">
         <div class="seg-group">
           <button
             type="button"
@@ -428,48 +437,38 @@ function submitEditProject(): void {
         <input
           v-model="searchQuery"
           type="text"
-          class="mini-input"
-          style="width: 200px"
+          class="mini-input filter-search-input"
           placeholder="搜索项目名 / 编号 / 甲方..."
         />
         <select v-model="healthFilter" class="mini-select">
           <option v-for="h in healths" :key="h" :value="h">健康度：{{ h }}</option>
         </select>
-        <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
-          <Plus :size="13" />
-          <span>新建项目</span>
-        </button>
+        <div class="seg-group">
+          <button
+            v-for="r in roles"
+            :key="r"
+            type="button"
+            class="seg-btn"
+            :class="{ active: roleFilter === r }"
+            @click="roleFilter = r"
+          >
+            {{ r }}
+          </button>
+        </div>
       </div>
-    </div>
-
-    <div
-      style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 8px; flex-wrap: wrap"
-    >
-      <div class="seg-group" style="flex-wrap: wrap">
-        <button
-          v-for="r in roles"
-          :key="r"
-          type="button"
-          class="seg-btn"
-          :class="{ active: roleFilter === r }"
-          @click="roleFilter = r"
-        >
-          {{ r }}
-        </button>
-      </div>
-      <span style="font-size: 11.5px; color: var(--text-muted)">
+      <span class="filter-hint">
         点击项目行进入工作上下文；项目文件夹整体移动后，点击「重定位目录」图标可自动批量重映射所有本地文件引用。
       </span>
     </div>
 
     <!-- Empty workspace state -->
     <div v-if="store.projects.length === 0" class="panel-card">
-      <div class="panel-body padded" style="padding: 36px 20px; text-align: center">
-        <div style="font-size: 14px; font-weight: 650; margin-bottom: 6px">当前尚未录入任何项目</div>
-        <p style="margin: 0 0 14px; font-size: 12px; color: var(--text-muted)">
+      <div class="panel-body padded empty-workspace-box">
+        <div class="empty-workspace-title">当前尚未录入任何项目</div>
+        <p class="empty-workspace-desc">
           创建你的第一个项目并绑定本地磁盘根目录，或进入隔离示例工作区体验完整矩阵。
         </p>
-        <div style="display: inline-flex; align-items: center; gap: 8px">
+        <div class="empty-workspace-actions">
           <button type="button" class="btn-primary" @click="store.newProjectModalOpen = true">
             <FolderPlus :size="13" />
             <span>新建项目并绑定本地文件夹</span>
@@ -495,7 +494,7 @@ function submitEditProject(): void {
               <th>活跃事项</th>
               <th>人天投入 (已用/预算)</th>
               <th>本地映射根目录</th>
-              <th style="text-align: right">操作</th>
+              <th class="th-actions">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -503,16 +502,16 @@ function submitEditProject(): void {
               <template v-for="p in filteredProjects" :key="p.id">
                 <tr @click="store.navigate('items', p.id)">
                   <td class="cell-wrap">
-                    <div style="display: flex; align-items: center; gap: 7px">
+                    <div class="proj-cell-main">
                       <span class="tab-proj-dot" :style="{ background: p.color }" />
                       <div>
-                        <div style="font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                        <div class="proj-cell-title-row">
                           <span>{{ p.name }}</span>
                           <button
                             v-if="!p.archived"
                             type="button"
-                            class="text-btn"
-                            :style="{ color: p.pinned ? 'var(--warn)' : 'var(--text-faint)', fontSize: '12px' }"
+                            class="text-btn pin-btn"
+                            :class="{ 'is-pinned': p.pinned }"
                             :title="p.pinned ? '取消固定到左侧常用' : '固定到左侧常用'"
                             @click.stop="store.togglePinProject(p.id)"
                           >
@@ -522,7 +521,7 @@ function submitEditProject(): void {
                             已归档{{ p.archivedAt ? ` · ${p.archivedAt}` : '' }}
                           </span>
                         </div>
-                        <div class="mono" style="font-size: 10.5px; color: var(--text-muted)">
+                        <div class="mono proj-cell-sub">
                           {{ p.code }} · {{ p.client }} · 成员 {{ p.members.length }} 人
                         </div>
                       </div>
@@ -531,7 +530,7 @@ function submitEditProject(): void {
                   <td>
                     <span class="pill slate pill-square">{{ p.myRole }}</span>
                   </td>
-                  <td style="font-size: 12px">{{ p.phase }}</td>
+                  <td class="phase-cell">{{ p.phase }}</td>
                   <td>
                     <span class="pill" :class="healthTone(p.health)">{{ p.health }}</span>
                   </td>
@@ -544,7 +543,7 @@ function submitEditProject(): void {
                           :style="{ width: `${p.progress}%` }"
                         />
                       </div>
-                      <span class="tabular" style="font-size: 11.5px">{{ p.progress }}%</span>
+                      <span class="tabular progress-pct-md">{{ p.progress }}%</span>
                     </div>
                   </td>
                   <td class="tabular">{{ getActiveItemCount(p.id) }}</td>
@@ -552,13 +551,12 @@ function submitEditProject(): void {
                     {{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays && p.budgetDays > 0 ? `${p.budgetDays} 天` : '—' }}
                   </td>
                   <td
-                    class="mono cell-wrap-sm"
-                    style="font-size: 11px; color: var(--text-muted)"
+                    class="mono cell-wrap-sm root-path-cell"
                     :title="p.rootPath || '尚未绑定本地目录'"
                   >
                     {{ p.rootPath || '未绑定本地目录' }}
                   </td>
-                  <td style="white-space: nowrap; text-align: right" @click.stop>
+                  <td class="td-actions" @click.stop>
                     <div class="row-icon-actions">
                       <button
                         type="button"
@@ -611,8 +609,7 @@ function submitEditProject(): void {
                       <button
                         v-if="!p.archived"
                         type="button"
-                        class="row-icon-btn"
-                        style="color: var(--warn)"
+                        class="row-icon-btn btn-archive-warn"
                         title="归档该项目（完整保留历史事项与工时，随时可恢复）"
                         @click="handleArchive(p.id)"
                       >
@@ -621,8 +618,7 @@ function submitEditProject(): void {
                       <button
                         v-else
                         type="button"
-                        class="row-icon-btn"
-                        style="color: var(--ok)"
+                        class="row-icon-btn btn-restore-ok"
                         title="将该项目恢复到活跃项目列表"
                         @click="handleRestore(p.id)"
                       >
@@ -635,14 +631,14 @@ function submitEditProject(): void {
                 <!-- Inline Shared Member Management Row -->
                 <tr
                   v-if="managingMembersProjId === p.id"
-                  style="background: var(--bg-surface-2); cursor: default"
+                  class="members-inline-row"
                   @click.stop
                 >
-                  <td colspan="9" style="padding: 12px 14px">
-                    <div style="display: flex; flex-direction: column; gap: 10px">
-                      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-                        <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650">
-                          <Users :size="13" style="color: var(--accent)" />
+                  <td colspan="9" class="members-inline-cell">
+                    <div class="members-panel-stack">
+                      <div class="members-panel-head">
+                        <div class="members-panel-title">
+                          <Users :size="13" class="icon-accent" />
                           <span>「{{ p.name }}」共享成员管理</span>
                           <span class="pill slate tabular">{{ p.members.length }} 人</span>
                         </div>
@@ -657,29 +653,19 @@ function submitEditProject(): void {
                       </div>
 
                       <!-- Member Chips -->
-                      <div style="display: flex; flex-wrap: wrap; gap: 6px">
+                      <div class="member-chips-wrap">
                         <div
                           v-for="m in p.members"
                           :key="m.personId"
-                          style="
-                            display: inline-flex;
-                            align-items: center;
-                            gap: 6px;
-                            padding: 4px 8px;
-                            border-radius: var(--radius-sm);
-                            background: var(--bg-surface);
-                            border: 1px solid var(--border-hairline);
-                            font-size: 11.5px;
-                          "
+                          class="member-chip"
                         >
-                          <span style="font-weight: 600">{{ store.getPerson(m.personId).name }}</span>
+                          <span class="member-chip-name">{{ store.getPerson(m.personId).name }}</span>
                           <span class="pill accent pill-square">{{ m.role }}</span>
-                          <span class="mono" style="font-size: 10.5px; color: var(--text-muted)">{{ m.since }}</span>
+                          <span class="mono member-chip-since">{{ m.since }}</span>
                           <button
                             v-if="m.personId !== 'U-ME'"
                             type="button"
-                            class="icon-btn"
-                            style="width: 18px; height: 18px; color: var(--text-muted)"
+                            class="icon-btn member-chip-remove"
                             title="移出该项目"
                             @click="store.removeProjectMember(p.id, m.personId)"
                           >
@@ -690,10 +676,10 @@ function submitEditProject(): void {
 
                       <!-- Add Member Form -->
                       <form
-                        style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"
+                        class="member-add-form"
                         @submit.prevent="submitAddMember(p.id)"
                       >
-                        <select v-model="selectedMemberPersonId" class="mini-select" style="min-width: 170px">
+                        <select v-model="selectedMemberPersonId" class="mini-select member-select">
                           <option v-if="assignablePeople.length === 0" value="" disabled>
                             暂无可用活跃成员
                           </option>
@@ -711,11 +697,10 @@ function submitEditProject(): void {
                         <input
                           v-model="customMemberRole"
                           type="text"
-                          class="mini-input"
-                          style="width: 220px"
+                          class="mini-input member-role-input"
                           placeholder="项目内自定义角色（如：架构师 / 甲方代表）"
                         />
-                        <button type="submit" class="btn-primary" style="height: 28px; font-size: 11.5px">
+                        <button type="submit" class="btn-primary btn-compact-md">
                           <UserPlus :size="12" />
                           <span>添加 / 更新成员</span>
                         </button>
@@ -726,7 +711,7 @@ function submitEditProject(): void {
               </template>
             </template>
             <tr v-else>
-              <td colspan="9" style="text-align: center; padding: 28px; color: var(--text-muted)">
+              <td colspan="9" class="empty-table-cell">
                 {{
                   archiveTab === 'archived' && store.archivedProjects.length === 0
                     ? '当前暂无已归档项目'
@@ -749,19 +734,17 @@ function submitEditProject(): void {
             class="proj-card"
             @click="store.navigate('items', p.id)"
           >
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-              <span
-                style="font-weight: 650; font-size: 13px; display: flex; align-items: center; gap: 6px; min-width: 0"
-              >
+            <div class="proj-card-top">
+              <span class="proj-card-name-wrap">
                 <span class="tab-proj-dot" :style="{ background: p.color }" />
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                <span class="proj-card-name-text">
                   {{ p.name }}
                 </span>
                 <button
                   v-if="!p.archived"
                   type="button"
-                  class="text-btn"
-                  :style="{ color: p.pinned ? 'var(--warn)' : 'var(--text-faint)', fontSize: '12px' }"
+                  class="text-btn pin-btn"
+                  :class="{ 'is-pinned': p.pinned }"
                   :title="p.pinned ? '取消固定到左侧常用' : '固定到左侧常用'"
                   @click.stop="store.togglePinProject(p.id)"
                 >
@@ -772,24 +755,24 @@ function submitEditProject(): void {
               <span v-else class="pill" :class="healthTone(p.health)">{{ p.health }}</span>
             </div>
 
-            <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted)">
+            <div class="proj-card-meta">
               <span class="pill slate pill-square">{{ p.myRole }}</span>
               <span>{{ p.phase }}</span>
-              <span class="mono" style="margin-left: auto">{{ p.code }}</span>
+              <span class="mono proj-card-code">{{ p.code }}</span>
             </div>
 
             <div class="progress-mini">
-              <div class="progress-track" style="flex: 1">
+              <div class="progress-track progress-track-flex">
                 <div
                   class="progress-fill"
                   :class="healthTone(p.health)"
                   :style="{ width: `${p.progress}%` }"
                 />
               </div>
-              <span class="tabular" style="font-size: 11px; font-weight: 600">{{ p.progress }}%</span>
+              <span class="tabular progress-pct">{{ p.progress }}%</span>
             </div>
 
-            <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted)">
+            <div class="proj-card-foot">
               <span>活跃事项 <strong class="tabular">{{ getActiveItemCount(p.id) }}</strong></span>
               <span class="tabular">
                 {{ store.getProjectUsedDays(p.id) }} / {{ p.budgetDays && p.budgetDays > 0 ? `${p.budgetDays} 人天` : '—（未设预算）' }}
@@ -797,15 +780,14 @@ function submitEditProject(): void {
             </div>
 
             <div
-              class="mono"
-              style="font-size: 10.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+              class="mono proj-card-path"
               :title="p.rootPath || '尚未绑定本地目录'"
             >
               {{ p.rootPath || '未绑定本地目录' }}
             </div>
 
             <div
-              style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border-hairline)"
+              class="proj-card-actions"
               @click.stop
             >
               <div class="row-icon-actions">
@@ -862,8 +844,7 @@ function submitEditProject(): void {
                 <button
                   v-if="!p.archived"
                   type="button"
-                  class="row-icon-btn"
-                  style="color: var(--warn)"
+                  class="row-icon-btn btn-archive-warn"
                   title="归档该项目（完整保留历史事项与工时，随时可恢复）"
                   @click="handleArchive(p.id)"
                 >
@@ -872,8 +853,7 @@ function submitEditProject(): void {
                 <button
                   v-else
                   type="button"
-                  class="row-icon-btn"
-                  style="color: var(--ok)"
+                  class="row-icon-btn btn-restore-ok"
                   title="将该项目恢复到活跃项目列表"
                   @click="handleRestore(p.id)"
                 >
@@ -885,38 +865,21 @@ function submitEditProject(): void {
             <!-- Inline Member Management Panel inside Card -->
             <div
               v-if="managingMembersProjId === p.id"
-              style="
-                margin-top: 4px;
-                padding-top: 8px;
-                border-top: 1px dashed var(--border-hairline);
-                display: flex;
-                flex-direction: column;
-                gap: 7px;
-              "
+              class="card-members-panel"
               @click.stop
             >
-              <div style="display: flex; flex-wrap: wrap; gap: 4px">
+              <div class="card-members-chips">
                 <span
                   v-for="m in p.members"
                   :key="m.personId"
-                  style="
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 4px;
-                    padding: 2px 6px;
-                    border-radius: var(--radius-xs);
-                    background: var(--bg-surface-2);
-                    border: 1px solid var(--border-hairline);
-                    font-size: 11px;
-                  "
+                  class="card-member-chip"
                 >
                   <strong>{{ store.getPerson(m.personId).name }}</strong>
-                  <span style="color: var(--text-muted)">{{ m.role }}</span>
+                  <span class="card-member-role">{{ m.role }}</span>
                   <button
                     v-if="m.personId !== 'U-ME'"
                     type="button"
-                    class="text-btn"
-                    style="color: var(--danger); font-size: 11px"
+                    class="text-btn card-member-remove"
                     title="移出该项目"
                     @click="store.removeProjectMember(p.id, m.personId)"
                   >
@@ -925,8 +888,8 @@ function submitEditProject(): void {
                 </span>
               </div>
 
-              <form style="display: flex; flex-direction: column; gap: 5px" @submit.prevent="submitAddMember(p.id)">
-                <select v-model="selectedMemberPersonId" class="mini-select" style="width: 100%">
+              <form class="card-member-form" @submit.prevent="submitAddMember(p.id)">
+                <select v-model="selectedMemberPersonId" class="mini-select card-member-select">
                   <option v-if="assignablePeople.length === 0" value="" disabled>
                     暂无可用活跃成员
                   </option>
@@ -941,15 +904,14 @@ function submitEditProject(): void {
                     </option>
                   </optgroup>
                 </select>
-                <div style="display: flex; gap: 5px">
+                <div class="card-member-input-row">
                   <input
                     v-model="customMemberRole"
                     type="text"
-                    class="mini-input"
-                    style="flex: 1; min-width: 0"
+                    class="mini-input card-member-role-input"
                     placeholder="项目角色（如：前端主程）"
                   />
-                  <button type="submit" class="btn-primary" style="height: 28px; font-size: 11px; padding: 0 8px">
+                  <button type="submit" class="btn-primary btn-compact-sm">
                     添加
                   </button>
                 </div>
@@ -957,7 +919,7 @@ function submitEditProject(): void {
             </div>
           </div>
         </div>
-        <div v-else style="padding: 28px; text-align: center; color: var(--text-muted)">
+        <div v-else class="empty-table-cell">
           {{
             archiveTab === 'archived' && store.archivedProjects.length === 0
               ? '当前暂无已归档项目'
@@ -977,16 +939,15 @@ function submitEditProject(): void {
       @keydown.esc.prevent.stop="requestCloseEditProjectModal"
     >
       <form
-        class="action-modal-card"
-        style="width: min(560px, 92vw); max-height: 84vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px"
+        class="action-modal-card edit-project-modal"
         @submit.prevent="submitEditProject"
       >
-        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">
+        <div class="modal-head">
           <div>
-            <h3 id="edit-project-modal-title" style="margin: 0; font-size: 15px; font-weight: 650">
+            <h3 id="edit-project-modal-title" class="modal-title">
               编辑项目基础信息
             </h3>
-            <p style="margin: 3px 0 0; font-size: 11.5px; color: var(--text-muted)">
+            <p class="modal-subtitle">
               修改后将自动同步已打开标签页标题、主题色与当前用户的项目角色
             </p>
           </div>
@@ -1001,10 +962,10 @@ function submitEditProject(): void {
           </button>
         </div>
 
-        <div class="form-grid-2">
+        <div class="form-grid-2 edit-project-grid">
           <div class="field-group">
             <label for="ep-name" class="field-label">
-              项目名称 <span style="color: var(--danger)">*</span>
+              项目名称 <span class="required-star">*</span>
             </label>
             <input
               id="ep-name"
@@ -1106,28 +1067,20 @@ function submitEditProject(): void {
 
         <div class="field-group">
           <span class="field-label">项目主题色</span>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="color-swatch-row">
             <button
               v-for="swatch in editColorSwatches"
               :key="swatch"
               type="button"
+              class="color-swatch"
+              :class="{ active: editColor === swatch }"
               :aria-label="`选择主题色 ${swatch}`"
               :aria-pressed="editColor === swatch"
               :title="swatch"
-              :style="{
-                width: '24px',
-                height: '24px',
-                borderRadius: '6px',
-                background: swatch,
-                border: editColor === swatch ? '2px solid var(--text-primary)' : '1px solid var(--border-hairline)',
-                boxShadow: editColor === swatch ? '0 0 0 2px var(--bg-surface) inset' : 'none',
-                cursor: 'pointer',
-                padding: 0,
-                flexShrink: 0,
-              }"
+              :style="{ background: swatch }"
               @click="editColor = swatch"
             />
-            <span class="mono" style="font-size: 11px; color: var(--text-muted); margin-left: 4px">
+            <span class="mono color-hex-label">
               {{ editColor }}
             </span>
           </div>
@@ -1136,18 +1089,12 @@ function submitEditProject(): void {
         <div
           v-if="editFormError"
           role="alert"
-          style="
-            padding: 8px 10px;
-            border-radius: var(--radius-sm);
-            background: var(--danger-soft);
-            color: var(--danger);
-            font-size: 12px;
-          "
+          class="form-error-alert"
         >
           {{ editFormError }}
         </div>
 
-        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+        <div class="modal-footer-actions">
           <button type="button" class="btn-ghost" @click="requestCloseEditProjectModal">取消</button>
           <button type="submit" class="btn-primary" :disabled="!editName.trim()">保存修改</button>
         </div>
@@ -1155,3 +1102,426 @@ function submitEditProject(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.filter-group-grow {
+  flex: 1 1 560px;
+}
+
+.filter-search-input {
+  flex: 1 1 200px;
+  max-width: 280px;
+}
+
+.filter-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.empty-workspace-box {
+  padding: 36px 20px;
+  text-align: center;
+}
+
+.empty-workspace-title {
+  font-size: 14px;
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+
+.empty-workspace-desc {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.empty-workspace-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.th-actions {
+  text-align: right;
+}
+
+.td-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.proj-cell-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.proj-cell-title-row {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.proj-cell-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.pin-btn {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.pin-btn.is-pinned {
+  color: var(--warn);
+}
+
+.phase-cell {
+  font-size: 12px;
+}
+
+.progress-pct-md {
+  font-size: 11.5px;
+}
+
+.root-path-cell {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.btn-archive-warn {
+  color: var(--warn);
+}
+
+.btn-restore-ok {
+  color: var(--ok);
+}
+
+.members-inline-row,
+.members-inline-row:hover {
+  background: var(--bg-surface-2);
+  cursor: default;
+}
+
+.members-inline-cell {
+  padding: 12px 14px;
+  white-space: normal;
+}
+
+.members-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.members-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.members-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.icon-accent {
+  color: var(--accent);
+}
+
+.member-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+}
+
+.member-chip-name {
+  font-weight: 600;
+}
+
+.member-chip-since {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.member-chip-remove {
+  width: 18px;
+  height: 18px;
+  color: var(--text-muted);
+}
+
+.member-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.member-select {
+  min-width: 170px;
+}
+
+.member-role-input {
+  width: 220px;
+}
+
+.btn-compact-md {
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.btn-compact-sm {
+  height: 28px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 28px;
+  color: var(--text-muted);
+}
+
+.project-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.proj-card {
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.proj-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.proj-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.proj-card-name-wrap {
+  font-weight: 650;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.proj-card-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proj-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.proj-card-code {
+  margin-left: auto;
+}
+
+.progress-track-flex {
+  flex: 1;
+}
+
+.progress-pct {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.proj-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.proj-card-path {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proj-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.card-members-panel {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.card-members-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.card-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+}
+
+.card-member-role {
+  color: var(--text-muted);
+}
+
+.card-member-remove {
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.card-member-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.card-member-select {
+  width: 100%;
+}
+
+.card-member-input-row {
+  display: flex;
+  gap: 5px;
+}
+
+.card-member-role-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.edit-project-modal {
+  width: min(600px, 92vw);
+  max-height: 84vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.edit-project-grid {
+  gap: 12px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.required-star {
+  color: var(--danger);
+}
+
+.color-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.color-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.color-swatch.active {
+  border: 2px solid var(--text-primary);
+  box-shadow: 0 0 0 2px var(--bg-surface) inset;
+}
+
+.color-hex-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.form-error-alert {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.modal-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>

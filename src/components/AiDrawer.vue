@@ -352,16 +352,15 @@ function openCitation(cite: AiCitation): void {
 <template>
   <aside v-if="store.aiOpen" class="ai-drawer" aria-label="AI 项目记忆助手">
     <div class="panel-head">
-      <div style="min-width: 0; flex: 1">
-        <div class="panel-title" style="color: var(--violet)">✦ AI 项目记忆与历史追溯助手</div>
-        <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px; line-height: 1.35">
+      <div class="ai-head-info">
+        <div class="panel-title ai-head-title">✦ AI 项目记忆与历史追溯助手</div>
+        <div class="ai-head-sub">
           本地规则检索助理（跨页面保持记忆 · 支持合同模块/人天/@待办/截止日期检索）
         </div>
       </div>
       <button
         type="button"
-        class="icon-btn"
-        style="flex-shrink: 0"
+        class="icon-btn ai-close-btn"
         title="关闭 AI 记忆抽屉"
         aria-label="关闭 AI 记忆抽屉"
         @click="store.aiOpen = false"
@@ -370,22 +369,12 @@ function openCitation(cite: AiCitation): void {
       </button>
     </div>
 
-    <div
-      style="
-        padding: 8px 12px;
-        border-bottom: 1px solid var(--border-hairline);
-        display: flex;
-        gap: 5px;
-        flex-wrap: wrap;
-        background: var(--bg-surface);
-      "
-    >
+    <div class="ai-presets">
       <button
         v-for="item in presetPrompts"
         :key="item.label"
         type="button"
-        class="btn-secondary"
-        style="height: 24px; font-size: 11px"
+        class="btn-secondary ai-preset-btn"
         @click="submitQuestion(item.prompt)"
       >
         {{ item.label }}
@@ -398,20 +387,9 @@ function openCitation(cite: AiCitation): void {
         :key="idx"
         class="ai-bubble"
         :class="msg.role"
-        style="white-space: pre-line"
       >
-        <div>{{ msg.text }}</div>
-        <div
-          v-if="msg.cites && msg.cites.length > 0"
-          style="
-            margin-top: 8px;
-            padding-top: 6px;
-            border-top: 1px solid var(--border-hairline);
-            display: flex;
-            flex-wrap: wrap;
-            gap: 5px;
-          "
-        >
+        <div class="ai-bubble-text">{{ msg.text }}</div>
+        <div v-if="msg.cites && msg.cites.length > 0" class="ai-cites">
           <span
             v-for="cite in msg.cites"
             :key="`${cite.type}-${cite.id}`"
@@ -424,24 +402,111 @@ function openCitation(cite: AiCitation): void {
       </div>
     </div>
 
-    <form
-      style="
-        padding: 10px 12px;
-        border-top: 1px solid var(--border-hairline);
-        background: var(--bg-surface);
-        display: flex;
-        gap: 6px;
-      "
-      @submit.prevent="submitQuestion()"
-    >
+    <form class="ai-input-form" @submit.prevent="submitQuestion()">
       <input
         v-model="draft"
         type="text"
-        class="mini-input"
-        style="flex: 1"
+        class="mini-input ai-input"
         placeholder="提问合同模块、人天、@待办、超期事项..."
       />
       <button type="submit" class="btn-primary" :disabled="!draft.trim()">询问</button>
     </form>
   </aside>
 </template>
+
+<style scoped>
+.ai-drawer {
+  width: 340px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-hairline);
+  background: var(--bg-shell);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ai-head-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.ai-head-title {
+  color: var(--violet);
+}
+
+.ai-head-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.ai-close-btn {
+  flex-shrink: 0;
+}
+
+.ai-presets {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  background: var(--bg-surface);
+}
+
+.ai-preset-btn {
+  height: 24px;
+  font-size: 11px;
+}
+
+.ai-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-bubble {
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.ai-bubble-text {
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.ai-bubble.user {
+  background: var(--accent-soft);
+  border-color: rgba(59, 91, 219, 0.22);
+  align-self: flex-end;
+  max-width: 90%;
+}
+
+.ai-cites {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ai-input-form {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  gap: 6px;
+}
+
+.ai-input {
+  flex: 1;
+}
+</style>

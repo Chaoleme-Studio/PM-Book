@@ -431,14 +431,14 @@ function handlePrimaryClick(): void {
         </span>
         <span
           v-if="parsedMentions.length > 0 && mode !== 'signal'"
-          style="font-size: 11px; color: var(--text-muted); margin-left: 4px"
+          class="qc-mention-note"
         >
           仅创建 1 条{{ mode }}（负责人：{{ defaultDirectOwner.name }}），并将 {{ parsedMentions.length }} 位加入参与人
         </span>
       </div>
 
-      <div class="qc-footer" style="flex-direction: column; align-items: stretch; gap: 8px">
-        <div class="qc-options" style="flex-wrap: wrap">
+      <div class="qc-footer">
+        <div class="qc-options">
           <select v-model="selectedProjectId" class="mini-select" aria-label="选择归属项目">
             <option value="">暂不指定项目 (自动识别)</option>
             <option v-for="proj in store.activeProjects" :key="proj.id" :value="proj.id">
@@ -459,15 +459,13 @@ function handlePrimaryClick(): void {
             <input
               v-model="dueDate"
               type="date"
-              class="mini-input mono tabular"
-              style="width: 132px"
+              class="mini-input mono tabular qc-due-input"
               title="可选截止日期（可留空）"
               aria-label="截止日期（可选）"
             />
             <select
               v-model="selectedModuleId"
-              class="mini-select"
-              style="max-width: 210px"
+              class="mini-select qc-module-select"
               aria-label="关联合同功能模块（可选）"
             >
               <option value="">合同模块（可选/不绑定）</option>
@@ -478,7 +476,7 @@ function handlePrimaryClick(): void {
           </template>
         </div>
 
-        <div class="qc-btns" style="justify-content: flex-end">
+        <div class="qc-btns">
           <button type="button" class="btn-ghost" @click="requestClose">取消 (Esc)</button>
           <button
             type="button"
@@ -493,3 +491,93 @@ function handlePrimaryClick(): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+.quick-capture-card {
+  width: min(640px, 92vw);
+  background: var(--bg-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.qc-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px 10px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.qc-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.qc-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.quick-capture-card :deep(textarea) {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+  color: var(--text-primary);
+}
+
+.qc-detected {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 14px 10px;
+}
+
+.qc-mention-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.qc-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-surface-2);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.qc-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qc-due-input {
+  width: 132px;
+}
+
+.qc-module-select {
+  max-width: 210px;
+}
+
+.qc-btns {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>

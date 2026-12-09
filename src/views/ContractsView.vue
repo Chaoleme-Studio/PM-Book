@@ -1863,12 +1863,11 @@ function submitPaymentRecord(batchId: string): void {
           <span>登记新合同（创建后可按实际约定自由新增任意收付款批次，不生成虚假节点）</span>
           <span v-if="hasRestoredCreateDraft" class="pill accent">已恢复草稿</span>
         </div>
-        <div style="display: inline-flex; align-items: center; gap: 10px">
+        <div class="inline-row--header">
           <button
             v-if="isCreateFormDirty || hasRestoredCreateDraft"
             type="button"
-            class="text-btn"
-            style="color: var(--text-muted)"
+            class="text-btn muted-text-btn"
             @click="discardCreateDraft"
           >
             清空草稿
@@ -1876,10 +1875,10 @@ function submitPaymentRecord(batchId: string): void {
           <button type="button" class="text-btn" @click="requestCloseCreateForm">关闭</button>
         </div>
       </div>
-      <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px">
+      <div class="panel-body padded panel-stack">
         <div class="field-group">
           <label class="field-label">合同方向 *</label>
-          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <div class="inline-row--wide">
             <div class="seg-group" role="group" aria-label="选择合同收付方向">
               <button
                 type="button"
@@ -1969,7 +1968,7 @@ function submitPaymentRecord(batchId: string): void {
               class="field-input tabular"
             />
           </div>
-          <div style="display: flex; align-items: flex-end; justify-content: flex-end; gap: 8px">
+          <div class="form-end-actions">
             <button type="button" class="btn-secondary" @click="requestCloseCreateForm">
               取消
             </button>
@@ -1983,15 +1982,12 @@ function submitPaymentRecord(batchId: string): void {
 
     <!-- Clean Empty State When No Contracts Exist in Active Scope -->
     <div v-if="!currentContract" class="panel-card">
-      <div
-        class="panel-body padded"
-        style="padding: 44px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px"
-      >
+      <div class="panel-body padded empty-panel-body">
         <template v-if="store.scopedProject">
-          <div style="font-size: 14px; font-weight: 650">
+          <div class="empty-panel-title">
             「{{ store.scopedProject.name }}」暂未登记合同台账
           </div>
-          <div style="font-size: 12px; color: var(--text-muted); max-width: 480px">
+          <div class="empty-panel-desc">
             当前已按项目严格隔离，仅显示本项目名下合同。支持登记收款合同或付款合同，并按实际节点自由增删分期批次。
           </div>
           <button type="button" class="btn-primary" @click="openCreateFormForCurrentScope">
@@ -2000,8 +1996,8 @@ function submitPaymentRecord(batchId: string): void {
           </button>
         </template>
         <template v-else>
-          <div style="font-size: 14px; font-weight: 650">尚未登记任何合同台账</div>
-          <div style="font-size: 12px; color: var(--text-muted); max-width: 480px">
+          <div class="empty-panel-title">尚未登记任何合同台账</div>
+          <div class="empty-panel-desc">
             登记收款合同或付款合同后，可自由新增任意数量的收付款批次，真实记录触发条件、申请与额外材料、各类凭证文件及实际收付流水。
           </div>
           <button type="button" class="btn-primary" @click="openCreateFormForCurrentScope">
@@ -2014,10 +2010,10 @@ function submitPaymentRecord(batchId: string): void {
 
     <template v-else>
       <!-- Active Contract Detail Header with Edit & Delete Actions -->
-      <div class="panel-card" style="margin-bottom: 10px">
-        <div class="panel-head" style="flex-wrap: wrap; gap: 8px">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0">
-            <span style="font-size: 14.5px; font-weight: 680; color: var(--text-primary)">
+      <div class="panel-card contract-header-card">
+        <div class="panel-head contract-header-head">
+          <div class="contract-header-title-wrap">
+            <span class="contract-header-name">
               {{ currentContract.name }}
             </span>
             <span class="pill" :class="isPayable ? 'warn' : 'ok'">
@@ -2028,7 +2024,7 @@ function submitPaymentRecord(batchId: string): void {
               {{ store.getProject(currentContract.projectId)?.name || '未归属项目' }}
             </span>
           </div>
-          <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0">
+          <div class="contract-header-actions">
             <button
               type="button"
               class="btn-secondary"
@@ -2039,8 +2035,7 @@ function submitPaymentRecord(batchId: string): void {
             </button>
             <button
               type="button"
-              class="btn-ghost"
-              style="color: var(--danger)"
+              class="btn-ghost danger-text-btn"
               @click="confirmDeleteContract(currentContract)"
             >
               <Trash2 :size="13" />
@@ -2051,9 +2046,7 @@ function submitPaymentRecord(batchId: string): void {
       </div>
 
       <!-- Contract Detail Sub-Tabs -->
-      <div
-        style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap"
-      >
+      <div class="contract-subtabs-bar">
         <div class="seg-group" role="tablist" aria-label="合同详情标签页切换">
           <button
             type="button"
@@ -2106,14 +2099,14 @@ function submitPaymentRecord(batchId: string): void {
         <div class="signal-card">
           <div class="signal-top">
             <span>{{ isPayable ? '合同编号 / 供应商' : '合同编号 / 甲方' }}</span>
-            <div style="display: inline-flex; align-items: center; gap: 5px">
+            <div class="inline-row--sm">
               <span class="pill" :class="isPayable ? 'warn' : 'ok'">
                 {{ isPayable ? '付款' : '收款' }}
               </span>
               <span class="pill accent">{{ currentContract.version }}</span>
             </div>
           </div>
-          <div class="signal-val mono" style="font-size: 15px">
+          <div class="signal-val mono signal-code-val">
             {{ currentContract.code }}
           </div>
           <div class="signal-sub">
@@ -2125,7 +2118,7 @@ function submitPaymentRecord(batchId: string): void {
           <div class="signal-top"><span>合同总金额</span></div>
           <div class="signal-val">
             ¥{{ (currentContract.totalAmount / 10000).toFixed(2) }}
-            <span style="font-size: 12px; font-weight: 500">万元</span>
+            <span class="signal-unit">万元</span>
           </div>
           <div class="signal-sub">
             共 {{ currentContract.installments.length }} 个{{ isPayable ? '付款' : '收款' }}批次
@@ -2137,9 +2130,9 @@ function submitPaymentRecord(batchId: string): void {
             <span>{{ isPayable ? '累计实际付款' : '累计实际到账' }}</span>
             <span class="pill ok tabular">{{ paidPercent }}%</span>
           </div>
-          <div class="signal-val" :style="{ color: paidTotal > 0 ? 'var(--ok)' : 'var(--text-primary)' }">
+          <div class="signal-val" :class="{ 'is-positive': paidTotal > 0 }">
             ¥{{ (paidTotal / 10000).toFixed(2) }}
-            <span style="font-size: 12px; font-weight: 500">万元</span>
+            <span class="signal-unit">万元</span>
           </div>
           <div class="signal-sub">
             {{ paidTotal > 0 ? '按已登记实付/实收流水汇总' : '暂无已登记实付/实收流水' }}
@@ -2150,7 +2143,7 @@ function submitPaymentRecord(batchId: string): void {
           <div class="signal-top"><span>{{ isPayable ? '未付余额' : '未收余额' }}</span></div>
           <div class="signal-val">
             ¥{{ (Math.max(0, currentContract.totalAmount - paidTotal) / 10000).toFixed(2) }}
-            <span style="font-size: 12px; font-weight: 500">万元</span>
+            <span class="signal-unit">万元</span>
           </div>
           <div class="signal-sub">待后续里程碑与实际流水核销</div>
         </div>
@@ -2159,11 +2152,10 @@ function submitPaymentRecord(batchId: string): void {
       <!-- Contract Functional Modules Tree (Unlimited Depth + Rollup + Excel I/O + Quick WorkItem) -->
       <div
         v-if="contractDetailTab === 'all' || contractDetailTab === 'modules'"
-        class="panel-card"
-        style="margin-bottom: 14px"
+        class="panel-card module-panel-card"
       >
-        <div class="panel-head" style="flex-wrap: wrap; gap: 8px">
-          <div class="panel-title" style="flex-wrap: wrap">
+        <div class="panel-head module-panel-head">
+          <div class="panel-title module-panel-title">
             <FolderTree :size="14" />
             <span>合同功能清单（多级功能模块树）</span>
             <span class="pill slate tabular">{{ moduleScopeCounts.total }} 项</span>
@@ -2188,20 +2180,18 @@ function submitPaymentRecord(batchId: string): void {
               未归属模块 {{ contractRollupSummary.unassignedToModuleHours.toFixed(1) }}h
             </span>
           </div>
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+          <div class="module-toolbar">
             <button
               v-if="hasAnyParentModules"
               type="button"
-              class="btn-ghost"
-              style="height: 27px; font-size: 11.5px; padding: 0 8px"
+              class="btn-ghost ctrl-sm"
               @click="toggleCollapseAllModules"
             >
               {{ allModulesCollapsed ? '全部展开' : '全部折叠' }}
             </button>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px; padding: 0 9px"
+              class="btn-secondary ctrl-sm"
               :disabled="moduleScopeCounts.total === 0 || exportingModulesXlsx"
               @click="handleExportModulesXlsx"
             >
@@ -2210,8 +2200,7 @@ function submitPaymentRecord(batchId: string): void {
             </button>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px; padding: 0 9px"
+              class="btn-secondary ctrl-sm"
               :disabled="moduleScopeCounts.total === 0"
               @click="handleExportModulesCsv"
             >
@@ -2220,8 +2209,7 @@ function submitPaymentRecord(batchId: string): void {
             </button>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px; padding: 0 9px"
+              class="btn-secondary ctrl-sm"
               @click="openBatchImportModal"
             >
               <FileSpreadsheet :size="12" />
@@ -2229,8 +2217,7 @@ function submitPaymentRecord(batchId: string): void {
             </button>
             <button
               type="button"
-              class="btn-primary"
-              style="height: 27px; font-size: 11.5px; padding: 0 9px"
+              class="btn-primary ctrl-sm"
               @click="startAddModule(null)"
             >
               <Plus :size="12" />
@@ -2242,16 +2229,14 @@ function submitPaymentRecord(batchId: string): void {
         <!-- Inline Add Root Module Bar -->
         <form
           v-if="addingModuleParentId === null"
-          class="inline-add-bar"
-          style="flex-wrap: wrap; gap: 6px"
+          class="inline-add-bar module-add-bar"
           @submit.prevent="submitAddModule"
         >
           <span class="pill accent">新增一级模块</span>
           <input
             v-model="newModCode"
             type="text"
-            class="mini-input mono"
-            style="width: 92px; height: 27px; font-size: 11.5px"
+            class="mini-input mono module-code-input"
             placeholder="编码 如 01"
             aria-label="模块编码"
           />
@@ -2259,16 +2244,14 @@ function submitPaymentRecord(batchId: string): void {
             id="new-mod-name-input"
             v-model="newModName"
             type="text"
-            class="mini-input"
-            style="flex: 1; min-width: 170px; height: 27px; font-size: 11.5px"
+            class="mini-input module-name-input"
             placeholder="输入一级模块名称（必填）..."
             aria-label="一级模块名称"
             required
           />
           <select
             v-model="newModScope"
-            class="mini-select"
-            style="height: 27px; font-size: 11.5px"
+            class="mini-select module-scope-select"
             aria-label="合同范围"
           >
             <option value="in">合同内</option>
@@ -2277,15 +2260,13 @@ function submitPaymentRecord(batchId: string): void {
           <input
             v-model="newModDesc"
             type="text"
-            class="mini-input"
-            style="flex: 1; min-width: 150px; height: 27px; font-size: 11.5px"
+            class="mini-input module-desc-input"
             placeholder="功能说明备注（可选）"
             aria-label="功能说明"
           />
           <button
             type="submit"
-            class="btn-primary"
-            style="height: 27px; font-size: 11.5px; padding: 0 10px"
+            class="btn-primary module-bar-btn"
             :disabled="!newModName.trim()"
           >
             <Check :size="12" />
@@ -2293,8 +2274,7 @@ function submitPaymentRecord(batchId: string): void {
           </button>
           <button
             type="button"
-            class="btn-ghost"
-            style="height: 27px; font-size: 11.5px; padding: 0 8px"
+            class="btn-ghost module-bar-btn"
             @click="cancelAddModule"
           >
             取消
@@ -2303,16 +2283,15 @@ function submitPaymentRecord(batchId: string): void {
 
         <div
           v-if="flattenedModules.length === 0 && addingModuleParentId !== null"
-          class="panel-body padded"
-          style="padding: 26px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px"
+          class="panel-body padded empty-panel-body empty-panel-body--compact"
         >
-          <div style="font-size: 13px; font-weight: 600; color: var(--text-primary)">
+          <div class="empty-panel-title empty-panel-title--sm">
             当前合同暂未录入功能模块清单
           </div>
-          <div style="font-size: 12px; color: var(--text-muted); max-width: 520px">
+          <div class="empty-panel-desc empty-panel-desc--wide">
             支持任意多级功能拆解（一级 / 二级 / 三级…）、区分「合同内 / 合同外」、Excel 复制粘贴批量导入与导出，以及直接从模块快捷发起需求与任务并按树形实时汇总工时人天。
           </div>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px">
+          <div class="empty-panel-actions">
             <button type="button" class="btn-primary" @click="startAddModule(null)">
               <Plus :size="13" />
               <span>新增一级模块</span>
@@ -2333,34 +2312,29 @@ function submitPaymentRecord(batchId: string): void {
                 <th>关联需求数 / 任务数</th>
                 <th>实际投入工时</th>
                 <th>实际投入人天</th>
-                <th style="text-align: right">操作</th>
+                <th class="module-actions-th">操作</th>
               </tr>
             </thead>
             <tbody>
               <template v-for="row in flattenedModules" :key="row.node.id">
                 <tr
+                  class="module-row"
                   :class="{
                     selected:
                       addingModuleParentId === row.node.id ||
                       creatingWorkItemForModuleId === row.node.id,
                   }"
-                  style="cursor: default"
                 >
                   <!-- Column 1: Tree Indented Code + Name + Desc -->
                   <td class="cell-wrap">
                     <div
-                      :style="{
-                        paddingLeft: `${row.depth * 18}px`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }"
+                      class="module-tree-cell"
+                      :style="{ paddingLeft: `${row.depth * 18}px` }"
                     >
                       <button
                         v-if="row.hasChildren"
                         type="button"
-                        class="row-icon-btn"
-                        style="width: 18px; height: 18px"
+                        class="row-icon-btn module-collapse-btn"
                         :title="collapsedModuleIds.has(row.node.id) ? '展开子模块' : '折叠子模块'"
                         :aria-label="collapsedModuleIds.has(row.node.id) ? '展开子模块' : '折叠子模块'"
                         @click.stop="toggleModuleCollapse(row.node.id)"
@@ -2370,34 +2344,28 @@ function submitPaymentRecord(batchId: string): void {
                       </button>
                       <span
                         v-else
-                        style="display: inline-block; width: 18px; flex-shrink: 0"
+                        class="module-collapse-spacer"
                       />
                       <span
                         v-if="row.node.code"
-                        class="pill slate pill-square mono"
-                        style="font-size: 10.5px"
+                        class="pill slate pill-square mono module-code-pill"
                       >
                         {{ row.node.code }}
                       </span>
-                      <span style="font-weight: 600; color: var(--text-primary)">
+                      <span class="module-node-name">
                         {{ row.node.name }}
                       </span>
                       <span
                         v-if="row.hasChildren"
-                        class="tabular"
-                        style="font-size: 10.5px; color: var(--text-faint)"
+                        class="tabular module-child-count"
                       >
                         ({{ row.childCount }} 子项)
                       </span>
                     </div>
                     <div
                       v-if="row.node.description"
-                      :style="{
-                        paddingLeft: `${row.depth * 18 + 24}px`,
-                        fontSize: '11px',
-                        color: 'var(--text-muted)',
-                        marginTop: '2px',
-                      }"
+                      class="module-tree-desc"
+                      :style="{ paddingLeft: `${row.depth * 18 + 24}px` }"
                     >
                       {{ row.node.description }}
                     </div>
@@ -2414,35 +2382,27 @@ function submitPaymentRecord(batchId: string): void {
                   <td>
                     <button
                       type="button"
-                      class="btn-ghost"
-                      style="height: auto; min-height: 24px; padding: 3px 7px; font-size: 11.5px; gap: 5px; flex-wrap: wrap; text-align: left"
-                      :style="{
-                        color:
+                      class="btn-ghost module-link-toggle"
+                      :class="{
+                        'has-links':
                           getModuleWorkItemCounts(row.node.id).cumulativeReq +
                             getModuleWorkItemCounts(row.node.id).cumulativeTask >
-                          0
-                            ? 'var(--accent)'
-                            : 'var(--text-muted)',
+                          0,
                       }"
                       @click="toggleLinkedItemsDrawer(row.node.id)"
                     >
-                      <Link2 :size="11" style="flex-shrink: 0" />
-                      <span
-                        class="tabular"
-                        style="display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px"
-                      >
-                        <span style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                      <Link2 :size="11" class="module-link-icon" />
+                      <span class="tabular module-link-summary">
+                        <span class="module-link-pills">
                           <span
-                            class="pill pill-square"
+                            class="pill pill-square module-link-pill"
                             :class="getModuleWorkItemCounts(row.node.id).cumulativeReq > 0 ? 'accent' : 'slate'"
-                            style="font-size: 10.5px; padding: 1px 5px"
                           >
                             需求 {{ getModuleWorkItemCounts(row.node.id).cumulativeReq }}
                           </span>
                           <span
-                            class="pill pill-square"
+                            class="pill pill-square module-link-pill"
                             :class="getModuleWorkItemCounts(row.node.id).cumulativeTask > 0 ? 'ok' : 'slate'"
-                            style="font-size: 10.5px; padding: 1px 5px"
                           >
                             任务 {{ getModuleWorkItemCounts(row.node.id).cumulativeTask }}
                           </span>
@@ -2455,7 +2415,7 @@ function submitPaymentRecord(batchId: string): void {
                               getModuleWorkItemCounts(row.node.id).cumulativeTask !==
                                 getModuleWorkItemCounts(row.node.id).directTask)
                           "
-                          style="font-size: 10px; color: var(--text-muted)"
+                          class="module-link-direct"
                         >
                           本级 需求 {{ getModuleWorkItemCounts(row.node.id).directReq }} · 任务
                           {{ getModuleWorkItemCounts(row.node.id).directTask }}
@@ -2464,15 +2424,15 @@ function submitPaymentRecord(batchId: string): void {
                       <ChevronDown
                         v-if="expandedLinkedModuleIds.has(row.node.id)"
                         :size="11"
-                        style="flex-shrink: 0"
+                        class="module-link-icon"
                       />
-                      <ChevronRight v-else :size="11" style="flex-shrink: 0" />
+                      <ChevronRight v-else :size="11" class="module-link-icon" />
                     </button>
                   </td>
 
                   <!-- Column 4: Actual Logged Hours -->
                   <td>
-                    <div class="mono tabular" style="font-size: 11.5px; line-height: 1.4">
+                    <div class="mono tabular module-hours-cell">
                       <template
                         v-if="
                           row.hasChildren ||
@@ -2480,22 +2440,17 @@ function submitPaymentRecord(batchId: string): void {
                             getModuleRollup(row.node.id).directHours
                         "
                       >
-                        <div style="font-weight: 600; color: var(--text-primary)">
+                        <div class="module-hours-primary">
                           含下级 {{ getModuleRollup(row.node.id).cumulativeHours.toFixed(1) }}h
                         </div>
-                        <div style="font-size: 10.5px; color: var(--text-muted)">
+                        <div class="module-hours-sub">
                           本级 {{ getModuleRollup(row.node.id).directHours.toFixed(1) }}h
                         </div>
                       </template>
                       <template v-else>
                         <span
-                          :style="{
-                            fontWeight: getModuleRollup(row.node.id).directHours > 0 ? 600 : 400,
-                            color:
-                              getModuleRollup(row.node.id).directHours > 0
-                                ? 'var(--text-primary)'
-                                : 'var(--text-muted)',
-                          }"
+                          class="module-hours-val"
+                          :class="{ 'has-hours': getModuleRollup(row.node.id).directHours > 0 }"
                         >
                           {{ getModuleRollup(row.node.id).directHours.toFixed(1) }}h
                         </span>
@@ -2505,7 +2460,7 @@ function submitPaymentRecord(batchId: string): void {
 
                   <!-- Column 5: Actual Man-Days -->
                   <td>
-                    <div class="mono tabular" style="font-size: 11.5px; line-height: 1.4">
+                    <div class="mono tabular module-hours-cell">
                       <template
                         v-if="
                           row.hasChildren ||
@@ -2513,22 +2468,17 @@ function submitPaymentRecord(batchId: string): void {
                             getModuleRollup(row.node.id).directHours
                         "
                       >
-                        <div style="font-weight: 600; color: var(--text-primary)">
+                        <div class="module-hours-primary">
                           {{ store.hoursToManDays(getModuleRollup(row.node.id).cumulativeHours).toFixed(2) }} 人天
                         </div>
-                        <div style="font-size: 10.5px; color: var(--text-muted)">
+                        <div class="module-hours-sub">
                           本级 {{ store.hoursToManDays(getModuleRollup(row.node.id).directHours).toFixed(2) }} 人天
                         </div>
                       </template>
                       <template v-else>
                         <span
-                          :style="{
-                            fontWeight: getModuleRollup(row.node.id).directHours > 0 ? 600 : 400,
-                            color:
-                              getModuleRollup(row.node.id).directHours > 0
-                                ? 'var(--text-primary)'
-                                : 'var(--text-muted)',
-                          }"
+                          class="module-hours-val"
+                          :class="{ 'has-hours': getModuleRollup(row.node.id).directHours > 0 }"
                         >
                           {{ store.hoursToManDays(getModuleRollup(row.node.id).directHours).toFixed(2) }} 人天
                         </span>
@@ -2537,14 +2487,11 @@ function submitPaymentRecord(batchId: string): void {
                   </td>
 
                   <!-- Column 5: Actions -->
-                  <td style="text-align: right">
-                    <div
-                      style="display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: nowrap"
-                    >
+                  <td class="module-actions-td">
+                    <div class="module-row-actions">
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 23px; font-size: 11px; padding: 0 7px"
+                        class="btn-secondary mod-action-btn"
                         title="基于该功能模块快捷新建需求"
                         @click="startQuickWorkItemForModule(row.node, '需求')"
                       >
@@ -2552,8 +2499,7 @@ function submitPaymentRecord(batchId: string): void {
                       </button>
                       <button
                         type="button"
-                        class="btn-secondary"
-                        style="height: 23px; font-size: 11px; padding: 0 7px"
+                        class="btn-secondary mod-action-btn"
                         title="基于该功能模块快捷新建任务"
                         @click="startQuickWorkItemForModule(row.node, '任务')"
                       >
@@ -2561,8 +2507,7 @@ function submitPaymentRecord(batchId: string): void {
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 23px; font-size: 11px; padding: 0 6px"
+                        class="btn-ghost mod-action-btn"
                         title="新增下级子模块"
                         @click="startAddModule(row.node.id)"
                       >
@@ -2592,15 +2537,10 @@ function submitPaymentRecord(batchId: string): void {
 
                 <!-- Inline Add Child Module Row -->
                 <tr v-if="addingModuleParentId === row.node.id" class="group-row">
-                  <td colspan="6" style="padding: 8px 12px">
+                  <td colspan="6" class="module-subrow-td">
                     <form
-                      :style="{
-                        paddingLeft: `${(row.depth + 1) * 18}px`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        flexWrap: 'wrap',
-                      }"
+                      class="module-inline-form"
+                      :style="{ paddingLeft: `${(row.depth + 1) * 18}px` }"
                       @submit.prevent="submitAddModule"
                     >
                       <span class="pill accent">
@@ -2609,8 +2549,7 @@ function submitPaymentRecord(batchId: string): void {
                       <input
                         v-model="newModCode"
                         type="text"
-                        class="mini-input mono"
-                        style="width: 96px; height: 26px; font-size: 11.5px"
+                        class="mini-input mono module-code-input"
                         placeholder="子模块编码"
                         aria-label="子模块编码"
                       />
@@ -2618,16 +2557,14 @@ function submitPaymentRecord(batchId: string): void {
                         id="new-mod-name-input"
                         v-model="newModName"
                         type="text"
-                        class="mini-input"
-                        style="flex: 1; min-width: 160px; height: 26px; font-size: 11.5px"
+                        class="mini-input module-name-input"
                         placeholder="输入子模块名称（必填）..."
                         aria-label="子模块名称"
                         required
                       />
                       <select
                         v-model="newModScope"
-                        class="mini-select"
-                        style="height: 26px; font-size: 11.5px"
+                        class="mini-select module-scope-select"
                         aria-label="子模块合同范围"
                       >
                         <option value="in">合同内</option>
@@ -2636,15 +2573,13 @@ function submitPaymentRecord(batchId: string): void {
                       <input
                         v-model="newModDesc"
                         type="text"
-                        class="mini-input"
-                        style="flex: 1; min-width: 140px; height: 26px; font-size: 11.5px"
+                        class="mini-input module-desc-input"
                         placeholder="说明备注（可选）"
                         aria-label="子模块说明"
                       />
                       <button
                         type="submit"
-                        class="btn-primary"
-                        style="height: 26px; font-size: 11px; padding: 0 9px"
+                        class="btn-primary module-bar-btn"
                         :disabled="!newModName.trim()"
                       >
                         <Check :size="11" />
@@ -2652,8 +2587,7 @@ function submitPaymentRecord(batchId: string): void {
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 26px; font-size: 11px; padding: 0 7px"
+                        class="btn-ghost module-bar-btn"
                         @click="cancelAddModule"
                       >
                         取消
@@ -2664,15 +2598,10 @@ function submitPaymentRecord(batchId: string): void {
 
                 <!-- Inline Quick Create Requirement / Task Row -->
                 <tr v-if="creatingWorkItemForModuleId === row.node.id" class="group-row">
-                  <td colspan="6" style="padding: 8px 12px">
+                  <td colspan="6" class="module-subrow-td">
                     <form
-                      :style="{
-                        paddingLeft: `${(row.depth + 1) * 18}px`,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        flexWrap: 'wrap',
-                      }"
+                      class="module-inline-form"
+                      :style="{ paddingLeft: `${(row.depth + 1) * 18}px` }"
                       @submit.prevent="submitQuickWorkItemForModule(row.node)"
                     >
                       <div class="seg-group" role="group" aria-label="新建事项类型">
@@ -2699,7 +2628,7 @@ function submitPaymentRecord(batchId: string): void {
                       <span class="pill slate">
                         模块：{{ row.node.code ? `${row.node.code} ` : '' }}{{ row.node.name }}
                       </span>
-                      <div style="flex: 1; min-width: 190px">
+                      <div class="module-quick-title">
                         <MentionEditor
                           id="quick-mod-wi-title"
                           v-model="quickWorkItemTitle"
@@ -2714,8 +2643,7 @@ function submitPaymentRecord(batchId: string): void {
                       </div>
                       <select
                         v-model="quickWorkItemOwnerId"
-                        class="mini-select"
-                        style="height: 26px; font-size: 11px; max-width: 120px"
+                        class="mini-select module-quick-owner"
                         aria-label="负责人"
                       >
                         <option
@@ -2729,15 +2657,13 @@ function submitPaymentRecord(batchId: string): void {
                       <input
                         v-model="quickWorkItemDueDate"
                         type="date"
-                        class="mini-input tabular"
-                        style="height: 26px; font-size: 11px; width: 128px"
+                        class="mini-input tabular module-quick-date"
                         title="截止日期（可选）"
                         aria-label="截止日期"
                       />
                       <button
                         type="submit"
-                        class="btn-primary"
-                        style="height: 26px; font-size: 11px; padding: 0 9px"
+                        class="btn-primary module-bar-btn"
                         :disabled="!quickWorkItemTitle.trim()"
                       >
                         <Check :size="11" />
@@ -2745,8 +2671,7 @@ function submitPaymentRecord(batchId: string): void {
                       </button>
                       <button
                         type="button"
-                        class="btn-ghost"
-                        style="height: 26px; font-size: 11px; padding: 0 7px"
+                        class="btn-ghost module-bar-btn"
                         @click="creatingWorkItemForModuleId = null"
                       >
                         取消
@@ -2757,53 +2682,45 @@ function submitPaymentRecord(batchId: string): void {
 
                 <!-- Expanded Linked Work Items Drawer for This Module -->
                 <tr v-if="expandedLinkedModuleIds.has(row.node.id)" class="group-row">
-                  <td colspan="6" style="padding: 8px 12px">
+                  <td colspan="6" class="module-subrow-td">
                     <div
-                      :style="{
-                        paddingLeft: `${row.depth * 18 + 24}px`,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '7px',
-                      }"
+                      class="module-linked-drawer"
+                      :style="{ paddingLeft: `${row.depth * 18 + 24}px` }"
                     >
-                      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+                      <div class="module-linked-list">
                         <span
                           v-if="(workItemsByModuleId.get(row.node.id) ?? []).length === 0"
-                          style="font-size: 11.5px; color: var(--text-muted); font-weight: 400"
+                          class="module-linked-empty"
                         >
                           该功能模块暂未关联任何需求或任务，可直接从右侧「+ 建需求 / + 建任务」创建，或在下方选择已有事项关联：
                         </span>
                         <span
                           v-for="item in workItemsByModuleId.get(row.node.id) ?? []"
                           :key="item.id"
-                          class="item-ref-tag"
-                          style="gap: 5px; padding: 3px 7px; font-size: 11px"
+                          class="item-ref-tag module-item-chip"
                           :title="`点击打开 ${item.id} 详情`"
                           @click="store.openInspector('item', item.id)"
                         >
                           <span
-                            class="pill"
+                            class="pill module-item-chip-type"
                             :class="item.type === '需求' ? 'accent' : 'slate'"
-                            style="padding: 0 5px; font-size: 10px"
                           >
                             {{ item.type }}
                           </span>
                           <span class="mono">{{ item.id }}</span>
                           <span>{{ item.title }}</span>
-                          <span v-if="item.contractModuleId !== row.node.id" style="opacity: 0.75">· 继承上级</span>
-                          <span style="opacity: 0.75">· {{ workItemStatusLabel(item) }}</span>
+                          <span v-if="item.contractModuleId !== row.node.id" class="module-chip-meta">· 继承上级</span>
+                          <span class="module-chip-meta">· {{ workItemStatusLabel(item) }}</span>
                           <span
                             v-if="(store.workspaceRollup.byItemId.get(item.id)?.cumulativeHours ?? 0) > 0"
-                            class="mono tabular"
-                            style="opacity: 0.85"
+                            class="mono tabular module-chip-hours"
                           >
                             · {{ (store.workspaceRollup.byItemId.get(item.id)?.cumulativeHours ?? 0).toFixed(1) }}h
                           </span>
                           <button
                             v-if="item.contractModuleId === row.node.id"
                             type="button"
-                            class="text-btn"
-                            style="font-size: 12px; line-height: 1; padding: 0 2px; color: inherit; opacity: 0.8"
+                            class="text-btn chip-remove-btn"
                             title="取消关联该模块"
                             aria-label="取消关联该模块"
                             @click.stop="unlinkWorkItemFromModule(item)"
@@ -2813,10 +2730,9 @@ function submitPaymentRecord(batchId: string): void {
                         </span>
                       </div>
 
-                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                      <div class="module-linked-list">
                         <select
-                          class="mini-select"
-                          style="height: 26px; font-size: 11px; max-width: 380px"
+                          class="mini-select module-link-select"
                           aria-label="关联已有需求或任务到该功能模块"
                           @change="handleLinkExistingItemToModule(row.node, $event)"
                         >
@@ -2863,11 +2779,10 @@ function submitPaymentRecord(batchId: string): void {
       <!-- Contract Execution Teams + Contract Main Attachments (2-Column Compact Panels) -->
       <div
         v-if="contractDetailTab === 'all' || contractDetailTab === 'info'"
-        class="settings-grid"
-        style="margin-bottom: 14px"
+        class="contract-two-col"
       >
         <!-- Multi-Team / Workgroup Panel -->
-        <div class="panel-card" style="margin-bottom: 0">
+        <div class="panel-card two-col-panel">
           <div class="panel-head">
             <div class="panel-title">
               <Users :size="14" />
@@ -2875,40 +2790,38 @@ function submitPaymentRecord(batchId: string): void {
             </div>
             <span class="pill slate tabular">{{ currentContract.teams?.length ?? 0 }} 组</span>
           </div>
-          <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 9px">
+          <div class="panel-body padded panel-stack panel-stack--tight">
             <div
               v-if="(currentContract.teams?.length ?? 0) === 0"
-              style="font-size: 12px; color: var(--text-muted)"
+              class="muted-hint"
             >
               暂未划分执行团队，可添加运营团队、技术团队等协作工作组，后续新增批次时可直接标记归属团队。
             </div>
             <div
               v-else
-              style="display: flex; flex-wrap: wrap; gap: 7px"
+              class="team-chip-list"
             >
               <div
                 v-for="team in currentContract.teams ?? []"
                 :key="team.id"
-                class="source-row"
-                style="padding: 5px 8px; gap: 7px; align-items: center"
+                class="source-row team-chip-row"
               >
                 <span class="pill violet">{{ team.name }}</span>
                 <span
                   v-if="team.leadId"
-                  style="font-size: 11px; color: var(--text-secondary)"
+                  class="team-lead-text"
                 >
                   @{{ store.getPerson(team.leadId).name }}
                 </span>
                 <span
                   v-if="team.scope"
-                  style="font-size: 11.5px; color: var(--text-muted)"
+                  class="team-scope-text"
                 >
                   {{ team.scope }}
                 </span>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="移除该团队"
                   aria-label="移除该团队"
                   @click="confirmRemoveTeam(team)"
@@ -2919,29 +2832,26 @@ function submitPaymentRecord(batchId: string): void {
             </div>
 
             <form
-              style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap"
+              class="panel-inline-form"
               @submit.prevent="submitAddTeam"
             >
               <input
                 v-model="newTeamName"
                 type="text"
-                class="mini-input"
-                style="width: 128px; height: 27px; font-size: 11.5px"
+                class="mini-input team-name-input"
                 placeholder="如：运营团队 / 技术团队"
                 aria-label="团队名称"
               />
               <input
                 v-model="newTeamScope"
                 type="text"
-                class="mini-input"
-                style="flex: 1; min-width: 120px; height: 27px; font-size: 11.5px"
+                class="mini-input team-scope-input"
                 placeholder="职责范围（可选）"
                 aria-label="职责范围"
               />
               <select
                 v-model="newTeamLeadId"
-                class="mini-select"
-                style="height: 27px; font-size: 11.5px; max-width: 115px"
+                class="mini-select team-lead-select"
                 aria-label="团队负责人"
               >
                 <option value="">负责人(可选)</option>
@@ -2951,8 +2861,7 @@ function submitPaymentRecord(batchId: string): void {
               </select>
               <button
                 type="submit"
-                class="btn-secondary"
-                style="height: 27px; font-size: 11.5px; padding: 0 9px"
+                class="btn-secondary panel-form-btn"
                 :disabled="!newTeamName.trim()"
               >
                 <Plus :size="12" />
@@ -2963,7 +2872,7 @@ function submitPaymentRecord(batchId: string): void {
         </div>
 
         <!-- Contract Main Attachments Panel -->
-        <div class="panel-card" style="margin-bottom: 0">
+        <div class="panel-card two-col-panel">
           <div class="panel-head">
             <div class="panel-title">
               <FileText :size="14" />
@@ -2971,10 +2880,10 @@ function submitPaymentRecord(batchId: string): void {
             </div>
             <span class="pill slate tabular">{{ currentContract.attachments?.length ?? 0 }} 份</span>
           </div>
-          <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 9px">
+          <div class="panel-body padded panel-stack panel-stack--tight">
             <div
               v-if="(currentContract.attachments?.length ?? 0) === 0"
-              style="font-size: 12px; color: var(--text-muted)"
+              class="muted-hint"
             >
               暂未关联主体附件，可一键挂接本地合同扫描件（如 合同扫描件.docx / 盖章 PDF）并随时用系统应用打开。
             </div>
@@ -2982,8 +2891,7 @@ function submitPaymentRecord(batchId: string): void {
               <div
                 v-for="att in currentContract.attachments ?? []"
                 :key="att.id"
-                class="source-row"
-                style="padding: 5px 8px; gap: 7px"
+                class="source-row att-row"
               >
                 <span class="pill" :class="attachmentCategoryTone(att.category)">
                   {{ att.category }}
@@ -2991,8 +2899,7 @@ function submitPaymentRecord(batchId: string): void {
                 <button
                   v-if="att.path"
                   type="button"
-                  class="text-btn mono"
-                  style="flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px"
+                  class="text-btn mono att-file-btn"
                   :title="`点击打开本地文件：${att.path}`"
                   @click="openLocalAttachment(att.path)"
                 >
@@ -3000,15 +2907,13 @@ function submitPaymentRecord(batchId: string): void {
                 </button>
                 <span
                   v-else
-                  class="mono"
-                  style="flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-primary)"
+                  class="mono att-file-text"
                 >
                   {{ att.name }}
                 </span>
                 <span
                   v-if="att.addedAt"
-                  class="tabular"
-                  style="font-size: 10.5px; color: var(--text-faint); flex-shrink: 0"
+                  class="tabular att-date-text"
                 >
                   {{ att.addedAt }}
                 </span>
@@ -3016,8 +2921,7 @@ function submitPaymentRecord(batchId: string): void {
                   <button
                     v-if="att.path"
                     type="button"
-                    class="row-icon-btn"
-                    style="width: 22px; height: 22px"
+                    class="row-icon-btn att-row-icon"
                     title="用系统默认应用打开"
                     aria-label="用系统默认应用打开"
                     @click="openLocalAttachment(att.path)"
@@ -3026,8 +2930,7 @@ function submitPaymentRecord(batchId: string): void {
                   </button>
                   <button
                     type="button"
-                    class="row-icon-btn danger"
-                    style="width: 22px; height: 22px"
+                    class="row-icon-btn danger att-row-icon"
                     title="移除该附件关联"
                     aria-label="移除该附件关联"
                     @click="confirmRemoveContractAttachment(att)"
@@ -3039,13 +2942,12 @@ function submitPaymentRecord(batchId: string): void {
             </div>
 
             <form
-              style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap"
+              class="panel-inline-form"
               @submit.prevent="submitManualContractAttachment"
             >
               <select
                 v-model="contractAttCategory"
-                class="mini-select"
-                style="height: 27px; font-size: 11.5px"
+                class="mini-select att-cat-select"
                 aria-label="合同附件类型"
               >
                 <option v-for="cat in ATTACHMENT_CATEGORIES" :key="cat" :value="cat">
@@ -3054,8 +2956,7 @@ function submitPaymentRecord(batchId: string): void {
               </select>
               <button
                 type="button"
-                class="btn-secondary"
-                style="height: 27px; font-size: 11.5px; padding: 0 9px"
+                class="btn-secondary panel-form-btn"
                 @click="handleSelectContractAttachments"
               >
                 <Paperclip :size="12" />
@@ -3064,15 +2965,13 @@ function submitPaymentRecord(batchId: string): void {
               <input
                 v-model="contractAttDraft"
                 type="text"
-                class="mini-input mono"
-                style="flex: 1; min-width: 120px; height: 27px; font-size: 11.5px"
+                class="mini-input mono att-name-input"
                 placeholder="或输入文件名（如：合同扫描件.docx）"
                 aria-label="手动录入合同附件名称"
               />
               <button
                 type="submit"
-                class="btn-secondary"
-                style="height: 27px; font-size: 11.5px; padding: 0 9px"
+                class="btn-secondary panel-form-btn"
                 :disabled="!contractAttDraft.trim()"
               >
                 关联
@@ -3091,39 +2990,36 @@ function submitPaymentRecord(batchId: string): void {
           <div class="panel-title">
             📑 合同核心条款与履约关联
           </div>
-          <div style="display: inline-flex; align-items: center; gap: 6px">
+          <div class="inline-row--tight">
             <span class="pill slate tabular">{{ currentContract.clauses.length }} 条</span>
             <span class="pill slate">
               {{ store.getProject(currentContract.projectId)?.name || '未归属项目' }}
             </span>
           </div>
         </div>
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 11px">
+        <div class="panel-body padded panel-stack panel-stack--clauses">
           <!-- Compact Inline Add Clause Form -->
           <form
-            style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap"
+            class="panel-inline-form"
             @submit.prevent="submitAddClause"
           >
             <input
               v-model="newClauseNo"
               type="text"
-              class="mini-input mono"
-              style="width: 140px; height: 28px; font-size: 11.5px"
+              class="mini-input mono clause-no-input"
               placeholder="条款编号，如：第 4.2 条"
               aria-label="新增条款编号"
             />
             <input
               v-model="newClauseTitle"
               type="text"
-              class="mini-input"
-              style="flex: 1; min-width: 180px; height: 28px; font-size: 11.5px"
+              class="mini-input clause-title-input"
               placeholder="条款标题 / 核心履约要点..."
               aria-label="新增条款标题"
             />
             <button
               type="submit"
-              class="btn-primary"
-              style="height: 28px; font-size: 11.5px; padding: 0 10px"
+              class="btn-primary panel-form-btn"
               :disabled="!newClauseNo.trim() || !newClauseTitle.trim()"
             >
               <Plus :size="12" />
@@ -3133,33 +3029,31 @@ function submitPaymentRecord(batchId: string): void {
 
           <div
             v-if="currentContract.clauses.length === 0"
-            style="font-size: 12px; color: var(--text-muted); padding: 4px 2px"
+            class="clause-empty-hint"
           >
             当前合同暂无核心条款，可在上方录入条款编号与标题并关联履约事项。
           </div>
 
           <div
             v-else
-            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 10px"
+            class="clause-grid"
           >
             <div
               v-for="(cl, clIdx) in currentContract.clauses"
               :key="`${currentContract.id}-clause-${clIdx}`"
-              class="section-block"
-              style="margin: 0; display: flex; flex-direction: column; gap: 7px"
+              class="section-block clause-card"
             >
               <!-- Inline Clause Edit Mode -->
               <form
                 v-if="editingClauseIdx === clIdx"
-                style="display: flex; flex-direction: column; gap: 6px"
+                class="clause-edit-form"
                 @submit.prevent="saveEditClause(clIdx)"
               >
-                <div style="display: flex; gap: 5px; align-items: center">
+                <div class="clause-edit-row">
                   <input
                     v-model="editClauseNo"
                     type="text"
-                    class="mini-input mono"
-                    style="width: 112px; height: 26px; font-size: 11.5px"
+                    class="mini-input mono clause-edit-no"
                     placeholder="条款编号"
                     aria-label="编辑条款编号"
                     required
@@ -3167,26 +3061,23 @@ function submitPaymentRecord(batchId: string): void {
                   <input
                     v-model="editClauseTitle"
                     type="text"
-                    class="mini-input"
-                    style="flex: 1; min-width: 0; height: 26px; font-size: 11.5px"
+                    class="mini-input clause-edit-title"
                     placeholder="条款标题/要点"
                     aria-label="编辑条款标题"
                     required
                   />
                 </div>
-                <div style="display: flex; justify-content: flex-end; gap: 5px">
+                <div class="clause-edit-actions">
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-ghost clause-edit-btn"
                     @click="cancelEditClause"
                   >
                     取消
                   </button>
                   <button
                     type="submit"
-                    class="btn-primary"
-                    style="height: 24px; font-size: 11px; padding: 0 8px"
+                    class="btn-primary clause-edit-btn"
                     :disabled="!editClauseNo.trim() || !editClauseTitle.trim()"
                   >
                     <Check :size="11" />
@@ -3197,18 +3088,15 @@ function submitPaymentRecord(batchId: string): void {
 
               <!-- Normal Clause Display -->
               <template v-else>
-                <div
-                  style="display: flex; justify-content: space-between; align-items: center; gap: 6px"
-                >
+                <div class="clause-card-head">
                   <span class="pill accent pill-square">{{ cl.no }}</span>
-                  <div style="display: inline-flex; align-items: center; gap: 4px">
-                    <span class="tabular" style="font-size: 11px; color: var(--text-muted); margin-right: 2px">
+                  <div class="clause-card-actions">
+                    <span class="tabular clause-linked-count">
                       关联事项 {{ cl.linkedItemIds.length }}
                     </span>
                     <button
                       type="button"
-                      class="row-icon-btn"
-                      style="width: 22px; height: 22px"
+                      class="row-icon-btn att-row-icon"
                       title="编辑该条款"
                       aria-label="编辑该条款"
                       @click="startEditClause(clIdx, cl)"
@@ -3217,8 +3105,7 @@ function submitPaymentRecord(batchId: string): void {
                     </button>
                     <button
                       type="button"
-                      class="row-icon-btn danger"
-                      style="width: 22px; height: 22px"
+                      class="row-icon-btn danger att-row-icon"
                       title="删除该条款"
                       aria-label="删除该条款"
                       @click="confirmRemoveClause(clIdx, cl)"
@@ -3227,18 +3114,17 @@ function submitPaymentRecord(batchId: string): void {
                     </button>
                   </div>
                 </div>
-                <div style="font-weight: 600; font-size: 12.5px; word-break: break-word">
+                <div class="clause-card-title">
                   {{ cl.title }}
                 </div>
               </template>
 
               <!-- Linked Work Items Chips -->
-              <div style="display: flex; gap: 5px; flex-wrap: wrap; align-items: center">
+              <div class="clause-chips">
                 <span
                   v-for="itemId in cl.linkedItemIds"
                   :key="itemId"
-                  class="item-ref-tag"
-                  style="gap: 4px; padding: 2px 6px; font-size: 11px"
+                  class="item-ref-tag clause-item-chip"
                   :title="`${itemId} · ${store.workItems.find((w) => w.id === itemId)?.title || '查看事项'}`"
                   @click="store.openInspector('item', itemId)"
                 >
@@ -3250,8 +3136,7 @@ function submitPaymentRecord(batchId: string): void {
                   </span>
                   <button
                     type="button"
-                    class="text-btn"
-                    style="font-size: 12px; line-height: 1; padding: 0 1px; color: inherit; opacity: 0.78"
+                    class="text-btn chip-remove-btn chip-remove-btn--tight"
                     title="取消关联该事项"
                     aria-label="取消关联该事项"
                     @click.stop="store.toggleContractClauseItem(currentContract.id, clIdx, itemId)"
@@ -3261,17 +3146,16 @@ function submitPaymentRecord(batchId: string): void {
                 </span>
                 <span
                   v-if="cl.linkedItemIds.length === 0"
-                  style="font-size: 11px; color: var(--text-faint)"
+                  class="clause-no-items"
                 >
                   暂未关联履约事项
                 </span>
               </div>
 
               <!-- 1-Click Link Unlinked Work Item Select (No Cap, Project Items First) -->
-              <div style="margin-top: auto; padding-top: 2px">
+              <div class="clause-link-footer">
                 <select
-                  class="mini-select"
-                  style="width: 100%; height: 26px; font-size: 11px"
+                  class="mini-select clause-link-select"
                   aria-label="关联事项至该合同条款"
                   @change="handleLinkClauseItem(clIdx, $event)"
                 >
@@ -3314,10 +3198,8 @@ function submitPaymentRecord(batchId: string): void {
       <!-- Payment Management Section -->
       <template v-if="contractDetailTab === 'all' || contractDetailTab === 'payments'">
       <!-- Installment Tabs Switcher + Add Batch Action -->
-      <div
-        style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap"
-      >
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+      <div class="batch-tabs-bar">
+        <div class="batch-tabs-left">
           <div class="seg-group">
             <button
               type="button"
@@ -3340,8 +3222,7 @@ function submitPaymentRecord(batchId: string): void {
           </div>
           <button
             type="button"
-            class="btn-primary"
-            style="height: 27px; font-size: 11.5px"
+            class="btn-primary ctrl-sm"
             @click="showAddBatchForm = !showAddBatchForm"
           >
             <X v-if="showAddBatchForm" :size="12" />
@@ -3349,7 +3230,7 @@ function submitPaymentRecord(batchId: string): void {
             <span>{{ showAddBatchForm ? '收起新增批次' : '新增批次' }}</span>
           </button>
         </div>
-        <span style="font-size: 11.5px; color: var(--text-muted)">
+        <span class="batch-hint">
           支持任意多批次、团队标签、可空金额、全类型凭证材料及逐笔实付/实收增删
         </span>
       </div>
@@ -3366,7 +3247,7 @@ function submitPaymentRecord(batchId: string): void {
           </span>
           <button type="button" class="text-btn" @click="showAddBatchForm = false">取消</button>
         </div>
-        <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 10px">
+        <div class="panel-body padded panel-stack">
           <div class="form-grid-2">
             <div class="field-group">
               <label class="field-label" for="batch-name">批次名称 *</label>
@@ -3395,13 +3276,12 @@ function submitPaymentRecord(batchId: string): void {
 
           <div class="field-group">
             <label class="field-label" for="batch-team">归属执行团队标签（可选）</label>
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <div class="inline-row">
               <input
                 id="batch-team"
                 v-model="newBatchTeamName"
                 type="text"
-                class="field-input"
-                style="max-width: 260px"
+                class="field-input batch-team-input"
                 :list="`contract-teams-${currentContract.id}`"
                 placeholder="选择已有团队或自定义输入（如：技术团队）"
               />
@@ -3414,14 +3294,13 @@ function submitPaymentRecord(batchId: string): void {
               </datalist>
               <div
                 v-if="(currentContract.teams?.length ?? 0) > 0"
-                style="display: flex; gap: 5px; flex-wrap: wrap"
+                class="batch-team-presets"
               >
                 <button
                   v-for="team in currentContract.teams ?? []"
                   :key="team.id"
                   type="button"
-                  class="btn-secondary"
-                  style="height: 24px; font-size: 11px; padding: 0 8px"
+                  class="btn-secondary batch-team-preset-btn"
                   @click="newBatchTeamName = team.name"
                 >
                   {{ team.name }}
@@ -3452,7 +3331,7 @@ function submitPaymentRecord(batchId: string): void {
               />
             </div>
           </div>
-          <div style="display: flex; justify-content: flex-end; gap: 8px">
+          <div class="inline-actions-end">
             <button type="button" class="btn-secondary" @click="showAddBatchForm = false">
               取消
             </button>
@@ -3466,13 +3345,12 @@ function submitPaymentRecord(batchId: string): void {
       <!-- Honest Empty State When Contract Has No Batches Yet -->
       <div v-if="currentContract.installments.length === 0" class="panel-card">
         <div
-          class="panel-body padded"
-          style="padding: 32px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px"
+          class="panel-body padded empty-panel-body empty-panel-body--medium"
         >
-          <div style="font-size: 13.5px; font-weight: 650">
+          <div class="empty-panel-title empty-panel-title--md">
             当前合同尚未添加{{ isPayable ? '付款' : '收款' }}批次
           </div>
-          <div style="font-size: 12px; color: var(--text-muted); max-width: 480px">
+          <div class="empty-panel-desc">
             PM Book 不会凭空假设 30%/40%/30% 分期或假回单。请按合同真实条款点击下方按钮自由新增 1 批或多批节点。
           </div>
           <button
@@ -3493,7 +3371,7 @@ function submitPaymentRecord(batchId: string): void {
         class="payment-stage-card"
       >
         <div class="payment-stage-head">
-          <div style="display: flex; align-items: center; gap: 9px; flex-wrap: wrap">
+          <div class="stage-head-left">
             <strong>{{ pay.name }}</strong>
             <span class="pill" :class="stageTone(pay.status)">{{ pay.status }}</span>
             <span class="pill" :class="isPayable ? 'warn' : 'ok'">
@@ -3501,10 +3379,10 @@ function submitPaymentRecord(batchId: string): void {
             </span>
             <span v-if="pay.teamName" class="pill violet">{{ pay.teamName }}</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 10px">
-            <div class="mono tabular" style="font-weight: 650">
+          <div class="stage-head-right">
+            <div class="mono tabular stage-amount">
               <template v-if="pay.amount === null">
-                本期金额：<span style="color: var(--text-muted)">未填写</span>
+                本期金额：<span class="muted-text">未填写</span>
               </template>
               <template v-else>
                 本期金额：¥{{ pay.amount.toLocaleString() }}
@@ -3512,8 +3390,7 @@ function submitPaymentRecord(batchId: string): void {
             </div>
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 23px; font-size: 11px; padding: 0 7px; color: var(--danger)"
+              class="btn-ghost stage-delete-btn"
               title="删除该收付款批次"
               @click="confirmDeleteBatch(pay)"
             >
@@ -3527,40 +3404,35 @@ function submitPaymentRecord(batchId: string): void {
           <!-- Zone 1: Trigger Conditions -->
           <div class="payment-zone">
             <div class="zone-title">① 本期{{ isPayable ? '付款' : '收款' }}触发条件</div>
-            <div style="display: flex; flex-direction: column; gap: 6px">
+            <div class="zone-stack">
               <div
                 v-if="pay.conditions.length === 0"
-                style="font-size: 11.5px; color: var(--text-muted)"
+                class="zone-empty-hint"
               >
                 暂未填写触发条件
               </div>
               <div
                 v-for="(cond, cIdx) in pay.conditions"
                 :key="cIdx"
-                style="display: flex; align-items: flex-start; justify-content: space-between; gap: 5px"
+                class="zone-check-row"
               >
-                <label
-                  style="display: flex; align-items: flex-start; gap: 6px; cursor: pointer; flex: 1; min-width: 0"
-                >
+                <label class="zone-check-label">
                   <input
                     type="checkbox"
-                    style="margin-top: 2px; flex-shrink: 0"
+                    class="zone-checkbox"
                     :checked="cond.met"
                     @change="store.toggleInstallmentCondition(currentContract.id, pay.id, cIdx)"
                   />
                   <span
-                    :style="{
-                      color: cond.met ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      wordBreak: 'break-word',
-                    }"
+                    class="zone-check-text zone-check-text--cond"
+                    :class="{ 'is-done': cond.met }"
                   >
                     {{ cond.text }}
                   </span>
                 </label>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="删除该触发条件"
                   aria-label="删除该触发条件"
                   @click="confirmRemoveCondition(pay, cIdx, cond.text)"
@@ -3568,7 +3440,7 @@ function submitPaymentRecord(batchId: string): void {
                   <X :size="11" />
                 </button>
               </div>
-              <div v-if="pay.conditions.length > 0" style="margin-top: 2px">
+              <div v-if="pay.conditions.length > 0" class="zone-cond-badge">
                 <span
                   class="pill"
                   :class="pay.conditions.every((c) => c.met) ? 'ok' : 'warn'"
@@ -3581,20 +3453,18 @@ function submitPaymentRecord(batchId: string): void {
                 </span>
               </div>
               <form
-                style="display: flex; gap: 5px; margin-top: 4px"
+                class="zone-inline-form zone-inline-form--spaced"
                 @submit.prevent="submitAddMaterial(pay.id, 'condition')"
               >
                 <input
                   v-model="conditionDrafts[pay.id]"
                   type="text"
-                  class="mini-input"
-                  style="flex: 1; height: 25px; font-size: 11.5px; min-width: 0"
+                  class="mini-input zone-inline-input"
                   placeholder="新增触发条件..."
                 />
                 <button
                   type="submit"
-                  class="btn-secondary"
-                  style="height: 25px; font-size: 11px; padding: 0 7px"
+                  class="btn-secondary zone-inline-btn"
                   title="添加触发条件"
                   aria-label="添加触发条件"
                   :disabled="!(conditionDrafts[pay.id] || '').trim()"
@@ -3608,40 +3478,35 @@ function submitPaymentRecord(batchId: string): void {
           <!-- Zone 2: Application Materials + Extra Materials -->
           <div class="payment-zone">
             <div class="zone-title">② 申请材料 & 额外材料</div>
-            <div style="display: flex; flex-direction: column; gap: 6px">
+            <div class="zone-stack">
               <div
                 v-if="pay.applyMaterials.length === 0"
-                style="font-size: 11.5px; color: var(--text-muted)"
+                class="zone-empty-hint"
               >
                 暂未填写申请材料
               </div>
               <div
                 v-for="(doc, dIdx) in pay.applyMaterials"
                 :key="`apply-${dIdx}`"
-                style="display: flex; align-items: flex-start; justify-content: space-between; gap: 5px"
+                class="zone-check-row"
               >
-                <label
-                  style="display: flex; align-items: flex-start; gap: 6px; cursor: pointer; flex: 1; min-width: 0"
-                >
+                <label class="zone-check-label">
                   <input
                     type="checkbox"
-                    style="margin-top: 2px; flex-shrink: 0"
+                    class="zone-checkbox"
                     :checked="doc.ready"
                     @change="store.toggleInstallmentMaterial(currentContract.id, pay.id, dIdx)"
                   />
                   <span
-                    :style="{
-                      color: doc.ready ? 'var(--text-primary)' : 'var(--text-muted)',
-                      wordBreak: 'break-word',
-                    }"
+                    class="zone-check-text"
+                    :class="{ 'is-done': doc.ready }"
                   >
                     {{ doc.name }}
                   </span>
                 </label>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="删除该申请材料"
                   aria-label="删除该申请材料"
                   @click="confirmRemoveMaterial(pay, dIdx, doc.name)"
@@ -3650,20 +3515,18 @@ function submitPaymentRecord(batchId: string): void {
                 </button>
               </div>
               <form
-                style="display: flex; gap: 5px; margin-top: 2px"
+                class="zone-inline-form"
                 @submit.prevent="submitAddMaterial(pay.id, 'apply')"
               >
                 <input
                   v-model="applyMatDrafts[pay.id]"
                   type="text"
-                  class="mini-input"
-                  style="flex: 1; height: 25px; font-size: 11.5px; min-width: 0"
+                  class="mini-input zone-inline-input"
                   placeholder="新增申请提交材料..."
                 />
                 <button
                   type="submit"
-                  class="btn-secondary"
-                  style="height: 25px; font-size: 11px; padding: 0 7px"
+                  class="btn-secondary zone-inline-btn"
                   title="添加申请材料"
                   aria-label="添加申请材料"
                   :disabled="!(applyMatDrafts[pay.id] || '').trim()"
@@ -3673,39 +3536,32 @@ function submitPaymentRecord(batchId: string): void {
               </form>
 
               <!-- Extra Materials -->
-              <div
-                style="margin-top: 6px; padding-top: 7px; border-top: 1px dashed var(--border-hairline); display: flex; flex-direction: column; gap: 5px"
-              >
-                <div style="font-size: 10.5px; font-weight: 650; color: var(--text-muted)">
+              <div class="zone-sub-section">
+                <div class="zone-sub-title">
                   额外补充材料 ({{ pay.extraMaterials?.length ?? 0 }})
                 </div>
                 <div
                   v-for="(extra, eIdx) in pay.extraMaterials ?? []"
                   :key="`extra-${eIdx}`"
-                  style="display: flex; align-items: flex-start; justify-content: space-between; gap: 5px"
+                  class="zone-check-row"
                 >
-                  <label
-                    style="display: flex; align-items: flex-start; gap: 6px; cursor: pointer; flex: 1; min-width: 0"
-                  >
+                  <label class="zone-check-label">
                     <input
                       type="checkbox"
-                      style="margin-top: 2px; flex-shrink: 0"
+                      class="zone-checkbox"
                       :checked="extra.ready"
                       @change="store.toggleInstallmentExtraMaterial(currentContract.id, pay.id, eIdx)"
                     />
                     <span
-                      :style="{
-                        color: extra.ready ? 'var(--text-primary)' : 'var(--text-muted)',
-                        wordBreak: 'break-word',
-                      }"
+                      class="zone-check-text"
+                      :class="{ 'is-done': extra.ready }"
                     >
                       {{ extra.name }}
                     </span>
                   </label>
                   <button
                     type="button"
-                    class="row-icon-btn danger"
-                    style="width: 20px; height: 20px"
+                    class="row-icon-btn danger mini-row-icon"
                     title="删除该额外材料"
                     aria-label="删除该额外材料"
                     @click="confirmRemoveExtraMaterial(pay, eIdx, extra.name)"
@@ -3714,20 +3570,18 @@ function submitPaymentRecord(batchId: string): void {
                   </button>
                 </div>
                 <form
-                  style="display: flex; gap: 5px"
+                  class="zone-inline-form zone-inline-form--flush"
                   @submit.prevent="submitAddMaterial(pay.id, 'extra')"
                 >
                   <input
                     v-model="extraMatDrafts[pay.id]"
                     type="text"
-                    class="mini-input"
-                    style="flex: 1; height: 25px; font-size: 11.5px; min-width: 0"
+                    class="mini-input zone-inline-input"
                     placeholder="新增额外材料（如审计说明/补签件）..."
                   />
                   <button
                     type="submit"
-                    class="btn-secondary"
-                    style="height: 25px; font-size: 11px; padding: 0 7px"
+                    class="btn-secondary zone-inline-btn"
                     title="添加额外材料"
                     aria-label="添加额外材料"
                     :disabled="!(extraMatDrafts[pay.id] || '').trim()"
@@ -3745,25 +3599,24 @@ function submitPaymentRecord(batchId: string): void {
 
             <div
               v-if="pay.payments.length > 0"
-              style="display: flex; flex-direction: column; gap: 6px; font-size: 12px"
+              class="zone-tx-list"
             >
               <div
                 v-for="(rec, rIdx) in pay.payments"
                 :key="rIdx"
-                style="padding: 6px 8px; border-radius: var(--radius-xs); background: var(--bg-surface-2); border: 1px solid var(--border-hairline)"
+                class="zone-tx-card"
               >
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-                  <span class="tabular" style="font-size: 11px; color: var(--text-muted)">
+                <div class="zone-tx-top">
+                  <span class="tabular zone-tx-date">
                     {{ rec.date }}
                   </span>
-                  <div style="display: inline-flex; align-items: center; gap: 4px">
-                    <strong class="tabular" style="color: var(--ok)">
+                  <div class="zone-tx-right">
+                    <strong class="tabular zone-tx-amount">
                       {{ isPayable ? '实付' : '实收' }} ¥{{ rec.amount.toLocaleString() }}
                     </strong>
                     <button
                       type="button"
-                      class="row-icon-btn danger"
-                      style="width: 20px; height: 20px"
+                      class="row-icon-btn danger mini-row-icon"
                       title="删除该笔流水"
                       aria-label="删除该笔流水"
                       @click="confirmRemovePayment(pay, rIdx, rec)"
@@ -3772,11 +3625,11 @@ function submitPaymentRecord(batchId: string): void {
                     </button>
                   </div>
                 </div>
-                <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
+                <div class="zone-tx-meta">
                   {{ rec.channel }}{{ rec.note ? ` · ${rec.note}` : '' }}
                 </div>
               </div>
-              <div style="font-size: 11.5px; color: var(--text-secondary)">
+              <div class="zone-tx-balance">
                 <template v-if="pay.amount === null">
                   本期约定金额：未填写（已登记 ¥{{ installmentPaidAmount(pay).toLocaleString() }}）
                 </template>
@@ -3789,7 +3642,7 @@ function submitPaymentRecord(batchId: string): void {
             </div>
             <div
               v-else
-              style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted)"
+              class="zone-tx-empty"
             >
               <div>暂无实付/实收流水</div>
               <div>
@@ -3805,11 +3658,10 @@ function submitPaymentRecord(batchId: string): void {
             </div>
 
             <!-- Inline Record Actual Payment Form -->
-            <div style="margin-top: 8px">
+            <div class="zone-tx-toggle-wrap">
               <button
                 type="button"
-                class="btn-secondary"
-                style="height: 25px; font-size: 11px; width: 100%"
+                class="btn-secondary zone-tx-toggle-btn"
                 @click="openPaymentForm(pay.id)"
               >
                 <X v-if="activePaymentBatchId === pay.id" :size="11" />
@@ -3825,15 +3677,14 @@ function submitPaymentRecord(batchId: string): void {
 
               <form
                 v-if="activePaymentBatchId === pay.id"
-                style="margin-top: 7px; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-surface-2); border: 1px solid var(--border-hairline); display: flex; flex-direction: column; gap: 6px"
+                class="tx-form"
                 @submit.prevent="submitPaymentRecord(pay.id)"
               >
-                <div style="display: flex; gap: 5px">
+                <div class="tx-form-row">
                   <input
                     v-model="payDate"
                     type="date"
-                    class="mini-input tabular"
-                    style="flex: 1; height: 25px; font-size: 11px; min-width: 0"
+                    class="mini-input tabular tx-form-half"
                     aria-label="实付/实收日期"
                     required
                   />
@@ -3842,8 +3693,7 @@ function submitPaymentRecord(batchId: string): void {
                     type="number"
                     min="0.01"
                     step="0.01"
-                    class="mini-input tabular"
-                    style="flex: 1; height: 25px; font-size: 11px; min-width: 0"
+                    class="mini-input tabular tx-form-half"
                     placeholder="金额 (¥)"
                     aria-label="实际金额"
                     required
@@ -3852,32 +3702,28 @@ function submitPaymentRecord(batchId: string): void {
                 <input
                   v-model="payChannel"
                   type="text"
-                  class="mini-input"
-                  style="height: 25px; font-size: 11px"
+                  class="mini-input tx-form-input"
                   placeholder="渠道（如：银行转账 / 承兑汇票）"
                   aria-label="收付渠道"
                 />
                 <input
                   v-model="payNote"
                   type="text"
-                  class="mini-input"
-                  style="height: 25px; font-size: 11px"
+                  class="mini-input tx-form-input"
                   placeholder="备注 / 回单流水号（可选）"
                   aria-label="流水备注"
                 />
-                <div style="display: flex; justify-content: flex-end; gap: 5px">
+                <div class="tx-form-actions">
                   <button
                     type="button"
-                    class="btn-ghost"
-                    style="height: 23px; font-size: 11px"
+                    class="btn-ghost tx-form-btn"
                     @click="activePaymentBatchId = null"
                   >
                     取消
                   </button>
                   <button
                     type="submit"
-                    class="btn-primary"
-                    style="height: 23px; font-size: 11px"
+                    class="btn-primary tx-form-btn"
                   >
                     保存流水
                   </button>
@@ -3890,10 +3736,10 @@ function submitPaymentRecord(batchId: string): void {
           <div class="payment-zone">
             <div class="zone-title">④ 全部关联材料与凭证（发票 / 请款书 / 回单 / 证明）</div>
 
-            <div style="display: flex; flex-direction: column; gap: 6px">
+            <div class="zone-stack">
               <div
                 v-if="batchTotalAttachmentCount(pay) === 0"
-                style="font-size: 11.5px; color: var(--text-muted); line-height: 1.5"
+                class="zone-empty-hint"
               >
                 暂无已关联材料与凭证，支持在下方一键选择多份本地发票、付款申请书、银行回单或验收证明。
               </div>
@@ -3902,17 +3748,12 @@ function submitPaymentRecord(batchId: string): void {
               <div
                 v-for="att in pay.attachments ?? []"
                 :key="att.id"
-                class="source-row"
-                :style="{
-                  padding: '5px 7px',
-                  gap: '6px',
-                  background: att.verified ? 'var(--ok-soft)' : 'var(--bg-surface-2)',
-                  borderColor: att.verified ? 'transparent' : 'var(--border-hairline)',
-                }"
+                class="source-row zone-source-row"
+                :class="{ 'is-verified': att.verified }"
               >
                 <input
                   type="checkbox"
-                  style="flex-shrink: 0; cursor: pointer"
+                  class="zone-source-check"
                   :checked="att.verified"
                   :title="att.verified ? '已核验' : '勾选标记已核验'"
                   @change="store.toggleInstallmentAttachmentVerified(currentContract.id, pay.id, att.id)"
@@ -3923,8 +3764,7 @@ function submitPaymentRecord(batchId: string): void {
                 <button
                   v-if="att.path"
                   type="button"
-                  class="text-btn mono"
-                  style="flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px"
+                  class="text-btn mono zone-att-btn"
                   :title="`点击打开本地文件：${att.path}`"
                   @click="openLocalAttachment(att.path)"
                 >
@@ -3932,17 +3772,15 @@ function submitPaymentRecord(batchId: string): void {
                 </button>
                 <span
                   v-else
-                  class="mono"
-                  style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px"
-                  :style="{ color: att.verified ? 'var(--ok)' : 'var(--text-primary)' }"
+                  class="mono zone-att-name"
+                  :class="{ 'is-verified': att.verified }"
                   :title="att.name"
                 >
                   {{ att.name }}
                 </span>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="移除该材料关联"
                   aria-label="移除该材料关联"
                   @click="confirmRemoveInstallmentAttachment(pay, att)"
@@ -3955,21 +3793,18 @@ function submitPaymentRecord(batchId: string): void {
               <div
                 v-for="(inv, invIdx) in pay.invoiceFiles ?? []"
                 :key="`legacy-inv-${invIdx}`"
-                class="source-row"
-                style="padding: 5px 7px; gap: 6px"
+                class="source-row zone-source-row"
               >
                 <span class="pill accent">发票</span>
                 <span
-                  class="mono"
-                  style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px"
+                  class="mono zone-att-name"
                   :title="inv"
                 >
                   {{ inv }}
                 </span>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="移除该发票关联"
                   aria-label="移除该发票关联"
                   @click="confirmRemoveLegacyInvoice(pay, invIdx, inv)"
@@ -3982,41 +3817,34 @@ function submitPaymentRecord(batchId: string): void {
               <div
                 v-for="(v, vIdx) in pay.receipts"
                 :key="`legacy-rec-${vIdx}`"
-                class="source-row"
-                :style="{
-                  padding: '5px 7px',
-                  gap: '6px',
-                  alignItems: 'flex-start',
-                  background: v.verified ? 'var(--ok-soft)' : 'var(--bg-surface-2)',
-                  borderColor: v.verified ? 'transparent' : 'var(--border-hairline)',
-                }"
+                class="source-row zone-source-row zone-source-row--receipt"
+                :class="{ 'is-verified': v.verified }"
               >
                 <input
                   type="checkbox"
-                  style="margin-top: 2px; flex-shrink: 0; cursor: pointer"
+                  class="zone-source-check zone-source-check--top"
                   :checked="v.verified"
                   @change="store.toggleInstallmentReceipt(currentContract.id, pay.id, vIdx)"
                 />
-                <div style="flex: 1; min-width: 0">
-                  <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                <div class="zone-receipt-body">
+                  <div class="zone-receipt-head">
                     <span class="pill ok">银行回单</span>
                     <span
-                      style="font-weight: 600; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                      :style="{ color: v.verified ? 'var(--ok)' : 'var(--text-primary)' }"
+                      class="zone-receipt-title"
+                      :class="{ 'is-verified': v.verified }"
                       :title="v.name"
                     >
                       {{ v.name }}
                     </span>
                   </div>
-                  <div class="mono tabular" style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
+                  <div class="mono tabular zone-receipt-meta">
                     剩余应{{ isPayable ? '付' : '收' }}：¥{{ v.remaining.toLocaleString() }} ·
                     {{ v.verified ? '已核验' : '待核验' }}
                   </div>
                 </div>
                 <button
                   type="button"
-                  class="row-icon-btn danger"
-                  style="width: 20px; height: 20px"
+                  class="row-icon-btn danger mini-row-icon"
                   title="移除该回单记录"
                   aria-label="移除该回单记录"
                   @click="confirmRemoveLegacyReceipt(pay, vIdx, v.name)"
@@ -4026,14 +3854,11 @@ function submitPaymentRecord(batchId: string): void {
               </div>
 
               <!-- Inline Attach Bar inside Zone 4 -->
-              <div
-                style="margin-top: 4px; padding-top: 7px; border-top: 1px dashed var(--border-hairline); display: flex; flex-direction: column; gap: 5px"
-              >
-                <div style="display: flex; gap: 5px; align-items: center">
+              <div class="zone-attach-bar">
+                <div class="zone-attach-pick-row">
                   <select
                     :value="getBatchAttCategory(pay.id)"
-                    class="mini-select"
-                    style="height: 25px; font-size: 11px; flex: 1; min-width: 0"
+                    class="mini-select zone-attach-select"
                     aria-label="选择材料类别"
                     @change="setBatchAttCategory(pay.id, ($event.target as HTMLSelectElement).value)"
                   >
@@ -4043,8 +3868,7 @@ function submitPaymentRecord(batchId: string): void {
                   </select>
                   <button
                     type="button"
-                    class="btn-secondary"
-                    style="height: 25px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary zone-attach-btn"
                     @click="handleSelectBatchAttachments(pay.id)"
                   >
                     <Paperclip :size="11" />
@@ -4052,20 +3876,18 @@ function submitPaymentRecord(batchId: string): void {
                   </button>
                 </div>
                 <form
-                  style="display: flex; gap: 5px"
+                  class="zone-inline-form zone-inline-form--flush"
                   @submit.prevent="submitManualBatchAttachment(pay.id)"
                 >
                   <input
                     v-model="batchAttDrafts[pay.id]"
                     type="text"
-                    class="mini-input mono"
-                    style="flex: 1; height: 25px; font-size: 11px; min-width: 0"
+                    class="mini-input mono zone-inline-input"
                     placeholder="或手动输入文件名 / 发票号..."
                   />
                   <button
                     type="submit"
-                    class="btn-secondary"
-                    style="height: 25px; font-size: 11px; padding: 0 8px"
+                    class="btn-secondary zone-attach-btn"
                     :disabled="!(batchAttDrafts[pay.id] || '').trim()"
                   >
                     关联
@@ -4089,31 +3911,28 @@ function submitPaymentRecord(batchId: string): void {
       @keydown.esc.prevent="closeEditContractModal"
     >
       <form
-        class="action-modal-card"
-        style="width: min(560px, 92vw); display: flex; flex-direction: column; gap: 12px"
+        class="action-modal-card modal-md"
         @submit.prevent="submitEditContract"
       >
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-            <div style="font-size: 14px; font-weight: 680; color: var(--text-primary)">
+        <div class="modal-head">
+          <div class="inline-row">
+            <div class="modal-title">
               编辑合同基础信息
             </div>
             <span v-if="hasRestoredEditDraft" class="pill accent">已恢复未提交草稿</span>
           </div>
-          <div style="display: inline-flex; align-items: center; gap: 6px">
+          <div class="inline-row--tight">
             <button
               v-if="isEditContractDirty || hasRestoredEditDraft"
               type="button"
-              class="text-btn"
-              style="color: var(--text-muted)"
+              class="text-btn muted-text-btn"
               @click="restoreEditContractBaseline"
             >
               还原原值
             </button>
             <button
               type="button"
-              class="icon-btn"
-              style="width: 26px; height: 26px"
+              class="icon-btn modal-close-btn"
               aria-label="关闭弹窗"
               @click="closeEditContractModal"
             >
@@ -4124,7 +3943,7 @@ function submitPaymentRecord(batchId: string): void {
 
         <div class="field-group">
           <label class="field-label">合同方向</label>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="inline-row">
             <div class="seg-group" role="group" aria-label="编辑合同收付方向">
               <button
                 type="button"
@@ -4234,7 +4053,7 @@ function submitPaymentRecord(batchId: string): void {
           />
         </div>
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px">
+        <div class="form-footer-actions">
           <button type="button" class="btn-secondary" @click="closeEditContractModal">
             取消
           </button>
@@ -4256,18 +4075,16 @@ function submitPaymentRecord(batchId: string): void {
       @keydown.esc.prevent="requestCloseEditModuleModal"
     >
       <form
-        class="action-modal-card"
-        style="width: min(540px, 92vw); display: flex; flex-direction: column; gap: 12px"
+        class="action-modal-card modal-sm-md"
         @submit.prevent="submitEditModule"
       >
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <div style="font-size: 14px; font-weight: 680; color: var(--text-primary)">
+        <div class="modal-head">
+          <div class="modal-title">
             编辑合同功能模块
           </div>
           <button
             type="button"
-            class="icon-btn"
-            style="width: 26px; height: 26px"
+            class="icon-btn modal-close-btn"
             aria-label="关闭弹窗"
             @click="requestCloseEditModuleModal"
           >
@@ -4314,7 +4131,7 @@ function submitPaymentRecord(batchId: string): void {
 
         <div class="field-group">
           <label class="field-label">合同范围</label>
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <div class="inline-row">
             <div class="seg-group" role="group" aria-label="编辑功能模块合同范围">
               <button
                 type="button"
@@ -4350,7 +4167,7 @@ function submitPaymentRecord(batchId: string): void {
           />
         </div>
 
-        <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px">
+        <div class="form-footer-actions">
           <button type="button" class="btn-secondary" @click="requestCloseEditModuleModal">
             取消
           </button>
@@ -4372,21 +4189,19 @@ function submitPaymentRecord(batchId: string): void {
       @keydown.esc.prevent="requestCloseBatchModuleModal"
     >
       <form
-        class="action-modal-card"
-        style="width: min(760px, 94vw); display: flex; flex-direction: column; gap: 11px"
+        class="action-modal-card modal-xl"
         @submit.prevent="submitBatchImportModules"
       >
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <FileSpreadsheet :size="16" style="color: var(--accent)" />
-            <span style="font-size: 14px; font-weight: 680; color: var(--text-primary)">
+        <div class="modal-head">
+          <div class="inline-row">
+            <FileSpreadsheet :size="16" class="batch-modal-icon" />
+            <span class="modal-title">
               Excel 导入与批量编辑功能模块
             </span>
           </div>
           <button
             type="button"
-            class="icon-btn"
-            style="width: 26px; height: 26px"
+            class="icon-btn modal-close-btn"
             aria-label="关闭弹窗"
             @click="requestCloseBatchModuleModal"
           >
@@ -4394,35 +4209,31 @@ function submitPaymentRecord(batchId: string): void {
           </button>
         </div>
 
-        <div
-          class="section-block"
-          style="margin: 0; font-size: 11.5px; color: var(--text-secondary); line-height: 1.6"
-        >
+        <div class="section-block batch-guide-box">
           <div>
             <strong>1. 现有合同功能清单 Excel 表：</strong>
             <code>序号 | 一级模块 | 二级模块 | 三级模块 | 需求内容/功能描述 | 合同内外 | 备注</code>
-            <span style="color: var(--text-muted)">（支持合并单元格留空自动继承上级、支持描述内多行换行）</span>
+            <span class="muted-text">（支持合并单元格留空自动继承上级、支持描述内多行换行）</span>
           </div>
-          <div style="margin-top: 2px">
+          <div class="batch-guide-sub">
             <strong>2. 编码层级表：</strong>
             <code>模块编码 | 模块名称 | 上级模块编码 | 合同范围 | 说明</code>
-            <span style="color: var(--text-muted)">（可直接导入 <code>.xlsx</code> 或从 Excel/WPS 复制粘贴）</span>
+            <span class="muted-text">（可直接导入 <code>.xlsx</code> 或从 Excel/WPS 复制粘贴）</span>
           </div>
         </div>
 
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap">
-          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
+        <div class="batch-toolbar">
+          <div class="module-toolbar">
             <input
               ref="batchFileInputRef"
               type="file"
               accept=".xlsx,.csv,.tsv,.txt"
-              style="display: none"
+              class="hidden"
               @change="handleBatchFileSelected"
             />
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-secondary ctrl-sm"
               @click="triggerBatchFilePicker"
             >
               <Upload :size="12" />
@@ -4430,24 +4241,21 @@ function submitPaymentRecord(batchId: string): void {
             </button>
             <button
               type="button"
-              class="btn-secondary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-secondary ctrl-sm"
               @click="prefillCurrentModulesTsv"
             >
               预填当前模块清单 (TSV)
             </button>
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-ghost ctrl-sm"
               @click="fillSampleHierarchyModulesTsv"
             >
               示例：多级功能清单
             </button>
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-ghost ctrl-sm"
               @click="fillSampleModulesTsv"
             >
               示例：编码层级表
@@ -4456,8 +4264,7 @@ function submitPaymentRecord(batchId: string): void {
           <button
             v-if="batchModuleText.trim()"
             type="button"
-            class="text-btn"
-            style="color: var(--text-muted)"
+            class="text-btn muted-text-btn"
             @click="batchModuleText = ''"
           >
             清空文本
@@ -4467,9 +4274,8 @@ function submitPaymentRecord(batchId: string): void {
         <div class="field-group">
           <textarea
             v-model="batchModuleText"
-            class="field-textarea mono"
+            class="field-textarea mono batch-textarea"
             rows="10"
-            style="font-size: 12px; line-height: 1.5; resize: vertical"
             placeholder="可点击上方「选择 Excel (.xlsx) / CSV 文件」直接导入工作簿，或从 Excel 复制多行粘贴到此..."
             aria-label="批量功能模块文本"
           />
@@ -4479,20 +4285,12 @@ function submitPaymentRecord(batchId: string): void {
           v-if="ambiguousMappingItems.length > 0"
           role="region"
           aria-label="数字编码模块映射确认"
-          style="
-            padding: 10px 12px;
-            border-radius: var(--radius-sm);
-            background: var(--warn-soft, var(--bg-surface-2));
-            border: 1px solid var(--warn);
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-          "
+          class="batch-ambiguous-box"
         >
-          <div style="font-size: 12px; font-weight: 650; color: var(--warn)">
+          <div class="batch-ambiguous-title">
             检测到纯数字编码同时发生多模块重排/删行与改名，请确认以下导入行对应的原模块归属：
           </div>
-          <div class="dense-table-wrap" style="max-height: 200px; overflow-y: auto; background: var(--bg-surface)">
+          <div class="dense-table-wrap batch-ambiguous-table-wrap">
             <table class="dense-table">
               <thead>
                 <tr>
@@ -4503,18 +4301,17 @@ function submitPaymentRecord(batchId: string): void {
               <tbody>
                 <tr v-for="amb in ambiguousMappingItems" :key="amb.draftIndex">
                   <td class="cell-wrap">
-                    <span class="pill slate pill-square mono" style="margin-right: 6px">
+                    <span class="pill slate pill-square mono batch-ambiguous-code">
                       {{ amb.code }}
                     </span>
-                    <span style="font-weight: 600; color: var(--text-primary)">
+                    <span class="batch-ambiguous-name">
                       {{ amb.draftPath || amb.name }}
                     </span>
                   </td>
                   <td>
                     <select
                       v-model="selectedAmbiguousMap[amb.draftIndex]"
-                      class="mini-select"
-                      style="width: 100%; height: 27px; font-size: 11.5px"
+                      class="mini-select batch-ambiguous-select"
                       :aria-label="`选择模块 ${amb.code} ${amb.name} 的映射归属`"
                     >
                       <option value="__NEW__">作为全新模块（分配新模块 ID）</option>
@@ -4533,23 +4330,21 @@ function submitPaymentRecord(batchId: string): void {
           </div>
           <div
             v-if="ambiguousDuplicateTargetIds.size > 0"
-            style="font-size: 11.5px; color: var(--danger); font-weight: 550"
+            class="batch-ambiguous-error"
           >
             不能将多个导入模块映射到同一个原模块，请调整重复项后再确认。
           </div>
-          <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+          <div class="inline-actions-end">
             <button
               type="button"
-              class="btn-ghost"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-ghost ctrl-sm"
               @click="ambiguousMappingItems = []; selectedAmbiguousMap = {}"
             >
               重新编辑文本
             </button>
             <button
               type="button"
-              class="btn-primary"
-              style="height: 27px; font-size: 11.5px"
+              class="btn-primary ctrl-sm"
               :disabled="!canConfirmAmbiguousMapping"
               @click="confirmAmbiguousMappingImport"
             >
@@ -4559,17 +4354,7 @@ function submitPaymentRecord(batchId: string): void {
           </div>
         </div>
 
-        <div
-          style="
-            padding: 8px 10px;
-            border-radius: var(--radius-sm);
-            background: var(--bg-surface-2);
-            border: 1px solid var(--border-hairline);
-            font-size: 11px;
-            color: var(--text-secondary);
-            line-height: 1.55;
-          "
-        >
+        <div class="batch-mode-note">
           <div>
             <strong>增量合并：</strong>保留现有全部模块，仅新增或更新编码相同的模块；
           </div>
@@ -4578,8 +4363,8 @@ function submitPaymentRecord(batchId: string): void {
           </div>
         </div>
 
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+        <div class="batch-footer">
+          <div class="inline-row">
             <span class="field-label">导入模式：</span>
             <div class="seg-group" role="group" aria-label="选择导入模式">
               <button
@@ -4607,7 +4392,7 @@ function submitPaymentRecord(batchId: string): void {
             </span>
           </div>
 
-          <div style="display: flex; align-items: center; gap: 8px">
+          <div class="inline-actions-end">
             <button
               type="button"
               class="btn-secondary"
@@ -4632,3 +4417,1328 @@ function submitPaymentRecord(batchId: string): void {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* ==========================================================================
+   ContractsView Scoped Styles
+   ========================================================================== */
+
+/* Shared Micro-Layout Utilities */
+.panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel-stack--tight {
+  gap: 9px;
+}
+
+.panel-stack--clauses {
+  gap: 11px;
+}
+
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inline-row--wide {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.inline-row--header {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.inline-row--tight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-row--sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inline-actions-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.form-end-actions {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.form-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.muted-text {
+  color: var(--text-muted);
+}
+
+.muted-text-btn {
+  color: var(--text-muted);
+}
+
+.danger-text-btn {
+  color: var(--danger);
+}
+
+.muted-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ctrl-sm {
+  height: 27px;
+  font-size: 11.5px;
+  padding: 0 9px;
+}
+
+.mini-row-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.att-row-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.panel-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.panel-form-btn {
+  height: 28px;
+  font-size: 11.5px;
+  padding: 0 10px;
+}
+
+/* Empty State Panels */
+.empty-panel-body {
+  padding: 44px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.empty-panel-body--medium {
+  padding: 32px 20px;
+}
+
+.empty-panel-body--compact {
+  padding: 26px 20px;
+  gap: 8px;
+}
+
+.empty-panel-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.empty-panel-title--md {
+  font-size: 13.5px;
+}
+
+.empty-panel-title--sm {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.empty-panel-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 480px;
+  line-height: 1.5;
+}
+
+.empty-panel-desc--wide {
+  max-width: 520px;
+}
+
+.empty-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+/* Active Contract Header, Sub-Tabs & Signal Strip */
+.contract-header-card {
+  margin-bottom: 10px;
+}
+
+.contract-header-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.contract-header-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.contract-header-name {
+  font-size: 14.5px;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.contract-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.contract-subtabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.signal-code-val {
+  font-size: 15px;
+}
+
+.signal-unit {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.signal-val.is-positive {
+  color: var(--ok);
+}
+
+/* Functional Modules Tree & Inline Creation / Quick WorkItem */
+.module-panel-card {
+  margin-bottom: 14px;
+}
+
+.module-panel-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.module-panel-title {
+  flex-wrap: wrap;
+}
+
+.module-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.module-add-bar {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.module-code-input {
+  flex: 0 0 124px;
+  min-width: 118px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.module-name-input {
+  flex: 1.4 1 200px;
+  min-width: 180px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.module-scope-select {
+  height: 28px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.module-desc-input {
+  flex: 1 1 170px;
+  min-width: 150px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.module-bar-btn {
+  height: 28px;
+  font-size: 11.5px;
+  padding: 0 10px;
+}
+
+.module-row {
+  cursor: default;
+}
+
+.module-tree-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.module-collapse-btn {
+  width: 18px;
+  height: 18px;
+}
+
+.module-collapse-spacer {
+  display: inline-block;
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.module-code-pill {
+  font-size: 10.5px;
+}
+
+.module-node-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.module-child-count {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.module-tree-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.module-link-toggle {
+  height: auto;
+  min-height: 24px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  gap: 5px;
+  flex-wrap: wrap;
+  text-align: left;
+  color: var(--text-muted);
+}
+
+.module-link-toggle.has-links {
+  color: var(--accent);
+}
+
+.module-link-icon {
+  flex-shrink: 0;
+}
+
+.module-link-summary {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.module-link-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.module-link-pill {
+  font-size: 10.5px;
+  padding: 1px 5px;
+}
+
+.module-link-direct {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.module-hours-cell {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.module-hours-primary {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.module-hours-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.module-hours-val {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.module-hours-val.has-hours {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.module-actions-th,
+.module-actions-td {
+  text-align: right;
+}
+
+.module-actions-td {
+  white-space: normal;
+}
+
+.module-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mod-action-btn {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 7px;
+}
+
+.module-subrow-td {
+  padding: 8px 12px;
+}
+
+.module-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.module-quick-title {
+  flex: 1.5 1 220px;
+  min-width: 200px;
+}
+
+.module-quick-title :deep(.mention-editor__input.mini-input[rows="1"]) {
+  min-height: 28px;
+  font-size: 12px;
+}
+
+.module-quick-owner {
+  flex: 0 1 150px;
+  min-width: 130px;
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.module-quick-date {
+  flex: 0 0 144px;
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.module-linked-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.module-linked-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.module-linked-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.module-item-chip {
+  gap: 5px;
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.module-item-chip-type {
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.module-chip-meta {
+  opacity: 0.75;
+}
+
+.module-chip-hours {
+  opacity: 0.85;
+}
+
+.chip-remove-btn {
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 2px;
+  color: inherit;
+  opacity: 0.8;
+}
+
+.chip-remove-btn--tight {
+  padding: 0 1px;
+  opacity: 0.78;
+}
+
+.module-link-select {
+  height: 27px;
+  font-size: 11.5px;
+  max-width: 380px;
+}
+
+/* Two-Column Execution Teams & Main Attachments */
+.contract-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+@container main-canvas (max-width: 980px) {
+  .contract-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 980px) {
+  .contract-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+.two-col-panel {
+  margin-bottom: 0;
+}
+
+.team-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.team-chip-row {
+  padding: 5px 8px;
+  gap: 7px;
+  align-items: center;
+}
+
+.team-lead-text {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.team-scope-text {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.team-name-input {
+  flex: 1 1 150px;
+  min-width: 140px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.team-scope-input {
+  flex: 1.4 1 160px;
+  min-width: 140px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.team-lead-select {
+  flex: 0 1 144px;
+  min-width: 128px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.att-row {
+  padding: 5px 8px;
+  gap: 7px;
+}
+
+.att-file-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.att-file-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.att-date-text {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.att-cat-select {
+  height: 28px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.att-name-input {
+  flex: 1 1 160px;
+  min-width: 140px;
+  height: 28px;
+  font-size: 12px;
+}
+
+/* Core Clauses & Fulfillment Linkage */
+.clause-no-input {
+  flex: 0 0 148px;
+  min-width: 132px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.clause-title-input {
+  flex: 1 1 200px;
+  min-width: 180px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.clause-empty-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.clause-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 10px;
+}
+
+.clause-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clause-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.clause-edit-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.clause-edit-no {
+  flex: 0 0 132px;
+  min-width: 128px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.clause-edit-title {
+  flex: 1 1 160px;
+  min-width: 140px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.clause-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.clause-edit-btn {
+  height: 25px;
+  font-size: 11.5px;
+  padding: 0 9px;
+}
+
+.clause-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.clause-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.clause-linked-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.clause-card-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.clause-chips {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.clause-item-chip {
+  gap: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.clause-no-items {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.clause-link-footer {
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.clause-link-select {
+  width: 100%;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+/* Payment Installments & Strict 4-Zone Stage Cards */
+.batch-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-tabs-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.batch-team-input {
+  max-width: 260px;
+}
+
+.batch-team-presets {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.batch-team-preset-btn {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.payment-stage-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.payment-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 13px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.stage-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stage-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.stage-amount {
+  font-weight: 650;
+}
+
+.stage-delete-btn {
+  height: 24px;
+  font-size: 11px;
+  padding: 0 7px;
+  color: var(--danger);
+}
+
+.payment-4zone {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: -1px;
+}
+
+.payment-zone {
+  padding: 11px 12px;
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.payment-zone:nth-child(4n) {
+  border-right: none;
+}
+
+@container main-canvas (max-width: 980px) {
+  .payment-4zone {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .payment-zone:nth-child(2n) {
+    border-right: none;
+  }
+}
+
+@container main-canvas (max-width: 680px) {
+  .payment-4zone {
+    grid-template-columns: 1fr;
+  }
+  .payment-zone {
+    border-right: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .payment-4zone {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .payment-zone:nth-child(2n) {
+    border-right: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .payment-4zone {
+    grid-template-columns: 1fr;
+  }
+  .payment-zone {
+    border-right: none;
+  }
+}
+
+.zone-title {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.zone-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.zone-empty-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.zone-check-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.zone-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+}
+
+.zone-checkbox {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.zone-check-text {
+  word-break: break-word;
+  color: var(--text-muted);
+}
+
+.zone-check-text--cond {
+  color: var(--text-secondary);
+}
+
+.zone-check-text.is-done {
+  color: var(--text-primary);
+}
+
+.zone-cond-badge {
+  margin-top: 2px;
+}
+
+.zone-inline-form {
+  display: flex;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.zone-inline-form--spaced {
+  margin-top: 4px;
+}
+
+.zone-inline-form--flush {
+  margin-top: 0;
+}
+
+.zone-inline-input {
+  flex: 1;
+  height: 26px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.zone-inline-btn {
+  height: 26px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+.zone-sub-section {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.zone-sub-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.zone-tx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.zone-tx-card {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+}
+
+.zone-tx-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.zone-tx-date {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.zone-tx-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.zone-tx-amount {
+  color: var(--ok);
+}
+
+.zone-tx-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.zone-tx-balance {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.zone-tx-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.zone-tx-toggle-wrap {
+  margin-top: 8px;
+}
+
+.zone-tx-toggle-btn {
+  height: 26px;
+  font-size: 11px;
+  width: 100%;
+}
+
+.tx-form {
+  margin-top: 7px;
+  padding: 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tx-form-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tx-form-half {
+  flex: 1 1 110px;
+  height: 26px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.tx-form-input {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.tx-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.tx-form-btn {
+  height: 24px;
+  font-size: 11px;
+}
+
+.zone-source-row {
+  padding: 5px 7px;
+  gap: 6px;
+  background: var(--bg-surface-2);
+  border-color: var(--border-hairline);
+}
+
+.zone-source-row--receipt {
+  align-items: flex-start;
+}
+
+.zone-source-row.is-verified {
+  background: var(--ok-soft);
+  border-color: transparent;
+}
+
+.zone-source-check {
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.zone-source-check--top {
+  margin-top: 2px;
+}
+
+.zone-att-btn {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.zone-att-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.zone-att-name.is-verified {
+  color: var(--ok);
+}
+
+.zone-receipt-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.zone-receipt-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.zone-receipt-title {
+  font-weight: 600;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.zone-receipt-title.is-verified {
+  color: var(--ok);
+}
+
+.zone-receipt-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.zone-attach-bar {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.zone-attach-pick-row {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.zone-attach-select {
+  height: 26px;
+  font-size: 11px;
+  flex: 1;
+  min-width: 0;
+}
+
+.zone-attach-btn {
+  height: 26px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+/* Modals & Batch Import Wide Modal */
+.modal-md {
+  width: min(560px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-sm-md {
+  width: min(540px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-xl {
+  width: min(860px, 94vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-title {
+  font-size: 14px;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.modal-close-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.batch-modal-icon {
+  color: var(--accent);
+}
+
+.batch-guide-box {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.batch-guide-sub {
+  margin-top: 2px;
+}
+
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-textarea {
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.batch-ambiguous-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft, var(--bg-surface-2));
+  border: 1px solid var(--warn);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-ambiguous-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--warn);
+}
+
+.batch-ambiguous-table-wrap {
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-surface);
+}
+
+.batch-ambiguous-code {
+  margin-right: 6px;
+}
+
+.batch-ambiguous-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-ambiguous-select {
+  width: 100%;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.batch-ambiguous-error {
+  font-size: 11.5px;
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.batch-mode-note {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.batch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+</style>

@@ -14,7 +14,7 @@ function openCreatedReport(id: string): void {
 
 <template>
   <div>
-    <div class="seg-group" style="margin-bottom: 12px" aria-label="报告视图">
+    <div class="seg-group reports-mode-switch" aria-label="报告视图">
       <button type="button" class="seg-btn" :class="{ active: !showStatistics }" @click="showStatistics = false">报告编辑</button>
       <button type="button" class="seg-btn" :class="{ active: showStatistics }" @click="showStatistics = true">周期统计</button>
     </div>
@@ -22,3 +22,9 @@ function openCreatedReport(id: string): void {
     <NotesView v-else reports :selected-report-id="selectedReportId" />
   </div>
 </template>
+
+<style scoped>
+.reports-mode-switch {
+  margin-bottom: 12px;
+}
+</style>

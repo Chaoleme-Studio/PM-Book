@@ -14,7 +14,7 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
   for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? browser : browser[key] });
   let server; let app; let store;
   try {
-    const { parse, compileScript, compileTemplate } = require('vue/compiler-sfc');
+    const { parse, compileScript, compileTemplate, compileStyle } = require('vue/compiler-sfc');
     const ts = require('typescript');
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
@@ -23,11 +23,21 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
     const loadComponent = async (file) => {
       const source = fs.readFileSync(path.resolve(file), 'utf8');
       const descriptor = parse(source).descriptor;
-      const bindings = compileScript(descriptor, { id: file }).bindings;
-      const compiled = compileTemplate({ source: descriptor.template.content, filename: file, id: file, compilerOptions: { mode: 'function', bindingMetadata: bindings } });
+      const scopeId = `data-v-${Buffer.from(file).toString('hex').slice(0, 8)}`;
+      const hasScoped = descriptor.styles.some((s) => s.scoped);
+      const bindings = compileScript(descriptor, { id: scopeId }).bindings;
+      const compiled = compileTemplate({ source: descriptor.template.content, filename: file, id: scopeId, compilerOptions: { mode: 'function', bindingMetadata: bindings } });
       assert.deepEqual(compiled.errors, []);
+      for (const styleBlock of descriptor.styles) {
+        const compiledStyle = compileStyle({ source: styleBlock.content, filename: file, id: scopeId, scoped: Boolean(styleBlock.scoped) });
+        assert.deepEqual(compiledStyle.errors, []);
+        const styleEl = browser.document.createElement('style');
+        styleEl.textContent = compiledStyle.code;
+        browser.document.head.append(styleEl);
+      }
       const component = (await server.ssrLoadModule(`/${file}`)).default;
       component.render = new Function('Vue', ts.transpileModule(compiled.code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(vue);
+      if (hasScoped) component.__scopeId = scopeId;
       return component;
     };
     await loadComponent('src/components/MentionEditor.vue');
@@ -76,8 +86,8 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
     project.name = longProjectName;
     await choose(projectFilter, project.id);
     assert.equal(projectFilter.title, longProjectName, '收缩后仍可查看完整项目名称');
-    assert.match(projectFilter.style.maxWidth, /280px/);
-    assert.match(personFilter.style.maxWidth, /200px/);
+    assert.match(browser.getComputedStyle(projectFilter).maxWidth, /280px/);
+    assert.match(browser.getComputedStyle(personFilter).maxWidth, /200px/);
     assert.equal([...projectFilter.options].find((option) => option.value === project.id).textContent.trim(), longProjectName);
     await choose(projectFilter, '');
     project.name = originalProjectName;
@@ -160,8 +170,8 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
     const oldRow = [...target.querySelectorAll('.source-row')].find((entry) => entry.textContent.includes('仅有原场次的历史记录'));
     assert.ok(oldRow.textContent.includes(`${longHistoricalTitle}（已删除）`));
     const oldMeetingTag = [...oldRow.querySelectorAll('.pill')].find((tag) => tag.textContent.includes(longHistoricalTitle));
-    assert.equal(oldMeetingTag.style.whiteSpace, 'normal', '窄侧栏里的历史会议名称可换行');
-    assert.equal(oldMeetingTag.style.overflowWrap, 'anywhere');
+    assert.equal(browser.getComputedStyle(oldMeetingTag).whiteSpace, 'normal', '窄侧栏里的历史会议名称可换行');
+    assert.equal(browser.getComputedStyle(oldMeetingTag).overflowWrap, 'anywhere');
     assert.match(oldRow.textContent, /原场次\s*2028-01-25/);
     store.worklogs = store.worklogs.filter((log) => log.id !== 'WL-OLD-MEETING');
     store.meetings = savedMeetings;

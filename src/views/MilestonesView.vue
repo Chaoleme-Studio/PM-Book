@@ -561,13 +561,18 @@ async function copyCliCommand(): Promise<void> {
           <button type="button" class="seg-btn" :class="{ active: viewMode === 'project' }" @click="viewMode = 'project'">项目里程碑</button>
           <button type="button" class="seg-btn" :class="{ active: viewMode === 'contract' }" @click="viewMode = 'contract'">合同功能时间轴</button>
         </div>
-        <div style="position: relative; display: inline-flex; align-items: center">
-          <Search :size="13" style="position: absolute; left: 8px; color: var(--text-muted); pointer-events: none" />
+      </div>
+    </div>
+
+    <!-- Filter Bar -->
+    <div class="view-filter-bar">
+      <div class="filter-group ms-filter-group">
+        <div class="filter-search-wrap">
+          <Search :size="13" class="filter-search-icon" />
           <input
             v-model="searchQuery"
             type="text"
-            class="mini-input"
-            style="width: 190px; padding-left: 26px"
+            class="mini-input filter-search-input"
             placeholder="检索阶段 / 标题 / 交付物..."
           />
         </div>
@@ -589,9 +594,7 @@ async function copyCliCommand(): Promise<void> {
     </div>
 
     <!-- Status Filter Strip -->
-    <div
-      style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap"
-    >
+    <div class="ms-status-strip">
       <div class="seg-group" role="tablist" aria-label="里程碑状态筛选">
         <button
           type="button"
@@ -614,23 +617,10 @@ async function copyCliCommand(): Promise<void> {
       </div>
 
       <!-- Helpful AI Batch CLI Tip -->
-      <div
-        style="
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-          padding: 4px 9px;
-          border-radius: var(--radius-sm);
-          background: var(--bg-surface-2);
-          border: 1px solid var(--border-hairline);
-          font-size: 11.5px;
-          color: var(--text-secondary);
-          max-width: 100%;
-        "
-      >
-        <Terminal :size="13" style="color: var(--accent); flex-shrink: 0" />
+      <div class="cli-tip-box">
+        <Terminal :size="13" class="accent-icon" />
         <span>AI 可从 Excel 批量导入：</span>
-        <code class="mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+        <code class="mono cli-tip-code">
           {{ cliExampleCmd }}
         </code>
         <button
@@ -649,103 +639,99 @@ async function copyCliCommand(): Promise<void> {
     <form class="panel-card" @submit.prevent="submitCreate">
       <div class="panel-head">
         <div class="panel-title">
-          <Plus :size="14" style="color: var(--accent)" />
+          <Plus :size="14" class="accent-icon" />
           <span>快速新增里程碑节点</span>
         </div>
-        <span style="font-size: 11px; color: var(--text-muted)">
+        <span class="panel-head-hint">
           创建后自动按目标日期归入对应项目阶段时间轴
         </span>
       </div>
-      <div
-        class="panel-body padded"
-        style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center"
-      >
-        <select v-model="newProjectId" class="mini-select" style="width: 165px" aria-label="归属项目">
-          <option v-if="newProjectOptions.length === 0" value="">暂无项目</option>
-          <option v-for="p in newProjectOptions" :key="p.id" :value="p.id">
-            {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
-          </option>
-        </select>
-        <select v-model="newContractId" class="mini-select" aria-label="关联合同（可选）">
-          <option value="">项目级里程碑</option>
-          <option v-for="contract in contractsForProject(newProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
-        </select>
-        <select v-if="newContractId" v-model="newModuleId" class="mini-select" aria-label="关联功能模块（可选）">
-          <option value="">合同整体</option>
-          <option v-for="module in modulesForContract(newContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
-        </select>
+      <div class="panel-body padded ms-create-body">
+        <div class="ms-create-meta">
+          <select v-model="newProjectId" class="mini-select ms-create-project" aria-label="归属项目">
+            <option v-if="newProjectOptions.length === 0" value="">暂无项目</option>
+            <option v-for="p in newProjectOptions" :key="p.id" :value="p.id">
+              {{ p.id }} · {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+            </option>
+          </select>
+          <select v-model="newContractId" class="mini-select ms-create-contract" aria-label="关联合同（可选）">
+            <option value="">项目级里程碑</option>
+            <option v-for="contract in contractsForProject(newProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
+          </select>
+          <select v-if="newContractId" v-model="newModuleId" class="mini-select ms-create-module" aria-label="关联功能模块（可选）">
+            <option value="">合同整体</option>
+            <option v-for="module in modulesForContract(newContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
+          </select>
 
-        <input
-          v-model="newPhase"
-          type="text"
-          list="milestone-phase-presets"
-          class="mini-input"
-          style="width: 120px"
-          placeholder="阶段 (如 UAT)"
-          aria-label="项目阶段"
-        />
-        <datalist id="milestone-phase-presets">
-          <option v-for="ph in PHASE_PRESETS" :key="ph" :value="ph" />
-        </datalist>
+          <input
+            v-model="newPhase"
+            type="text"
+            list="milestone-phase-presets"
+            class="mini-input ms-create-phase"
+            placeholder="阶段 (如 UAT)"
+            aria-label="项目阶段"
+          />
+          <datalist id="milestone-phase-presets">
+            <option v-for="ph in PHASE_PRESETS" :key="ph" :value="ph" />
+          </datalist>
 
-        <input
-          v-model="newTitle"
-          type="text"
-          class="mini-input"
-          style="flex: 1.4; min-width: 200px"
-          placeholder="里程碑名称（如：完成全量UAT签字与二期初验）*"
-          aria-label="里程碑名称"
-        />
+          <input
+            v-model="newTargetDate"
+            type="date"
+            class="mini-input mono tabular ms-create-date"
+            aria-label="目标日期"
+          />
 
-        <input
-          v-model="newTargetDate"
-          type="date"
-          class="mini-input mono tabular"
-          style="width: 134px"
-          aria-label="目标日期"
-        />
+          <select v-model="newOwnerId" class="mini-select ms-create-owner" aria-label="责任人">
+            <option v-for="u in store.activePeople" :key="u.id" :value="u.id">
+              {{ u.name }}
+            </option>
+          </select>
+        </div>
 
-        <select v-model="newOwnerId" class="mini-select" style="width: 108px" aria-label="责任人">
-          <option v-for="u in store.activePeople" :key="u.id" :value="u.id">
-            {{ u.name }}
-          </option>
-        </select>
+        <div class="ms-create-main">
+          <input
+            v-model="newTitle"
+            type="text"
+            class="mini-input ms-create-title"
+            placeholder="里程碑名称（如：完成全量UAT签字与二期初验）*"
+            aria-label="里程碑名称"
+          />
 
-        <input
-          v-model="newDeliverables"
-          type="text"
-          class="mini-input"
-          style="flex: 1; min-width: 170px"
-          placeholder="核心交付物（可选，如：初验报告、测试报告）"
-          aria-label="交付物"
-        />
+          <input
+            v-model="newDeliverables"
+            type="text"
+            class="mini-input ms-create-deliverables"
+            placeholder="核心交付物（可选，如：初验报告、测试报告）"
+            aria-label="交付物"
+          />
 
-        <input
-          v-model="newNote"
-          type="text"
-          class="mini-input"
-          style="flex: 0.9; min-width: 140px"
-          placeholder="备注/关联条款（可选）"
-          aria-label="备注"
-        />
+          <input
+            v-model="newNote"
+            type="text"
+            class="mini-input ms-create-note"
+            placeholder="备注/关联条款（可选）"
+            aria-label="备注"
+          />
 
-        <button type="submit" class="btn-primary" :disabled="!canCreate">
-          <Flag :size="13" />
-          <span>创建里程碑</span>
-        </button>
+          <button type="submit" class="btn-primary" :disabled="!canCreate">
+            <Flag :size="13" />
+            <span>创建里程碑</span>
+          </button>
+        </div>
       </div>
     </form>
 
     <!-- PPT-Style Executive Horizontal Milestone Roadmap (No Repetitive Boxes) -->
-    <div v-if="viewMode === 'project' && timelineGroups.length > 0" style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px">
-      <div v-for="grp in timelineGroups" :key="grp.projectId" class="panel-card" style="margin-bottom: 0">
+    <div v-if="viewMode === 'project' && timelineGroups.length > 0" class="ms-roadmap-list">
+      <div v-for="grp in timelineGroups" :key="grp.projectId" class="panel-card ms-roadmap-card">
         <div class="panel-head">
           <div class="panel-title">
             <span class="tab-proj-dot" :style="{ background: grp.projectColor }" />
             <span>{{ grp.projectName }}</span>
             <span class="pill slate pill-square">{{ grp.projectPhase }}</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 10px">
+          <div class="ms-roadmap-actions">
             <div class="ppt-progress-wrap">
               <div class="ppt-progress-bar">
                 <div
@@ -756,7 +742,7 @@ async function copyCliCommand(): Promise<void> {
                   }"
                 />
               </div>
-              <span class="mono tabular" style="font-size: 11px; color: var(--text-muted)">
+              <span class="mono tabular ms-progress-text">
                 {{ grp.completedCount }}/{{ grp.items.length }} ·
                 {{ grp.items.length ? Math.round((grp.completedCount / grp.items.length) * 100) : 0 }}%
               </span>
@@ -772,7 +758,7 @@ async function copyCliCommand(): Promise<void> {
           </div>
         </div>
 
-        <div class="panel-body" style="padding: 14px 18px 16px">
+        <div class="panel-body ms-roadmap-body">
           <div class="ppt-roadmap-scroll">
             <div
               class="ppt-roadmap-stage"
@@ -896,10 +882,10 @@ async function copyCliCommand(): Promise<void> {
     <div class="panel-card">
       <div class="panel-head">
         <div class="panel-title">
-          <Flag :size="14" style="color: var(--accent)" />
+          <Flag :size="14" class="accent-icon" />
           <span>里程碑明细台账 ({{ filteredMilestones.length }} 条)</span>
         </div>
-        <span style="font-size: 11px; color: var(--text-muted)">
+        <span class="panel-head-hint">
           支持行内变更状态、快捷完工与全字段编辑
         </span>
       </div>
@@ -916,7 +902,7 @@ async function copyCliCommand(): Promise<void> {
               <th>状态 (可内联切换)</th>
               <th>责任人</th>
               <th class="cell-wrap">交付物与备注</th>
-              <th style="text-align: right">操作</th>
+              <th class="col-right">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -925,126 +911,180 @@ async function copyCliCommand(): Promise<void> {
                 v-for="ms in filteredMilestones"
                 :id="`ms-row-${ms.id}`"
                 :key="ms.id"
-                :style="
-                  editingId === ms.id || highlightedId === ms.id
-                    ? { background: 'var(--bg-active)', cursor: 'default' }
-                    : { cursor: 'default' }
-                "
+                :class="{
+                  'inline-edit-row': editingId === ms.id,
+                  'is-highlighted': highlightedId === ms.id && editingId !== ms.id,
+                  'ms-ledger-row': editingId !== ms.id,
+                }"
               >
-                <template v-if="editingId === ms.id">
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ ms.id }}</td>
-                  <td>
-                    <select v-model="editProjectId" class="mini-select" style="width: 130px; height: 25px; font-size: 11.5px">
-                      <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
-                        {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
-                      </option>
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      v-model="editPhase"
-                      type="text"
-                      list="milestone-phase-presets"
-                      class="mini-input"
-                      style="width: 96px; height: 25px; font-size: 11.5px"
-                    />
-                  </td>
-                  <td class="cell-wrap">
-                    <input
-                      v-model="editTitle"
-                      type="text"
-                      class="mini-input"
-                      style="width: 100%; height: 26px; font-size: 12px"
-                    />
-                    <select v-model="editContractId" class="mini-select" aria-label="修改关联合同" @change="editModuleId = ''">
-                      <option value="">项目级里程碑</option>
-                      <option v-for="contract in contractsForProject(editProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
-                    </select>
-                    <select v-if="editContractId" v-model="editModuleId" class="mini-select" aria-label="修改关联功能模块">
-                      <option value="">合同整体</option>
-                      <option v-for="module in modulesForContract(editContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
-                    </select>
-                  </td>
-                  <td>
-                    <div style="display: flex; flex-direction: column; gap: 4px">
-                      <input
-                        v-model="editTargetDate"
-                        type="date"
-                        class="mini-input mono tabular"
-                        style="width: 126px; height: 25px; font-size: 11.5px"
-                        title="目标日期"
-                        aria-label="目标日期"
-                      />
-                      <div style="display: flex; align-items: center; gap: 3px">
-                        <input
-                          v-model="editCompletedDate"
-                          type="date"
-                          class="mini-input mono"
-                          style="width: 126px; height: 24px; font-size: 11px"
-                          title="实际完成日期（选填）"
-                          aria-label="实际完成日期（选填）"
-                        />
-                        <button
-                          v-if="editCompletedDate"
-                          type="button"
-                          class="row-icon-btn"
-                          style="width: 20px; height: 20px"
-                          title="清空实际完成日期"
-                          aria-label="清空实际完成日期"
-                          @click="editCompletedDate = ''"
+                <td v-if="editingId === ms.id" colspan="9" class="inline-edit-cell">
+                  <div class="inline-edit-panel">
+                    <div class="inline-edit-head">
+                      <div class="inline-edit-title-group">
+                        <span class="mono pill slate pill-square">{{ ms.id }}</span>
+                        <span class="inline-edit-heading">编辑里程碑</span>
+                        <select
+                          v-model="editStatus"
+                          class="inline-status-select pill"
+                          :class="statusTone(editStatus)"
+                          aria-label="里程碑状态"
                         >
-                          <X :size="11" />
+                          <option v-for="st in MILESTONE_STATUSES" :key="st" :value="st">{{ st }}</option>
+                        </select>
+                      </div>
+                      <div class="inline-edit-actions">
+                        <button
+                          type="button"
+                          class="btn-primary btn-sm"
+                          title="保存修改"
+                          aria-label="保存修改"
+                          @click="saveEdit(ms.id)"
+                        >
+                          <Check :size="13" />
+                          <span>保存</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-secondary btn-sm"
+                          title="取消编辑"
+                          aria-label="取消编辑"
+                          @click="cancelEdit"
+                        >
+                          <X :size="13" />
+                          <span>取消</span>
                         </button>
                       </div>
                     </div>
-                  </td>
-                  <td>
-                    <select
-                      v-model="editStatus"
-                      class="inline-status-select pill"
-                      :class="statusTone(editStatus)"
+
+                    <div class="form-grid-3">
+                      <div class="field-group">
+                        <span class="field-label">归属项目</span>
+                        <select v-model="editProjectId" class="field-select" aria-label="归属项目">
+                          <option v-for="p in editProjectOptions" :key="p.id" :value="p.id">
+                            {{ p.name }}{{ p.archived ? ' (已归档)' : '' }}
+                          </option>
+                        </select>
+                      </div>
+                      <div class="field-group">
+                        <span class="field-label">阶段</span>
+                        <input
+                          v-model="editPhase"
+                          type="text"
+                          list="milestone-phase-presets"
+                          class="field-input"
+                          aria-label="阶段"
+                        />
+                      </div>
+                      <div class="field-group">
+                        <span class="field-label">责任人</span>
+                        <select v-model="editOwnerId" class="field-select" aria-label="责任人">
+                          <option v-for="u in editOwnerOptions" :key="u.id" :value="u.id">
+                            {{ u.name }}{{ u.archived ? ' (已停用)' : '' }}
+                          </option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-grid-3">
+                      <div class="field-group">
+                        <span class="field-label">里程碑名称</span>
+                        <input
+                          v-model="editTitle"
+                          type="text"
+                          class="field-input"
+                          aria-label="里程碑名称"
+                        />
+                      </div>
+                      <div class="field-group">
+                        <span class="field-label">关联合同</span>
+                        <select v-model="editContractId" class="field-select" aria-label="修改关联合同" @change="editModuleId = ''">
+                          <option value="">项目级里程碑</option>
+                          <option v-for="contract in contractsForProject(editProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
+                        </select>
+                      </div>
+                      <div v-if="editContractId" class="field-group">
+                        <span class="field-label">关联功能模块</span>
+                        <select v-model="editModuleId" class="field-select" aria-label="修改关联功能模块">
+                          <option value="">合同整体</option>
+                          <option v-for="module in modulesForContract(editContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="field-group">
+                        <span class="field-label">目标日期</span>
+                        <input
+                          v-model="editTargetDate"
+                          type="date"
+                          class="field-input mono tabular"
+                          title="目标日期"
+                          aria-label="目标日期"
+                        />
+                      </div>
+                      <div class="field-group">
+                        <span class="field-label">实际完成日期（选填）</span>
+                        <div class="inline-date-clear-wrap">
+                          <input
+                            v-model="editCompletedDate"
+                            type="date"
+                            class="field-input mono"
+                            title="实际完成日期（选填）"
+                            aria-label="实际完成日期（选填）"
+                          />
+                          <button
+                            v-if="editCompletedDate"
+                            type="button"
+                            class="row-icon-btn"
+                            title="清空实际完成日期"
+                            aria-label="清空实际完成日期"
+                            @click="editCompletedDate = ''"
+                          >
+                            <X :size="12" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                      <div class="field-group">
+                        <span class="field-label">交付物</span>
+                        <input
+                          v-model="editDeliverables"
+                          type="text"
+                          class="field-input"
+                          placeholder="交付物"
+                          aria-label="交付物"
+                        />
+                      </div>
+                      <div class="field-group">
+                        <span class="field-label">备注</span>
+                        <input
+                          v-model="editNote"
+                          type="text"
+                          class="field-input"
+                          placeholder="备注"
+                          aria-label="备注"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      v-if="getProjectFiles(editProjectId).length > 0 || editFileIds.length > 0"
+                      class="field-group"
                     >
-                      <option v-for="st in MILESTONE_STATUSES" :key="st" :value="st">{{ st }}</option>
-                    </select>
-                  </td>
-                  <td>
-                    <select v-model="editOwnerId" class="mini-select" style="width: 94px; height: 25px; font-size: 11.5px">
-                      <option v-for="u in editOwnerOptions" :key="u.id" :value="u.id">
-                        {{ u.name }}{{ u.archived ? ' (已停用)' : '' }}
-                      </option>
-                    </select>
-                  </td>
-                  <td class="cell-wrap">
-                    <div style="display: flex; flex-direction: column; gap: 4px">
-                      <input
-                        v-model="editDeliverables"
-                        type="text"
-                        class="mini-input"
-                        style="width: 100%; height: 24px; font-size: 11.5px"
-                        placeholder="交付物"
-                      />
-                      <input
-                        v-model="editNote"
-                        type="text"
-                        class="mini-input"
-                        style="width: 100%; height: 24px; font-size: 11.5px"
-                        placeholder="备注"
-                      />
-                      <div
-                        v-if="getProjectFiles(editProjectId).length > 0 || editFileIds.length > 0"
-                        style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; align-items: center"
-                      >
+                      <span class="field-label">关联验收文件</span>
+                      <div class="edit-files-wrap">
                         <span
                           v-for="fid in editFileIds"
                           :key="fid"
-                          class="pill accent pill-square"
-                          style="font-size: 10px; padding: 1px 6px; display: inline-flex; align-items: center; gap: 3px"
+                          class="pill accent pill-square edit-file-chip"
                         >
                           <Paperclip :size="10" />
                           <span>{{ store.files.find((f) => f.id === fid)?.name || `${fid} (已移除)` }}</span>
                           <button
                             type="button"
-                            style="border: none; background: transparent; padding: 0; color: inherit; cursor: pointer; line-height: 1"
+                            class="edit-file-remove"
                             title="取消关联该文件"
                             aria-label="取消关联该文件"
                             @click="removeEditFile(fid)"
@@ -1055,8 +1095,7 @@ async function copyCliCommand(): Promise<void> {
                         <select
                           v-if="getUnlinkedProjectFiles(editProjectId).length > 0"
                           v-model="editFileToAdd"
-                          class="mini-select"
-                          style="height: 22px; font-size: 10.5px; max-width: 190px"
+                          class="mini-select edit-file-select"
                           aria-label="关联验收文件"
                           @change="handleAddEditFile"
                         >
@@ -1067,50 +1106,28 @@ async function copyCliCommand(): Promise<void> {
                         </select>
                       </div>
                     </div>
-                  </td>
-                  <td style="text-align: right">
-                    <div class="row-icon-actions">
-                      <button
-                        type="button"
-                        class="row-icon-btn active"
-                        title="保存修改"
-                        aria-label="保存修改"
-                        @click="saveEdit(ms.id)"
-                      >
-                        <Check :size="13" />
-                      </button>
-                      <button
-                        type="button"
-                        class="row-icon-btn"
-                        title="取消编辑"
-                        aria-label="取消编辑"
-                        @click="cancelEdit"
-                      >
-                        <X :size="13" />
-                      </button>
-                    </div>
-                  </td>
-                </template>
+                  </div>
+                </td>
 
                 <template v-else>
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted)">{{ ms.id }}</td>
+                  <td class="mono cell-id-col">{{ ms.id }}</td>
                   <td>
-                    <div v-if="store.getProject(ms.projectId)" style="display: inline-flex; align-items: center; gap: 6px">
+                    <div v-if="store.getProject(ms.projectId)" class="proj-badge-cell">
                       <span class="tab-proj-dot" :style="{ background: store.getProject(ms.projectId)?.color }" />
-                      <span style="font-weight: 550">{{ store.getProject(ms.projectId)?.name }}</span>
+                      <span class="proj-badge-name">{{ store.getProject(ms.projectId)?.name }}</span>
                     </div>
-                    <span v-else style="color: var(--text-muted)">通用里程碑</span>
+                    <span v-else class="text-muted">通用里程碑</span>
                   </td>
                   <td>
                     <span class="pill slate pill-square">{{ ms.phase || '阶段' }}</span>
                   </td>
                   <td class="cell-wrap">
-                    <div style="font-weight: 600">{{ ms.title }}</div>
-                    <div v-if="milestoneModuleLabel(ms)" style="font-size: 11px; color: var(--text-muted)">{{ milestoneModuleLabel(ms) }}</div>
+                    <div class="ms-row-title">{{ ms.title }}</div>
+                    <div v-if="milestoneModuleLabel(ms)" class="ms-row-module">{{ milestoneModuleLabel(ms) }}</div>
                   </td>
                   <td class="tabular">
-                    <div class="mono" style="font-size: 12px">{{ ms.targetDate }}</div>
-                    <div style="margin-top: 2px">
+                    <div class="mono ms-row-date">{{ ms.targetDate }}</div>
+                    <div class="ms-row-countdown">
                       <span class="pill" :class="getCountdownBadge(ms).tone">
                         {{ getCountdownBadge(ms).label }}
                       </span>
@@ -1126,29 +1143,28 @@ async function copyCliCommand(): Promise<void> {
                       <option v-for="st in MILESTONE_STATUSES" :key="st" :value="st">{{ st }}</option>
                     </select>
                   </td>
-                  <td style="font-size: 12px">{{ store.getPerson(ms.ownerId).name }}</td>
+                  <td class="ms-row-owner">{{ store.getPerson(ms.ownerId).name }}</td>
                   <td class="cell-wrap">
-                    <div v-if="ms.deliverables" style="font-size: 12px">{{ ms.deliverables }}</div>
-                    <div v-if="ms.note" style="font-size: 11px; color: var(--text-muted); margin-top: 2px">{{ ms.note }}</div>
+                    <div v-if="ms.deliverables" class="ms-row-deliverables">{{ ms.deliverables }}</div>
+                    <div v-if="ms.note" class="ms-row-note">{{ ms.note }}</div>
                     <div
                       v-if="(ms.fileIds ?? []).length > 0"
-                      style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px"
+                      class="ms-row-files"
                     >
                       <button
                         v-for="fid in ms.fileIds"
                         :key="fid"
                         type="button"
-                        class="pill accent pill-square"
-                        style="cursor: pointer; border: none; font-size: 10.5px; display: inline-flex; align-items: center; gap: 3px"
+                        class="pill accent pill-square ms-file-chip"
                         @click="store.openInspector('file', fid)"
                       >
                         <Paperclip :size="10" />
                         <span>{{ store.files.find((f) => f.id === fid)?.name || fid }}</span>
                       </button>
                     </div>
-                    <span v-if="!ms.deliverables && !ms.note && !(ms.fileIds ?? []).length" style="color: var(--text-faint)">—</span>
+                    <span v-if="!ms.deliverables && !ms.note && !(ms.fileIds ?? []).length" class="text-faint">—</span>
                   </td>
-                  <td style="text-align: right">
+                  <td class="col-right">
                     <div class="row-icon-actions">
                       <button
                         v-if="ms.status !== '已完成'"
@@ -1158,7 +1174,7 @@ async function copyCliCommand(): Promise<void> {
                         aria-label="标记为已完成"
                         @click="quickComplete(ms)"
                       >
-                        <Check :size="13" style="color: var(--ok)" />
+                        <Check :size="13" class="ok-icon" />
                       </button>
                       <button
                         type="button"
@@ -1185,7 +1201,7 @@ async function copyCliCommand(): Promise<void> {
             </template>
 
             <tr v-else>
-              <td colspan="9" style="text-align: center; padding: 32px 16px; color: var(--text-muted); cursor: default">
+              <td colspan="9" class="empty-table-cell">
                 当前筛选条件下暂无里程碑记录。可在上方表单快速创建，或通过 CLI 从 Excel 批量导入。
               </td>
             </tr>
@@ -1197,6 +1213,300 @@ async function copyCliCommand(): Promise<void> {
 </template>
 
 <style scoped>
+.accent-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.ok-icon {
+  color: var(--ok);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.text-faint {
+  color: var(--text-faint);
+}
+
+.col-right {
+  text-align: right;
+}
+
+/* Filter Bar & Status Strip */
+.ms-filter-group {
+  flex: 1 1 auto;
+}
+
+.filter-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 210px;
+  max-width: 320px;
+}
+
+.filter-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.filter-search-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+.ms-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.cli-tip-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  max-width: 100%;
+}
+
+.cli-tip-code {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-head-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Quick Create Form */
+.ms-create-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-create-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-create-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-create-project {
+  width: 170px;
+}
+
+.ms-create-contract,
+.ms-create-module {
+  min-width: 150px;
+  max-width: 220px;
+}
+
+.ms-create-phase {
+  width: 125px;
+}
+
+.ms-create-date {
+  width: 138px;
+}
+
+.ms-create-owner {
+  width: 115px;
+}
+
+.ms-create-title {
+  flex: 1.4 1 220px;
+  min-width: 200px;
+}
+
+.ms-create-deliverables {
+  flex: 1 1 180px;
+  min-width: 170px;
+}
+
+.ms-create-note {
+  flex: 0.9 1 150px;
+  min-width: 140px;
+}
+
+/* Roadmap List */
+.ms-roadmap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.ms-roadmap-card {
+  margin-bottom: 0;
+}
+
+.ms-roadmap-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ms-progress-text {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ms-roadmap-body {
+  padding: 14px 18px 16px;
+}
+
+/* Table & Inline Edit */
+.dense-table tbody tr.ms-ledger-row {
+  cursor: default;
+}
+
+.dense-table tbody tr.is-highlighted {
+  background: var(--bg-active);
+  cursor: default;
+}
+
+.inline-edit-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inline-edit-heading {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.inline-date-clear-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.edit-files-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.edit-file-chip {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.edit-file-remove {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.edit-file-select {
+  height: 26px;
+  font-size: 11px;
+  max-width: 220px;
+}
+
+.cell-id-col {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.proj-badge-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proj-badge-name {
+  font-weight: 550;
+}
+
+.ms-row-title {
+  font-weight: 600;
+}
+
+.ms-row-module {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ms-row-date {
+  font-size: 12px;
+}
+
+.ms-row-countdown {
+  margin-top: 2px;
+}
+
+.ms-row-owner {
+  font-size: 12px;
+}
+
+.ms-row-deliverables {
+  font-size: 12px;
+}
+
+.ms-row-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.ms-row-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.ms-file-chip {
+  cursor: pointer;
+  border: none;
+  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.empty-table-cell {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--text-muted);
+  cursor: default;
+}
+
 .module-gantt { margin-bottom: 14px; }
 .module-gantt__hint { font-size: 11px; color: var(--text-muted); }
 .module-gantt__scroll { overflow-x: auto; }

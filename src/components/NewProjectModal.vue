@@ -274,16 +274,15 @@ async function handleSubmit(): Promise<void> {
     @keydown.esc.prevent.stop="close"
   >
     <form
-      class="action-modal-card"
-      style="width: min(560px, 92vw); display: flex; flex-direction: column; gap: 14px"
+      class="action-modal-card new-project-card"
       @submit.prevent="handleSubmit"
     >
-      <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 10px">
+      <div class="modal-head">
         <div>
-          <h3 id="new-project-modal-title" style="margin: 0; font-size: 15px; font-weight: 650">
+          <h3 id="new-project-modal-title" class="modal-title">
             新建项目并映射本地工作目录
           </h3>
-          <p style="margin: 3px 0 0; font-size: 11.5px; color: var(--text-muted)">
+          <p class="modal-subtitle">
             创建真实项目台账，可选绑定本地硬盘根目录以建立稳定文件映射
           </p>
         </div>
@@ -301,7 +300,7 @@ async function handleSubmit(): Promise<void> {
       <div class="form-grid-2">
         <div class="field-group">
           <label for="np-name" class="field-label">
-            项目名称 <span style="color: var(--danger)">*</span>
+            项目名称 <span class="required-mark">*</span>
           </label>
           <input
             id="np-name"
@@ -382,19 +381,15 @@ async function handleSubmit(): Promise<void> {
       </div>
 
       <!-- Local Directory Binding -->
-      <div
-        class="section-block"
-        style="background: var(--bg-surface-2); display: flex; flex-direction: column; gap: 10px"
-      >
+      <div class="section-block local-dir-section">
         <div class="field-group">
           <label for="np-root-path" class="field-label">本地项目根目录 (可选)</label>
-          <div style="display: flex; align-items: center; gap: 8px">
+          <div class="dir-picker-row">
             <input
               id="np-root-path"
               v-model="rootPath"
               type="text"
-              class="field-input mono"
-              style="flex: 1; font-size: 11.5px"
+              class="field-input mono dir-path-input"
               placeholder="/Users/.../Projects/项目文件夹（可留空稍后绑定）"
             />
             <button
@@ -403,28 +398,18 @@ async function handleSubmit(): Promise<void> {
               :disabled="pickingDir"
               @click="handleSelectDirectory"
             >
-              <FolderOpen :size="14" style="color: var(--accent)" />
+              <FolderOpen :size="14" class="dir-picker-icon" />
               <span>{{ pickingDir ? '选择中...' : '选择目录' }}</span>
             </button>
           </div>
         </div>
 
-        <div
-          v-if="rootPath.trim()"
-          style="
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding-top: 8px;
-            border-top: 1px solid var(--border-hairline);
-          "
-        >
-          <div style="min-width: 0">
-            <div style="font-size: 12px; font-weight: 600; color: var(--text-primary)">
+        <div v-if="rootPath.trim()" class="init-folders-row">
+          <div class="init-folders-copy">
+            <div class="init-folders-title">
               创建项目后立即按配置模板初始化本地文件夹（共 {{ folderTemplateCount }} 个目录）
             </div>
-            <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px">
+            <div class="init-folders-desc">
               将按系统配置模板创建（{{ folderTemplatePreview }}），可在「系统配置 → 业务模板与目录配置」中自定义。
             </div>
           </div>
@@ -444,25 +429,15 @@ async function handleSubmit(): Promise<void> {
       <div
         v-if="createdProject && initFolderError"
         role="alert"
-        style="
-          padding: 10px 12px;
-          border-radius: var(--radius-sm);
-          background: var(--warn-soft);
-          border: 1px solid var(--warn);
-          color: var(--text-primary);
-          font-size: 12px;
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-        "
+        class="init-error-alert"
       >
-        <div style="font-weight: 650; color: var(--ok)">
+        <div class="init-created-ok">
           ✓ 项目「{{ createdProject.name }}」({{ createdProject.id }}) 已创建成功（不会重复创建）
         </div>
-        <div style="color: var(--danger)">
+        <div class="init-created-err">
           本地目录初始化失败：{{ initFolderError }}
         </div>
-        <div style="font-size: 11px; color: var(--text-secondary)">
+        <div class="init-created-hint">
           你可以修改上方的本地目录路径后点击「重试初始化目录」，或直接关闭窗口先进入项目。
         </div>
       </div>
@@ -470,18 +445,12 @@ async function handleSubmit(): Promise<void> {
       <div
         v-else-if="formError"
         role="alert"
-        style="
-          padding: 8px 10px;
-          border-radius: var(--radius-sm);
-          background: var(--danger-soft);
-          color: var(--danger);
-          font-size: 12px;
-        "
+        class="form-error-banner"
       >
         {{ formError }}
       </div>
 
-      <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+      <div class="modal-footer">
         <template v-if="createdProject">
           <button type="button" class="btn-secondary" :disabled="retryingInit" @click="close">
             先进入项目
@@ -509,3 +478,125 @@ async function handleSubmit(): Promise<void> {
     </form>
   </div>
 </template>
+
+<style scoped>
+.new-project-card {
+  width: min(620px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.modal-subtitle {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.required-mark {
+  color: var(--danger);
+}
+
+.local-dir-section {
+  background: var(--bg-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dir-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dir-path-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.dir-picker-icon {
+  color: var(--accent);
+}
+
+.init-folders-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.init-folders-copy {
+  min-width: 0;
+}
+
+.init-folders-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.init-folders-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.init-error-alert {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.init-created-ok {
+  font-weight: 650;
+  color: var(--ok);
+}
+
+.init-created-err {
+  color: var(--danger);
+}
+
+.init-created-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.form-error-banner {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 2px;
+}
+</style>

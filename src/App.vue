@@ -147,21 +147,9 @@ onUnmounted(() => {
       v-if="store.workspaceTransitionLabel"
       role="status"
       aria-live="polite"
-      style="
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        padding: 7px 14px;
-        background: var(--accent-soft, var(--bg-surface-2));
-        border-bottom: 1px solid var(--accent);
-        color: var(--accent);
-        font-size: 12px;
-        font-weight: 600;
-        flex-shrink: 0;
-      "
+      class="transition-lock-banner"
     >
-      <RotateCw :size="13" style="flex-shrink: 0" />
+      <RotateCw :size="13" class="banner-icon" />
       <span>正在{{ store.workspaceTransitionLabel }}，请稍候…</span>
     </div>
 
@@ -176,29 +164,15 @@ onUnmounted(() => {
           <div
             v-if="store.saveError"
             role="alert"
-            style="
-              display: flex;
-              align-items: center;
-              justify-content: space-between;
-              gap: 12px;
-              padding: 10px 14px;
-              margin-bottom: 14px;
-              border-radius: var(--radius-md);
-              background: var(--danger-soft);
-              border: 1px solid var(--danger);
-              color: var(--danger);
-              font-size: 12.5px;
-              font-weight: 550;
-            "
+            class="save-error-banner"
           >
-            <div style="display: flex; align-items: center; gap: 8px; min-width: 0">
-              <AlertTriangle :size="16" style="flex-shrink: 0" />
-              <span style="word-break: break-word">{{ store.saveError }}</span>
+            <div class="save-error-content">
+              <AlertTriangle :size="16" class="banner-icon" />
+              <span class="save-error-text">{{ store.saveError }}</span>
             </div>
             <button
               type="button"
-              class="btn-secondary"
-              style="border-color: var(--danger); color: var(--danger); height: 26px; font-size: 11.5px"
+              class="btn-secondary save-error-retry"
               @click="store.retrySyncOrHydrate()"
             >
               <RotateCw :size="12" />
@@ -234,3 +208,98 @@ onUnmounted(() => {
     <ToastStack />
   </div>
 </template>
+
+<style scoped>
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
+.transition-lock-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--accent-soft, var(--bg-surface-2));
+  border-bottom: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.banner-icon {
+  flex-shrink: 0;
+}
+
+.workbench-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.workspace-stage {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.main-canvas {
+  flex: 1;
+  min-width: 360px;
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 22px 28px;
+  background: var(--bg-surface);
+  container-type: inline-size;
+  container-name: main-canvas;
+}
+
+.save-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.save-error-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.save-error-text {
+  word-break: break-word;
+}
+
+.save-error-retry {
+  border-color: var(--danger);
+  color: var(--danger);
+  height: 26px;
+  font-size: 11.5px;
+}
+
+.save-error-retry:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: rgba(220, 38, 38, 0.08);
+}
+</style>

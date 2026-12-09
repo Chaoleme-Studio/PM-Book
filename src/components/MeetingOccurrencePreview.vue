@@ -54,9 +54,49 @@ function move(): void {
 </template>
 
 <style scoped>
-.occurrence-preview { width: min(520px, 92vw); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
-.occurrence-head, .occurrence-head > div, .occurrence-actions, .occurrence-move { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.occurrence-head { justify-content: space-between; }
-.occurrence-date, .occurrence-summary { margin: 0; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.occurrence-preview small { color: var(--text-muted); }
+.occurrence-preview {
+  width: min(540px, 92vw);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.occurrence-head,
+.occurrence-head > div,
+.occurrence-actions,
+.occurrence-move {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.occurrence-head {
+  justify-content: space-between;
+}
+
+.occurrence-move label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.occurrence-actions {
+  justify-content: flex-end;
+}
+
+.occurrence-date,
+.occurrence-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.occurrence-preview small {
+  color: var(--text-muted);
+}
 </style>
