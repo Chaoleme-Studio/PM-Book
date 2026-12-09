@@ -3,23 +3,31 @@ import { computed, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ArrowLeft, ExternalLink } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isPlannedWorklog, isStrictYmd } from '@/utils/itemActivity';
 import { isActiveWorkItem, workItemStatusLabel, workItemTypeLabel } from '@/utils/workItemDisplay';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import {
   findContractAndModule,
   flattenHierarchyTree,
   resolveItemAttribution,
+  resolveWorklogAttribution,
 } from '@/utils/hierarchyRollup';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartPalette, getChartTokens, getStatusChartColor } from '@/utils/chartTheme';
-import type { Contract, ContractModule, WorkItem, Worklog } from '@/types/pmbook';
+import type { Contract, ContractModule, Project, WorkItem, Worklog } from '@/types/pmbook';
 
+type AnalyticsDimension = 'workload' | 'budget' | 'delivery';
 type Perspective = 'project' | 'person';
 type RangeKey = 'day' | 'week' | 'month' | 'year' | 'all';
 type AreaMode = 'treemap' | 'timeline';
 type TreemapLevel = 'grouped' | 'flat';
 type DrillAreaMode = 'treemap' | 'areaspline';
+
+const ANALYTICS_DIMENSIONS: Array<{ key: AnalyticsDimension; label: string }> = [
+  { key: 'workload', label: '工时与模块投入' },
+  { key: 'budget', label: '预算燃尽与范围蔓延' },
+  { key: 'delivery', label: '交付闭环与卡点健康' },
+];
 
 interface TreemapTileCustom {
   isGroup?: boolean;
@@ -46,6 +54,20 @@ const RANGE_TABS: Array<{ key: RangeKey; label: string }> = [
 
 const store = usePmBookStore();
 const today = computed(() => store.currentDate);
+const activeDimension = ref<AnalyticsDimension>('workload');
+
+function onDimensionTabKeydown(event: KeyboardEvent, idx: number): void {
+  const len = ANALYTICS_DIMENSIONS.length;
+  let nextIdx = -1;
+  if (event.key === 'ArrowRight') nextIdx = (idx + 1) % len;
+  else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + len) % len;
+  else if (event.key === 'Home') nextIdx = 0;
+  else if (event.key === 'End') nextIdx = len - 1;
+  if (nextIdx >= 0) {
+    event.preventDefault();
+    activeDimension.value = ANALYTICS_DIMENSIONS[nextIdx].key;
+  }
+}
 
 const perspective = ref<Perspective>('project');
 const includeInactiveOrExternalPeople = ref<boolean>(false);
@@ -1489,6 +1511,746 @@ const drillItemRankRows = computed(() => {
     })
     .sort((a, b) => b.cumulativeHours - a.cumulativeHours || b.directHours - a.directHours);
 });
+
+// ============================================================================
+// Shared Portfolio Helpers & Tab 2: 预算燃尽与范围蔓延 (Budget Burn & Scope Creep)
+// ============================================================================
+const hoursDivisor = computed<number>(() => (store.hoursPerDay > 0 ? store.hoursPerDay : 8));
+
+function rawManDays(hours: number): number {
+  return hours / hoursDivisor.value;
+}
+
+function formatDays(days: number): string {
+  return Number.isFinite(days) ? days.toFixed(2) : '0.00';
+}
+
+function formatBudgetDays(days: number): string {
+  return Number.isInteger(days) ? String(days) : days.toFixed(1);
+}
+
+function formatCny(amount: number): string {
+  return `¥${amount.toLocaleString()}`;
+}
+
+function formatCnyCompact(amount: number): string {
+  if (Math.abs(amount) >= 10000) {
+    return `¥${(amount / 10000).toFixed(2).replace(/\.?0+$/, '')}万`;
+  }
+  return formatCny(amount);
+}
+
+const activeRangeLabel = computed<string>(
+  () => RANGE_TABS.find((t) => t.key === range.value)?.label ?? '本月'
+);
+
+const selectedScopeProject = computed<Project | null>(() =>
+  contractScopeProjectFilter.value ? store.getProject(contractScopeProjectFilter.value) : null
+);
+
+/** All deduplicated actual worklogs across the full timeline (excludes planned & prefill). */
+const allActualWorklogs = computed<Worklog[]>(() => {
+  const seen = new Set<string>();
+  const out: Worklog[] = [];
+  for (const wl of store.worklogs) {
+    if (!wl || seen.has(wl.id)) continue;
+    seen.add(wl.id);
+    if (isPlannedWorklog(wl)) continue;
+    if (typeof wl.hours !== 'number' || !Number.isFinite(wl.hours) || wl.hours <= 0) continue;
+    out.push(wl);
+  }
+  return out;
+});
+
+const budgetScopedProjects = computed<Project[]>(() => {
+  if (contractScopeProjectFilter.value) {
+    const p = store.getProject(contractScopeProjectFilter.value);
+    return p ? [p] : [];
+  }
+  const archivedWithLogs = new Set(allActualWorklogs.value.map((wl) => wl.projectId).filter(Boolean));
+  return store.projects.filter((p) => !p.archived || archivedWithLogs.has(p.id));
+});
+
+const budgetScopedLogs = computed<Worklog[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  if (pid) return allActualWorklogs.value.filter((wl) => wl.projectId === pid);
+  return allActualWorklogs.value;
+});
+
+interface BudgetProjectRow {
+  project: Project | null;
+  projectId: string;
+  name: string;
+  phase: string;
+  archived: boolean;
+  budgetDays: number | null;
+  inHours: number;
+  outHours: number;
+  unassignedHours: number;
+  totalHours: number;
+  inDays: number;
+  outDays: number;
+  unassignedDays: number;
+  totalDays: number;
+  remainingDays: number | null;
+  burnPct: number | null;
+  outSharePct: number;
+  inBarPct: number;
+  outBarPct: number;
+  isOverrun: boolean;
+  isNearBudget: boolean;
+  isHighScopeCreep: boolean;
+  isHealthy: boolean;
+}
+
+const budgetProjectRows = computed<BudgetProjectRow[]>(() => {
+  const byProject = new Map<
+    string,
+    { inHours: number; outHours: number; unassignedHours: number }
+  >();
+
+  for (const wl of budgetScopedLogs.value) {
+    const pid = wl.projectId || 'COMMON';
+    const hrs = wl.hours ?? 0;
+    const attr = resolveWorklogAttribution(wl, workItemMap.value, store.contracts);
+    const cur = byProject.get(pid) ?? { inHours: 0, outHours: 0, unassignedHours: 0 };
+    if (attr.contractScope === 'in') cur.inHours += hrs;
+    else cur.outHours += hrs;
+    if (!attr.contractModuleId) cur.unassignedHours += hrs;
+    byProject.set(pid, cur);
+  }
+
+  const rows: BudgetProjectRow[] = budgetScopedProjects.value.map((proj) => {
+    const stat = byProject.get(proj.id) ?? { inHours: 0, outHours: 0, unassignedHours: 0 };
+    const totalHours = stat.inHours + stat.outHours;
+    const inDays = rawManDays(stat.inHours);
+    const outDays = rawManDays(stat.outHours);
+    const unassignedDays = rawManDays(stat.unassignedHours);
+    const totalDays = rawManDays(totalHours);
+    const budgetDays =
+      typeof proj.budgetDays === 'number' && Number.isFinite(proj.budgetDays) && proj.budgetDays > 0
+        ? proj.budgetDays
+        : null;
+    const remainingDays = budgetDays !== null ? budgetDays - totalDays : null;
+    const burnPct = budgetDays !== null ? (totalDays / budgetDays) * 100 : null;
+    const outSharePct = totalHours > 0 ? (stat.outHours / totalHours) * 100 : 0;
+
+    let inBarPct = 0;
+    let outBarPct = 0;
+    if (budgetDays !== null) {
+      inBarPct = Math.min(100, (inDays / budgetDays) * 100);
+      outBarPct = Math.min(Math.max(0, 100 - inBarPct), (outDays / budgetDays) * 100);
+    } else if (totalHours > 0) {
+      inBarPct = (stat.inHours / totalHours) * 100;
+      outBarPct = (stat.outHours / totalHours) * 100;
+    }
+
+    const isOverrun = budgetDays !== null && totalDays > budgetDays;
+    const isNearBudget = budgetDays !== null && !isOverrun && (burnPct ?? 0) > 85;
+    const isHighScopeCreep = totalHours > 0 && outSharePct > 20;
+    const isHealthy = budgetDays !== null && !isOverrun && !isNearBudget && !isHighScopeCreep;
+
+    return {
+      project: proj,
+      projectId: proj.id,
+      name: proj.name,
+      phase: proj.phase || '进行中',
+      archived: Boolean(proj.archived),
+      budgetDays,
+      inHours: stat.inHours,
+      outHours: stat.outHours,
+      unassignedHours: stat.unassignedHours,
+      totalHours,
+      inDays,
+      outDays,
+      unassignedDays,
+      totalDays,
+      remainingDays,
+      burnPct,
+      outSharePct,
+      inBarPct,
+      outBarPct,
+      isOverrun,
+      isNearBudget,
+      isHighScopeCreep,
+      isHealthy,
+    };
+  });
+
+  // Include cross-project daily management worklogs if any exist in ALL scope
+  if (!contractScopeProjectFilter.value) {
+    const common = byProject.get('COMMON');
+    if (common && common.inHours + common.outHours > 0) {
+      const totalHours = common.inHours + common.outHours;
+      const inDays = rawManDays(common.inHours);
+      const outDays = rawManDays(common.outHours);
+      const unassignedDays = rawManDays(common.unassignedHours);
+      const totalDays = rawManDays(totalHours);
+      const outSharePct = (common.outHours / totalHours) * 100;
+      rows.push({
+        project: null,
+        projectId: 'COMMON',
+        name: '跨项目日常管理',
+        phase: '日常协调',
+        archived: false,
+        budgetDays: null,
+        inHours: common.inHours,
+        outHours: common.outHours,
+        unassignedHours: common.unassignedHours,
+        totalHours,
+        inDays,
+        outDays,
+        unassignedDays,
+        totalDays,
+        remainingDays: null,
+        burnPct: null,
+        outSharePct,
+        inBarPct: (common.inHours / totalHours) * 100,
+        outBarPct: outSharePct,
+        isOverrun: false,
+        isNearBudget: false,
+        isHighScopeCreep: outSharePct > 20,
+        isHealthy: false,
+      });
+    }
+  }
+
+  return rows.sort((a, b) => {
+    const aAlert = (a.isOverrun ? 4 : 0) + (a.isNearBudget ? 2 : 0) + (a.isHighScopeCreep ? 1 : 0);
+    const bAlert = (b.isOverrun ? 4 : 0) + (b.isNearBudget ? 2 : 0) + (b.isHighScopeCreep ? 1 : 0);
+    if (bAlert !== aAlert) return bAlert - aAlert;
+    return (b.burnPct ?? -1) - (a.burnPct ?? -1) || b.totalHours - a.totalHours;
+  });
+});
+
+const budgetKpiSummary = computed(() => {
+  let totalBudgetDays = 0;
+  let projectsWithBudgetCount = 0;
+  let inHours = 0;
+  let outHours = 0;
+  let unassignedHours = 0;
+  let overrunCount = 0;
+  let nearBudgetCount = 0;
+  let highCreepCount = 0;
+
+  for (const r of budgetProjectRows.value) {
+    if (r.budgetDays !== null) {
+      totalBudgetDays += r.budgetDays;
+      projectsWithBudgetCount++;
+    }
+    inHours += r.inHours;
+    outHours += r.outHours;
+    unassignedHours += r.unassignedHours;
+    if (r.isOverrun) overrunCount++;
+    if (r.isNearBudget) nearBudgetCount++;
+    if (r.isHighScopeCreep) highCreepCount++;
+  }
+
+  const totalHours = inHours + outHours;
+  const totalDays = rawManDays(totalHours);
+  const inDays = rawManDays(inHours);
+  const outDays = rawManDays(outHours);
+  const burnPct = totalBudgetDays > 0 ? (totalDays / totalBudgetDays) * 100 : null;
+  const inSharePct = totalHours > 0 ? (inHours / totalHours) * 100 : 0;
+  const scopeCreepPct = totalHours > 0 ? (outHours / totalHours) * 100 : 0;
+
+  return {
+    totalBudgetDays,
+    projectsWithBudgetCount,
+    totalHours,
+    totalDays,
+    inHours,
+    inDays,
+    outHours,
+    outDays,
+    unassignedHours,
+    burnPct,
+    inSharePct,
+    scopeCreepPct,
+    overrunCount,
+    nearBudgetCount,
+    highCreepCount,
+  };
+});
+
+const budgetSingleProjectRollup = computed(() => store.computeScopedRollup(budgetScopedLogs.value));
+
+const budgetSingleProjectContractGroups = computed<ContractModuleGroupView[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  if (!pid) return [];
+  const scopedContracts = store.contracts.filter((c) => c.projectId === pid);
+  return buildContractModuleGroups(scopedContracts, budgetSingleProjectRollup.value);
+});
+
+const selectedScopeBudgetHours = computed<number>(() => {
+  const proj = selectedScopeProject.value;
+  if (!proj || typeof proj.budgetDays !== 'number' || proj.budgetDays <= 0) return 0;
+  return proj.budgetDays * hoursDivisor.value;
+});
+
+interface OutOfContractConsumerRow {
+  key: string;
+  itemId: string;
+  hasItem: boolean;
+  title: string;
+  typeLabel: string;
+  projectId: string;
+  projectName: string;
+  hours: number;
+  manDays: number;
+  shareOfOutPct: number;
+  shareOfTotalPct: number;
+}
+
+const outOfContractConsumers = computed<OutOfContractConsumerRow[]>(() => {
+  const agg = new Map<string, { itemId: string; projectId: string; hours: number }>();
+  for (const wl of budgetScopedLogs.value) {
+    const attr = resolveWorklogAttribution(wl, workItemMap.value, store.contracts);
+    if (attr.contractScope !== 'out') continue;
+    const pid = wl.projectId || attr.projectId || 'COMMON';
+    const key = wl.itemId ? `ITEM:${wl.itemId}` : `UNBOUND:${pid}`;
+    const cur = agg.get(key) ?? { itemId: wl.itemId || '', projectId: pid, hours: 0 };
+    cur.hours += wl.hours ?? 0;
+    agg.set(key, cur);
+  }
+
+  const outTotal = budgetKpiSummary.value.outHours;
+  const allTotal = budgetKpiSummary.value.totalHours;
+
+  return [...agg.entries()]
+    .sort((a, b) => b[1].hours - a[1].hours)
+    .slice(0, 15)
+    .map(([key, entry]) => {
+      const item = entry.itemId ? workItemMap.value.get(entry.itemId) ?? null : null;
+      const pid = item?.projectId || entry.projectId || 'COMMON';
+      return {
+        key,
+        itemId: entry.itemId,
+        hasItem: Boolean(item),
+        title: item ? item.title : '未关联事项的合同外工时',
+        typeLabel: item ? workItemTypeLabel(item) : '日常',
+        projectId: pid,
+        projectName: resolveProjectName(pid),
+        hours: entry.hours,
+        manDays: rawManDays(entry.hours),
+        shareOfOutPct: outTotal > 0 ? (entry.hours / outTotal) * 100 : 0,
+        shareOfTotalPct: allTotal > 0 ? (entry.hours / allTotal) * 100 : 0,
+      };
+    });
+});
+
+// ============================================================================
+// Tab 3: 交付闭环与卡点健康 (Delivery Completion & Bottleneck Health)
+// ============================================================================
+const deliveryScopedItems = computed<WorkItem[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  if (pid) {
+    return store.workItems.filter((w) => w.projectId === pid || w.relatedProjectIds.includes(pid));
+  }
+  const archivedIds = new Set(store.archivedProjects.map((p) => p.id));
+  return store.workItems.filter(
+    (w) => !w.projectId || !archivedIds.has(w.projectId) || w.relatedProjectIds.some((rid) => !archivedIds.has(rid))
+  );
+});
+
+const deliveryOrdinaryItems = computed<WorkItem[]>(() =>
+  deliveryScopedItems.value.filter((w) => !w.recurrence)
+);
+
+const deliveryRecurringCount = computed<number>(
+  () => deliveryScopedItems.value.length - deliveryOrdinaryItems.value.length
+);
+
+const deliveryTerminatedCount = computed<number>(
+  () => deliveryOrdinaryItems.value.filter((w) => w.status === '已终止').length
+);
+
+const deliveryEffectiveItems = computed<WorkItem[]>(() =>
+  deliveryOrdinaryItems.value.filter((w) => w.status !== '已终止')
+);
+
+const deliveryDoneItems = computed<WorkItem[]>(() =>
+  deliveryEffectiveItems.value.filter((w) => w.status === '已完成')
+);
+
+const deliveryActiveItems = computed<WorkItem[]>(() =>
+  deliveryEffectiveItems.value.filter((w) => w.status !== '已完成')
+);
+
+function isItemOverdue(item: WorkItem): boolean {
+  if (item.recurrence || item.status === '已完成' || item.status === '已终止') return false;
+  if (!isStrictYmd(item.dueDate)) return false;
+  return item.dueDate.trim() < today.value;
+}
+
+function itemStaleDays(item: WorkItem): number {
+  return store.getItemStaleDays(item, today.value) ?? 0;
+}
+
+const deliveryOverdueCount = computed<number>(
+  () => deliveryActiveItems.value.filter(isItemOverdue).length
+);
+
+const deliveryWaitingCount = computed<number>(
+  () => deliveryActiveItems.value.filter((w) => w.status === '待反馈').length
+);
+
+const deliveryStalledOver7Count = computed<number>(
+  () => deliveryActiveItems.value.filter((w) => itemStaleDays(w) > 7).length
+);
+
+const deliveryStalledOrWaitingCount = computed<number>(
+  () => deliveryActiveItems.value.filter((w) => itemStaleDays(w) > 7 || w.status === '待反馈').length
+);
+
+const deliveryCompletionRate = computed<number | null>(() => {
+  const total = deliveryEffectiveItems.value.length;
+  if (total === 0) return null;
+  return (deliveryDoneItems.value.length / total) * 100;
+});
+
+const deliveryScopedContracts = computed<Contract[]>(() => {
+  const pid = contractScopeProjectFilter.value;
+  if (pid) return store.contracts.filter((c) => c.projectId === pid);
+  const archivedIds = new Set(store.archivedProjects.map((p) => p.id));
+  return store.contracts.filter((c) => !archivedIds.has(c.projectId));
+});
+
+function resolveContractPaidAmount(c: Contract): number {
+  const fromPayments = (c.installments ?? []).reduce(
+    (sum, ins) =>
+      sum + (ins.payments ?? []).reduce((s, p) => s + (Number.isFinite(Number(p.amount)) ? Number(p.amount) : 0), 0),
+    0
+  );
+  if (fromPayments > 0) return fromPayments;
+  return Number.isFinite(Number(c.paidAmount)) ? Number(c.paidAmount) : 0;
+}
+
+interface DeliveryContractRow {
+  contract: Contract;
+  direction: 'receivable' | 'payable';
+  projectName: string;
+  totalAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  fulfillmentPct: number;
+  settledCount: number;
+  preparingCount: number;
+  pendingCount: number;
+  totalBatches: number;
+}
+
+const deliveryContractRows = computed<DeliveryContractRow[]>(() =>
+  deliveryScopedContracts.value.map((c) => {
+    const direction = c.direction === 'payable' ? 'payable' : 'receivable';
+    const totalAmount = Number.isFinite(Number(c.totalAmount)) ? Number(c.totalAmount) : 0;
+    const paidAmount = resolveContractPaidAmount(c);
+    const remainingAmount = Math.max(0, totalAmount - paidAmount);
+    const fulfillmentPct = totalAmount > 0 ? Math.min(100, (paidAmount / totalAmount) * 100) : 0;
+
+    let settledCount = 0;
+    let preparingCount = 0;
+    let pendingCount = 0;
+    for (const ins of c.installments ?? []) {
+      if (ins.status === '已到账' || ins.status === '已结清') settledCount++;
+      else if (ins.status === '准备申请中' || ins.status === '部分收付') preparingCount++;
+      else pendingCount++;
+    }
+
+    return {
+      contract: c,
+      direction,
+      projectName: resolveProjectName(c.projectId),
+      totalAmount,
+      paidAmount,
+      remainingAmount,
+      fulfillmentPct,
+      settledCount,
+      preparingCount,
+      pendingCount,
+      totalBatches: (c.installments ?? []).length,
+    };
+  })
+);
+
+const deliveryContractKpi = computed(() => {
+  let recvTotal = 0;
+  let recvPaid = 0;
+  let recvCount = 0;
+  let payTotal = 0;
+  let payPaid = 0;
+  let payCount = 0;
+
+  for (const row of deliveryContractRows.value) {
+    if (row.direction === 'payable') {
+      payTotal += row.totalAmount;
+      payPaid += row.paidAmount;
+      payCount++;
+    } else {
+      recvTotal += row.totalAmount;
+      recvPaid += row.paidAmount;
+      recvCount++;
+    }
+  }
+
+  return {
+    recvTotal,
+    recvPaid,
+    recvCount,
+    recvRate: recvTotal > 0 ? (recvPaid / recvTotal) * 100 : null,
+    payTotal,
+    payPaid,
+    payCount,
+    payRate: payTotal > 0 ? (payPaid / payTotal) * 100 : null,
+    totalCount: recvCount + payCount,
+  };
+});
+
+interface DeliveryModuleMatrixRow {
+  module: ContractModule;
+  depth: number;
+  totalItems: number;
+  doneItems: number;
+  inProgressItems: number;
+  overdueItems: number;
+  completionPct: number | null;
+  actualHours: number;
+  actualDays: number;
+  isHighEffortLowCompletion: boolean;
+}
+
+interface DeliveryModuleMatrixGroup {
+  contract: Contract;
+  projectName: string;
+  totalItems: number;
+  doneItems: number;
+  inProgressItems: number;
+  overdueItems: number;
+  completionPct: number | null;
+  actualHours: number;
+  actualDays: number;
+  rows: DeliveryModuleMatrixRow[];
+}
+
+const deliveryModuleMatrixGroups = computed<DeliveryModuleMatrixGroup[]>(() => {
+  const rollup = budgetSingleProjectRollup.value;
+
+  // Map non-recurring effective items to their resolved moduleId / contractId
+  const itemsByModuleId = new Map<string, WorkItem[]>();
+  const itemsByContractNoModule = new Map<string, WorkItem[]>();
+
+  for (const item of deliveryEffectiveItems.value) {
+    const attr = resolveItemAttribution(item, workItemMap.value, store.contracts);
+    if (attr.contractModuleId) {
+      const list = itemsByModuleId.get(attr.contractModuleId) ?? [];
+      list.push(item);
+      itemsByModuleId.set(attr.contractModuleId, list);
+    } else if (attr.contractId) {
+      const list = itemsByContractNoModule.get(attr.contractId) ?? [];
+      list.push(item);
+      itemsByContractNoModule.set(attr.contractId, list);
+    }
+  }
+
+  const groups: DeliveryModuleMatrixGroup[] = [];
+
+  for (const c of deliveryScopedContracts.value) {
+    const sortedModules = [...(c.modules ?? [])].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.code.localeCompare(b.code)
+    );
+    const modById = new Map(sortedModules.map((m) => [m.id, m]));
+    const modChildren = new Map<string, string[]>();
+    for (const m of sortedModules) {
+      if (m.parentId && modById.has(m.parentId)) {
+        const arr = modChildren.get(m.parentId) ?? [];
+        arr.push(m.id);
+        modChildren.set(m.parentId, arr);
+      }
+    }
+
+    const subtreeItemsCache = new Map<string, WorkItem[]>();
+    const visiting = new Set<string>();
+    const collectSubtreeItems = (modId: string): WorkItem[] => {
+      const cached = subtreeItemsCache.get(modId);
+      if (cached) return cached;
+      if (visiting.has(modId)) return itemsByModuleId.get(modId) ?? [];
+      visiting.add(modId);
+      const collected: WorkItem[] = [...(itemsByModuleId.get(modId) ?? [])];
+      for (const cid of modChildren.get(modId) ?? []) {
+        collected.push(...collectSubtreeItems(cid));
+      }
+      visiting.delete(modId);
+      subtreeItemsCache.set(modId, collected);
+      return collected;
+    };
+
+    const flat = flattenHierarchyTree(sortedModules, (m) => m.name);
+    const rows: DeliveryModuleMatrixRow[] = flat.map(({ node, depth }) => {
+      const items = collectSubtreeItems(node.id);
+      const totalItems = items.length;
+      const doneItems = items.filter((w) => w.status === '已完成').length;
+      const inProgressItems = totalItems - doneItems;
+      const overdueItems = items.filter(isItemOverdue).length;
+      const completionPct = totalItems > 0 ? (doneItems / totalItems) * 100 : null;
+      const actualHours = rollup.byModuleId.get(node.id)?.cumulativeHours ?? 0;
+      const actualDays = rawManDays(actualHours);
+      const isHighEffortLowCompletion =
+        totalItems > 0 && (completionPct ?? 0) < 30 && actualHours >= 8;
+
+      return {
+        module: node,
+        depth,
+        totalItems,
+        doneItems,
+        inProgressItems,
+        overdueItems,
+        completionPct,
+        actualHours,
+        actualDays,
+        isHighEffortLowCompletion,
+      };
+    });
+
+    // Contract totals (unique items across all modules + contract-level unassigned items)
+    const contractItems: WorkItem[] = [...(itemsByContractNoModule.get(c.id) ?? [])];
+    for (const m of sortedModules) {
+      contractItems.push(...(itemsByModuleId.get(m.id) ?? []));
+    }
+    const cTotalItems = contractItems.length;
+    const cDoneItems = contractItems.filter((w) => w.status === '已完成').length;
+    const cInProgressItems = cTotalItems - cDoneItems;
+    const cOverdueItems = contractItems.filter(isItemOverdue).length;
+    const cCompletionPct = cTotalItems > 0 ? (cDoneItems / cTotalItems) * 100 : null;
+    const cActualHours = rollup.byContractId.get(c.id)?.totalHours ?? 0;
+
+    if (rows.length === 0 && cTotalItems === 0 && cActualHours <= 0) continue;
+
+    groups.push({
+      contract: c,
+      projectName: resolveProjectName(c.projectId),
+      totalItems: cTotalItems,
+      doneItems: cDoneItems,
+      inProgressItems: cInProgressItems,
+      overdueItems: cOverdueItems,
+      completionPct: cCompletionPct,
+      actualHours: cActualHours,
+      actualDays: rawManDays(cActualHours),
+      rows,
+    });
+  }
+
+  return groups;
+});
+
+const deliveryAnomalyModuleCount = computed<number>(() =>
+  deliveryModuleMatrixGroups.value.reduce(
+    (sum, grp) => sum + grp.rows.filter((r) => r.isHighEffortLowCompletion).length,
+    0
+  )
+);
+
+interface AgingBucketRow {
+  key: string;
+  label: string;
+  tone: 'ok' | 'accent' | 'warn' | 'danger';
+  count: number;
+  sharePct: number;
+}
+
+const deliveryAgingBuckets = computed<AgingBucketRow[]>(() => {
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  for (const item of deliveryActiveItems.value) {
+    const days = itemStaleDays(item);
+    if (days <= 3) b0++;
+    else if (days <= 7) b1++;
+    else if (days <= 14) b2++;
+    else b3++;
+  }
+  const total = deliveryActiveItems.value.length;
+  return [
+    { key: '0-3d', label: '活跃推进 (0–3 天)', tone: 'ok', count: b0, sharePct: pctOf(b0, total) },
+    { key: '4-7d', label: '常规跟进 (4–7 天)', tone: 'accent', count: b1, sharePct: pctOf(b1, total) },
+    { key: '8-14d', label: '轻度停滞 (8–14 天)', tone: 'warn', count: b2, sharePct: pctOf(b2, total) },
+    { key: '>14d', label: '严重停滞 (>14 天)', tone: 'danger', count: b3, sharePct: pctOf(b3, total) },
+  ];
+});
+
+interface OwnerBottleneckRow {
+  ownerId: string;
+  ownerName: string;
+  activeCount: number;
+  waitingCount: number;
+  overdueCount: number;
+  severeStaleCount: number;
+}
+
+const deliveryOwnerBottlenecks = computed<OwnerBottleneckRow[]>(() => {
+  const byOwner = new Map<
+    string,
+    { activeCount: number; waitingCount: number; overdueCount: number; severeStaleCount: number }
+  >();
+  for (const item of deliveryActiveItems.value) {
+    const oid = item.ownerId || 'UNASSIGNED';
+    const cur = byOwner.get(oid) ?? { activeCount: 0, waitingCount: 0, overdueCount: 0, severeStaleCount: 0 };
+    cur.activeCount++;
+    if (item.status === '待反馈') cur.waitingCount++;
+    if (isItemOverdue(item)) cur.overdueCount++;
+    if (itemStaleDays(item) > 14) cur.severeStaleCount++;
+    byOwner.set(oid, cur);
+  }
+  return [...byOwner.entries()]
+    .map(([ownerId, stat]) => ({
+      ownerId,
+      ownerName: ownerId === 'UNASSIGNED' ? '未指定' : store.getPerson(ownerId).name,
+      ...stat,
+    }))
+    .sort((a, b) => {
+      const aRisk = a.waitingCount + a.overdueCount + a.severeStaleCount;
+      const bRisk = b.waitingCount + b.overdueCount + b.severeStaleCount;
+      if (bRisk !== aRisk) return bRisk - aRisk;
+      return b.activeCount - a.activeCount;
+    });
+});
+
+interface ProjectBottleneckRow {
+  projectId: string;
+  projectName: string;
+  activeCount: number;
+  waitingCount: number;
+  overdueCount: number;
+  severeStaleCount: number;
+}
+
+const deliveryProjectBottlenecks = computed<ProjectBottleneckRow[]>(() => {
+  const byProj = new Map<
+    string,
+    { activeCount: number; waitingCount: number; overdueCount: number; severeStaleCount: number }
+  >();
+  for (const item of deliveryActiveItems.value) {
+    const pid = item.projectId || 'COMMON';
+    const cur = byProj.get(pid) ?? { activeCount: 0, waitingCount: 0, overdueCount: 0, severeStaleCount: 0 };
+    cur.activeCount++;
+    if (item.status === '待反馈') cur.waitingCount++;
+    if (isItemOverdue(item)) cur.overdueCount++;
+    if (itemStaleDays(item) > 14) cur.severeStaleCount++;
+    byProj.set(pid, cur);
+  }
+  return [...byProj.entries()]
+    .map(([projectId, stat]) => ({
+      projectId,
+      projectName: resolveProjectName(projectId),
+      ...stat,
+    }))
+    .sort((a, b) => {
+      const aRisk = a.waitingCount + a.overdueCount + a.severeStaleCount;
+      const bRisk = b.waitingCount + b.overdueCount + b.severeStaleCount;
+      if (bRisk !== aRisk) return bRisk - aRisk;
+      return b.activeCount - a.activeCount;
+    });
+});
 </script>
 
 <template>
@@ -1498,46 +2260,123 @@ const drillItemRankRows = computed(() => {
       <div>
         <div class="view-title-row">
           <h1 class="view-title">项目与多维统计分析</h1>
-          <span class="pill accent">{{ perspective === 'project' ? '项目视角' : '人员视角' }}</span>
+          <span class="pill accent">
+            {{
+              activeDimension === 'workload'
+                ? perspective === 'project'
+                  ? '项目视角'
+                  : '人员视角'
+                : activeDimension === 'budget'
+                  ? '预算燃尽核算'
+                  : '交付闭环快照'
+            }}
+          </span>
         </div>
         <p class="view-subtitle">
-          支持按本日/本周/本月/本年切片，点击工时面积图块查看事项详情，或点击排行柱/扇区/明细行下钻至单项目/单成员深度视图。
+          {{
+            activeDimension === 'workload'
+              ? '支持按本日/本周/本月/本年切片，点击工时面积图块查看事项详情，或点击排行柱/扇区/明细行下钻至单项目/单成员深度视图。'
+              : activeDimension === 'budget'
+                ? '按项目预算人天对比全周期累计实际投入（自动排除计划与预填工时），定位合同外范围蔓延消耗。'
+                : '汇总合同功能模块完成率、活跃事项停滞老化分桶、待反馈与超期卡点及合同款项履约进度。'
+          }}
         </p>
       </div>
       <div class="view-toolbar">
-        <div class="seg-group">
-          <button type="button" class="seg-btn" :class="{ active: perspective === 'project' }" @click="perspective = 'project'">
-            项目维度
-          </button>
-          <button type="button" class="seg-btn" :class="{ active: perspective === 'person' }" @click="perspective = 'person'">
-            人员维度
-          </button>
-        </div>
-        <label
-          v-if="perspective === 'person'"
-          class="include-inactive-label"
-          title="开启后将纳入已停用人员及外部客户联系人供历史全量核查"
-        >
-          <input v-model="includeInactiveOrExternalPeople" type="checkbox" class="include-inactive-checkbox" />
-          <span>含停用/外部人员</span>
-        </label>
-        <div class="seg-group">
-          <button
-            v-for="r in RANGE_TABS"
-            :key="r.key"
-            type="button"
-            class="seg-btn"
-            :class="{ active: range === r.key }"
-            @click="range = r.key"
+        <template v-if="activeDimension === 'workload'">
+          <div class="seg-group">
+            <button type="button" class="seg-btn" :class="{ active: perspective === 'project' }" @click="perspective = 'project'">
+              项目维度
+            </button>
+            <button type="button" class="seg-btn" :class="{ active: perspective === 'person' }" @click="perspective = 'person'">
+              人员维度
+            </button>
+          </div>
+          <label
+            v-if="perspective === 'person'"
+            class="include-inactive-label"
+            title="开启后将纳入已停用人员及外部客户联系人供历史全量核查"
           >
-            {{ r.label }}
-          </button>
-        </div>
+            <input v-model="includeInactiveOrExternalPeople" type="checkbox" class="include-inactive-checkbox" />
+            <span>含停用/外部人员</span>
+          </label>
+          <div class="seg-group">
+            <button
+              v-for="r in RANGE_TABS"
+              :key="r.key"
+              type="button"
+              class="seg-btn"
+              :class="{ active: range === r.key }"
+              @click="range = r.key"
+            >
+              {{ r.label }}
+            </button>
+          </div>
+        </template>
+        <span v-else-if="activeDimension === 'budget'" class="pill slate">
+          全周期累计核算 · {{ hoursDivisor }}h = 1 人天
+        </span>
+        <span v-else class="pill slate">
+          实时交付状态 · 基准日 {{ today }}
+        </span>
       </div>
     </div>
 
-    <!-- LEVEL 1: Global Overview -->
-    <template v-if="!drillEntity">
+    <!-- Shared Dimension Tab Bar & Project Scope Filter -->
+    <div class="view-filter-bar">
+      <div class="seg-group analytics-dim-tabs" role="tablist" aria-label="分析维度切换">
+        <button
+          v-for="(tab, idx) in ANALYTICS_DIMENSIONS"
+          :id="`analytics-tab-${tab.key}`"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          :aria-selected="activeDimension === tab.key"
+          :aria-controls="`analytics-panel-${tab.key}`"
+          class="seg-btn"
+          :class="{ active: activeDimension === tab.key }"
+          @click="activeDimension = tab.key"
+          @keydown="onDimensionTabKeydown($event, idx)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+      <div class="filter-group">
+        <label class="scope-filter-label" for="analytics-project-scope">项目范围</label>
+        <select
+          id="analytics-project-scope"
+          v-model="contractScopeProjectFilter"
+          class="mini-select"
+          aria-label="筛选分析项目范围"
+        >
+          <option value="">全部项目（全局）</option>
+          <option v-for="p in store.projects" :key="p.id" :value="p.id">
+            {{ p.name }}{{ p.archived ? '（已归档）' : '' }}
+          </option>
+        </select>
+        <button
+          v-if="contractScopeProjectFilter && !store.scopedProject"
+          type="button"
+          class="text-btn"
+          @click="contractScopeProjectFilter = ''"
+        >
+          切回全部项目
+        </button>
+        <span v-if="activeDimension === 'workload'" class="pill slate pill-xs">
+          时间窗口：{{ activeRangeLabel }}
+        </span>
+      </div>
+    </div>
+
+    <!-- TAB 1: 工时与模块投入 (Preserves 100% of existing views & charts) -->
+    <div
+      v-if="activeDimension === 'workload'"
+      id="analytics-panel-workload"
+      role="tabpanel"
+      aria-labelledby="analytics-tab-workload"
+    >
+      <!-- LEVEL 1: Global Overview -->
+      <template v-if="!drillEntity">
       <div class="metric-strip">
         <div class="metric-tile">
           <div class="metric-label">
@@ -2272,7 +3111,686 @@ const drillItemRankRows = computed(() => {
           </table>
         </div>
       </div>
-    </template>
+      </template>
+    </div>
+
+    <!-- TAB 2: 预算燃尽与范围蔓延 -->
+    <div
+      v-if="activeDimension === 'budget'"
+      id="analytics-panel-budget"
+      role="tabpanel"
+      aria-labelledby="analytics-tab-budget"
+    >
+      <!-- Top 4 KPI Cards -->
+      <div class="metric-strip">
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>总预算人天</span>
+            <span class="pill slate pill-xs">{{ budgetKpiSummary.projectsWithBudgetCount }} 个项目</span>
+          </div>
+          <div class="metric-value">
+            {{ budgetKpiSummary.totalBudgetDays > 0 ? formatBudgetDays(budgetKpiSummary.totalBudgetDays) : '—' }}
+            <span v-if="budgetKpiSummary.totalBudgetDays > 0" class="metric-unit">人天</span>
+          </div>
+          <div class="metric-sub">
+            标准折算 {{ hoursDivisor }}h = 1 人天
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>累计实际投入</span>
+            <span
+              v-if="budgetKpiSummary.burnPct !== null"
+              class="pill pill-xs"
+              :class="budgetKpiSummary.burnPct > 100 ? 'danger' : budgetKpiSummary.burnPct > 85 ? 'warn' : 'ok'"
+            >
+              已燃尽 {{ budgetKpiSummary.burnPct.toFixed(1) }}%
+            </span>
+          </div>
+          <div
+            class="metric-value"
+            :class="{
+              'metric-value--danger': budgetKpiSummary.burnPct !== null && budgetKpiSummary.burnPct > 100,
+              'metric-value--warn': budgetKpiSummary.burnPct !== null && budgetKpiSummary.burnPct > 85 && budgetKpiSummary.burnPct <= 100,
+            }"
+          >
+            {{ formatDays(budgetKpiSummary.totalDays) }}
+            <span class="metric-unit">人天</span>
+          </div>
+          <div class="metric-sub">
+            {{ budgetKpiSummary.totalHours.toFixed(1) }}h · 已剔除计划/预填工时
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同内交付投入</span>
+            <span class="pill ok pill-xs">{{ budgetKpiSummary.inSharePct.toFixed(1) }}%</span>
+          </div>
+          <div class="metric-value">
+            {{ formatDays(budgetKpiSummary.inDays) }}
+            <span class="metric-unit">人天</span>
+          </div>
+          <div class="metric-sub">
+            {{ budgetKpiSummary.inHours.toFixed(1) }}h · 占实际投入 {{ budgetKpiSummary.inSharePct.toFixed(1) }}%
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同外范围蔓延</span>
+            <span
+              class="pill pill-xs"
+              :class="budgetKpiSummary.scopeCreepPct > 30 ? 'danger' : budgetKpiSummary.scopeCreepPct > 20 ? 'warn' : 'slate'"
+            >
+              占比 {{ budgetKpiSummary.scopeCreepPct.toFixed(1) }}%
+            </span>
+          </div>
+          <div
+            class="metric-value"
+            :class="{
+              'metric-value--danger': budgetKpiSummary.scopeCreepPct > 30,
+              'metric-value--warn': budgetKpiSummary.scopeCreepPct > 20 && budgetKpiSummary.scopeCreepPct <= 30,
+            }"
+          >
+            {{ formatDays(budgetKpiSummary.outDays) }}
+            <span class="metric-unit">人天</span>
+          </div>
+          <div class="metric-sub">
+            {{ budgetKpiSummary.outHours.toFixed(1) }}h ·
+            {{ budgetKpiSummary.scopeCreepPct > 20 ? '合同外占比偏高 (>20%)' : '范围蔓延受控 (<=20%)' }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Project Budget Burn & Scope Breakdown Table -->
+      <div class="panel-card">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>{{ selectedScopeProject ? `单项目预算燃尽 · ${selectedScopeProject.name}` : '多项目预算燃尽与合同范围对比' }}</span>
+            <span v-if="budgetKpiSummary.overrunCount > 0" class="pill danger pill-xs">
+              超预算 {{ budgetKpiSummary.overrunCount }}
+            </span>
+            <span v-if="budgetKpiSummary.nearBudgetCount > 0" class="pill warn pill-xs">
+              接近预算 {{ budgetKpiSummary.nearBudgetCount }}
+            </span>
+            <span v-if="budgetKpiSummary.highCreepCount > 0" class="pill warn pill-xs">
+              范围蔓延偏高 {{ budgetKpiSummary.highCreepCount }}
+            </span>
+          </div>
+          <div class="panel-head-controls">
+            <span class="burn-legend">
+              <span class="burn-legend-item"><span class="burn-dot is-in" />合同内</span>
+              <span class="burn-legend-item"><span class="burn-dot is-out" />合同外</span>
+            </span>
+            <span class="head-hint">
+              {{ selectedScopeProject ? '仅统计已发生工时' : '点击项目行可下钻至单项目合同拆解' }}
+            </span>
+          </div>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">项目名称与阶段</th>
+                <th>预算 (人天)</th>
+                <th>合同内投入 (人天)</th>
+                <th>合同外投入 (人天)</th>
+                <th>未归属模块投入 (人天)</th>
+                <th>剩余预算 (人天)</th>
+                <th class="col-burn-bar">预算燃尽进度</th>
+                <th>健康状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in budgetProjectRows"
+                :key="row.projectId"
+                :class="{ 'row-static': row.projectId === 'COMMON' }"
+                @click="row.projectId !== 'COMMON' && (contractScopeProjectFilter = row.projectId)"
+              >
+                <td class="cell-wrap">
+                  <div class="entity-name-cell">
+                    <strong>{{ row.name }}</strong>
+                    <span class="pill slate pill-xs">{{ row.phase }}</span>
+                    <span v-if="row.archived" class="pill slate pill-xs">已归档</span>
+                  </div>
+                </td>
+                <td class="mono tabular">
+                  {{ row.budgetDays !== null ? formatBudgetDays(row.budgetDays) : '未设预算' }}
+                </td>
+                <td class="mono tabular">
+                  {{ formatDays(row.inDays) }}
+                  <span class="hours-days-sub">({{ row.inHours.toFixed(1) }}h)</span>
+                </td>
+                <td class="mono tabular" :class="row.isHighScopeCreep ? 'text-warn-cell' : ''">
+                  {{ formatDays(row.outDays) }}
+                  <span class="hours-days-sub">({{ row.outHours.toFixed(1) }}h)</span>
+                </td>
+                <td class="mono tabular text-secondary-cell">
+                  {{ formatDays(row.unassignedDays) }}
+                </td>
+                <td class="mono tabular" :class="row.remainingDays !== null && row.remainingDays < 0 ? 'text-danger-cell' : ''">
+                  <template v-if="row.remainingDays === null">—</template>
+                  <template v-else-if="row.remainingDays < 0">
+                    <strong>超支 {{ formatDays(Math.abs(row.remainingDays)) }} 人天</strong>
+                  </template>
+                  <template v-else>{{ formatDays(row.remainingDays) }}</template>
+                </td>
+                <td>
+                  <div class="burn-stack-wrap">
+                    <div
+                      class="burn-stack-track"
+                      :title="`合同内 ${formatDays(row.inDays)} 人天 / 合同外 ${formatDays(row.outDays)} 人天`"
+                    >
+                      <div class="burn-stack-seg is-in" :style="{ width: `${row.inBarPct}%` }" />
+                      <div class="burn-stack-seg is-out" :style="{ width: `${row.outBarPct}%` }" />
+                    </div>
+                    <span
+                      class="mono tabular progress-pct"
+                      :class="row.isOverrun ? 'text-danger-cell' : row.isNearBudget ? 'text-warn-cell' : ''"
+                    >
+                      {{ row.burnPct !== null ? `${row.burnPct.toFixed(1)}%` : '—' }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <div class="health-badges-cell">
+                    <span v-if="row.isOverrun" class="pill danger pill-xs">已超预算</span>
+                    <span v-else-if="row.isNearBudget" class="pill warn pill-xs">接近预算 &gt;85%</span>
+                    <span v-else-if="row.budgetDays === null" class="pill slate pill-xs">未设预算</span>
+                    <span v-if="row.isHighScopeCreep" class="pill warn pill-xs">
+                      合同外占比偏高 {{ row.outSharePct.toFixed(0) }}%
+                    </span>
+                    <span v-if="row.isHealthy" class="pill ok pill-xs">健康</span>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="budgetProjectRows.length === 0">
+                <td colspan="8" class="table-empty-cell">当前范围内暂无项目预算或工时数据。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Single-Project Deep Per-Contract & Per-Module Burn Breakdown -->
+      <div v-if="selectedScopeProject" class="panel-card">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>单项目合同与功能模块燃尽拆解</span>
+            <span class="pill accent pill-xs">{{ selectedScopeProject.name }}</span>
+            <span class="pill slate mono">
+              累计 {{ formatDays(rawManDays(budgetSingleProjectRollup.totalHours)) }} 人天 ({{ budgetSingleProjectRollup.totalHours.toFixed(1) }}h)
+            </span>
+          </div>
+          <span class="head-hint">
+            {{ selectedScopeBudgetHours > 0 ? `项目预算基线 ${formatBudgetDays(selectedScopeProject.budgetDays ?? 0)} 人天 (${selectedScopeBudgetHours.toFixed(0)}h)` : '未设置项目预算基线' }}
+          </span>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">合同 / 功能模块编码与名称</th>
+                <th>范围</th>
+                <th>累计工时</th>
+                <th>折算人天</th>
+                <th>占实际总投入</th>
+                <th class="col-share-bar">占项目预算</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="grp in budgetSingleProjectContractGroups" :key="grp.contract.id">
+                <tr class="group-row">
+                  <td colspan="2">
+                    {{ grp.contract.name }}
+                    <span class="mono contract-meta">{{ grp.contract.code }}</span>
+                  </td>
+                  <td class="mono tabular"><strong>{{ grp.totalHours.toFixed(1) }}h</strong></td>
+                  <td class="mono tabular"><strong>{{ formatDays(rawManDays(grp.totalHours)) }} d</strong></td>
+                  <td class="mono tabular">{{ pctOf(grp.totalHours, budgetSingleProjectRollup.totalHours).toFixed(1) }}%</td>
+                  <td class="mono tabular text-muted-cell">
+                    {{ selectedScopeBudgetHours > 0 ? `${((grp.totalHours / selectedScopeBudgetHours) * 100).toFixed(1)}%` : '—' }}
+                  </td>
+                </tr>
+                <tr v-for="row in grp.rows" :key="row.module.id" class="row-static">
+                  <td class="cell-wrap">
+                    <div class="module-tree-cell" :style="{ paddingLeft: `${row.depth * 18}px` }">
+                      <span v-if="row.depth > 0" class="module-branch-icon">└</span>
+                      <span v-if="row.module.code" class="mono module-code">{{ row.module.code }}</span>
+                      <span :class="row.depth === 0 ? 'module-name-root' : 'module-name-leaf'">{{ row.module.name }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="pill pill-xs" :class="row.module.scope === 'in' ? 'ok' : 'warn'">
+                      {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">{{ row.cumulativeHours.toFixed(1) }}h</td>
+                  <td class="mono tabular"><strong>{{ formatDays(rawManDays(row.cumulativeHours)) }} d</strong></td>
+                  <td class="mono tabular">{{ row.sharePct.toFixed(1) }}%</td>
+                  <td>
+                    <div v-if="selectedScopeBudgetHours > 0" class="progress-mini">
+                      <div class="progress-track progress-track-wide">
+                        <div
+                          class="progress-fill"
+                          :class="row.module.scope === 'in' ? 'ok' : 'warn'"
+                          :style="{ width: `${Math.min(100, (row.cumulativeHours / selectedScopeBudgetHours) * 100)}%` }"
+                        />
+                      </div>
+                      <span class="mono tabular progress-pct">
+                        {{ ((row.cumulativeHours / selectedScopeBudgetHours) * 100).toFixed(1) }}%
+                      </span>
+                    </div>
+                    <span v-else class="text-muted-cell">—</span>
+                  </td>
+                </tr>
+              </template>
+              <tr v-if="budgetSingleProjectRollup.unassignedModuleHours > 0" class="row-static row-unassigned">
+                <td class="cell-wrap"><strong>未关联合同模块的工作</strong></td>
+                <td><span class="pill slate pill-xs">未关联</span></td>
+                <td class="mono tabular">{{ budgetSingleProjectRollup.unassignedModuleHours.toFixed(1) }}h</td>
+                <td class="mono tabular"><strong>{{ formatDays(rawManDays(budgetSingleProjectRollup.unassignedModuleHours)) }} d</strong></td>
+                <td class="mono tabular">
+                  {{ pctOf(budgetSingleProjectRollup.unassignedModuleHours, budgetSingleProjectRollup.totalHours).toFixed(1) }}%
+                </td>
+                <td class="mono tabular text-muted-cell">
+                  {{ selectedScopeBudgetHours > 0 ? `${((budgetSingleProjectRollup.unassignedModuleHours / selectedScopeBudgetHours) * 100).toFixed(1)}%` : '—' }}
+                </td>
+              </tr>
+              <tr v-if="budgetSingleProjectContractGroups.length === 0 && budgetSingleProjectRollup.unassignedModuleHours === 0">
+                <td colspan="6" class="table-empty-cell">该项目暂无合同模块或实际工时记录。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Out-of-Contract Top Consumers Ranking -->
+      <div class="panel-card">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>合同外范围蔓延消耗排行（Top 15）</span>
+            <span class="pill warn mono">合计 {{ formatDays(budgetKpiSummary.outDays) }} 人天</span>
+          </div>
+          <span class="head-hint">用于与甲方复盘合同外新增需求/额外支撑的工作量证据（点击事项可查看详情）</span>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th>编号</th>
+                <th>类型</th>
+                <th class="cell-wrap">需求 / 任务标题</th>
+                <th>所属项目</th>
+                <th>累计合同外工时</th>
+                <th>折算人天</th>
+                <th class="col-share-bar">占合同外投入</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="row in outOfContractConsumers"
+                :key="row.key"
+                :class="{ 'row-static': !row.hasItem }"
+                @click="row.hasItem && store.openInspector('item', row.itemId)"
+              >
+                <td class="mono text-muted-cell">{{ row.itemId || '—' }}</td>
+                <td>
+                  <span class="pill pill-square pill-sm-type" :class="row.typeLabel === '需求' ? 'accent' : 'slate'">
+                    {{ row.typeLabel }}
+                  </span>
+                </td>
+                <td class="cell-wrap"><strong>{{ row.title }}</strong></td>
+                <td>{{ row.projectName }}</td>
+                <td class="mono tabular"><strong>{{ row.hours.toFixed(1) }}h</strong></td>
+                <td class="mono tabular">{{ formatDays(row.manDays) }} d</td>
+                <td>
+                  <div class="progress-mini">
+                    <div class="progress-track progress-track-wide">
+                      <div class="progress-fill warn" :style="{ width: `${row.shareOfOutPct}%` }" />
+                    </div>
+                    <span class="mono tabular progress-pct">{{ row.shareOfOutPct.toFixed(1) }}%</span>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="outOfContractConsumers.length === 0">
+                <td colspan="7" class="table-empty-cell">当前范围内暂无合同外工时消耗。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: 交付闭环与卡点健康 -->
+    <div
+      v-if="activeDimension === 'delivery'"
+      id="analytics-panel-delivery"
+      role="tabpanel"
+      aria-labelledby="analytics-tab-delivery"
+    >
+      <!-- Top 4 KPI Cards -->
+      <div class="metric-strip">
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>事项总体完成率</span>
+            <span class="pill accent pill-xs">{{ deliveryDoneItems.length }} / {{ deliveryEffectiveItems.length }}</span>
+          </div>
+          <div class="metric-value">
+            {{ deliveryCompletionRate !== null ? `${deliveryCompletionRate.toFixed(1)}%` : '—' }}
+          </div>
+          <div class="metric-sub">
+            已剔除终止 {{ deliveryTerminatedCount }} 项 · 周期模板 {{ deliveryRecurringCount }} 项
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label"><span>已超期未闭环</span></div>
+          <div class="metric-value" :class="{ 'metric-value--danger': deliveryOverdueCount > 0 }">
+            {{ deliveryOverdueCount }}
+          </div>
+          <div class="metric-sub">
+            截止日期早于 {{ today }} 的活跃事项
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>停滞 &gt;7天 / 待外部反馈</span>
+          </div>
+          <div class="metric-value" :class="{ 'metric-value--warn': deliveryStalledOrWaitingCount > 0 }">
+            {{ deliveryStalledOrWaitingCount }}
+          </div>
+          <div class="metric-sub">
+            停滞 &gt;7天 {{ deliveryStalledOver7Count }} 项 · 待反馈 {{ deliveryWaitingCount }} 项
+          </div>
+        </div>
+
+        <div class="metric-tile">
+          <div class="metric-label">
+            <span>合同收款 / 付款履约率</span>
+            <span class="pill slate pill-xs">{{ deliveryContractKpi.totalCount }} 份合同</span>
+          </div>
+          <div class="metric-value">
+            <template v-if="deliveryContractKpi.recvRate !== null && deliveryContractKpi.payRate !== null">
+              <span class="contract-rate-split">
+                收 {{ deliveryContractKpi.recvRate.toFixed(1) }}% / 付 {{ deliveryContractKpi.payRate.toFixed(1) }}%
+              </span>
+            </template>
+            <template v-else-if="deliveryContractKpi.recvRate !== null">
+              {{ deliveryContractKpi.recvRate.toFixed(1) }}%
+            </template>
+            <template v-else-if="deliveryContractKpi.payRate !== null">
+              {{ deliveryContractKpi.payRate.toFixed(1) }}%
+            </template>
+            <template v-else>—</template>
+          </div>
+          <div class="metric-sub">
+            <template v-if="deliveryContractKpi.recvCount > 0 && deliveryContractKpi.payCount > 0">
+              收 {{ formatCnyCompact(deliveryContractKpi.recvPaid) }}/{{ formatCnyCompact(deliveryContractKpi.recvTotal) }} ·
+              付 {{ formatCnyCompact(deliveryContractKpi.payPaid) }}/{{ formatCnyCompact(deliveryContractKpi.payTotal) }}
+            </template>
+            <template v-else-if="deliveryContractKpi.recvCount > 0">
+              收款已到账 {{ formatCnyCompact(deliveryContractKpi.recvPaid) }} / 总额 {{ formatCnyCompact(deliveryContractKpi.recvTotal) }}
+            </template>
+            <template v-else-if="deliveryContractKpi.payCount > 0">
+              付款已支付 {{ formatCnyCompact(deliveryContractKpi.payPaid) }} / 总额 {{ formatCnyCompact(deliveryContractKpi.payTotal) }}
+            </template>
+            <template v-else>当前范围暂无合同记录</template>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section A: 合同功能模块「投入 × 完成率」双向矩阵 -->
+      <div class="panel-card">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>合同功能模块「投入 × 完成率」双向矩阵</span>
+            <span v-if="deliveryAnomalyModuleCount > 0" class="pill danger pill-xs">
+              高投入低完成 {{ deliveryAnomalyModuleCount }} 个模块
+            </span>
+          </div>
+          <span class="head-hint">已完成 / 有效非周期事项数对比累计实际投入人天（&ge;1人天且完成率&lt;30%自动标红提示）</span>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">合同 / 功能模块</th>
+                <th>范围</th>
+                <th>关联需求与任务</th>
+                <th>完成 / 进行中 / 超期</th>
+                <th class="col-share-bar">事项完成率</th>
+                <th>累计实际投入</th>
+                <th>健康标注</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="grp in deliveryModuleMatrixGroups" :key="grp.contract.id">
+                <tr class="group-row">
+                  <td colspan="2">
+                    {{ grp.contract.name }}
+                    <span class="mono contract-meta">{{ grp.contract.code }} · {{ grp.projectName }}</span>
+                  </td>
+                  <td class="mono tabular">{{ grp.totalItems }} 项</td>
+                  <td class="mono tabular">{{ grp.doneItems }} / {{ grp.inProgressItems }} / {{ grp.overdueItems }}</td>
+                  <td class="mono tabular">
+                    {{ grp.completionPct !== null ? `${grp.completionPct.toFixed(1)}%` : '—' }}
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ formatDays(grp.actualDays) }} 人天</strong>
+                    <span class="hours-days-sub">({{ grp.actualHours.toFixed(1) }}h)</span>
+                  </td>
+                  <td class="text-muted-cell">合同汇总</td>
+                </tr>
+                <tr v-for="row in grp.rows" :key="row.module.id" class="row-static">
+                  <td class="cell-wrap">
+                    <div class="module-tree-cell" :style="{ paddingLeft: `${row.depth * 18}px` }">
+                      <span v-if="row.depth > 0" class="module-branch-icon">└</span>
+                      <span v-if="row.module.code" class="mono module-code">{{ row.module.code }}</span>
+                      <span :class="row.depth === 0 ? 'module-name-root' : 'module-name-leaf'">{{ row.module.name }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="pill pill-xs" :class="row.module.scope === 'in' ? 'ok' : 'warn'">
+                      {{ row.module.scope === 'in' ? '合同内' : '合同外' }}
+                    </span>
+                  </td>
+                  <td class="mono tabular">{{ row.totalItems }} 项</td>
+                  <td class="mono tabular">
+                    <span>{{ row.doneItems }}</span> /
+                    <span>{{ row.inProgressItems }}</span> /
+                    <span :class="row.overdueItems > 0 ? 'text-danger-cell' : 'text-muted-cell'">{{ row.overdueItems }}</span>
+                  </td>
+                  <td>
+                    <div v-if="row.completionPct !== null" class="progress-mini">
+                      <div class="progress-track progress-track-wide">
+                        <div
+                          class="progress-fill"
+                          :class="row.completionPct >= 80 ? 'ok' : row.completionPct < 30 && row.actualHours >= 8 ? 'danger' : ''"
+                          :style="{ width: `${row.completionPct}%` }"
+                        />
+                      </div>
+                      <span class="mono tabular progress-pct">{{ row.completionPct.toFixed(1) }}%</span>
+                    </div>
+                    <span v-else class="text-muted-cell">—</span>
+                  </td>
+                  <td class="mono tabular">
+                    <strong>{{ formatDays(row.actualDays) }} 人天</strong>
+                    <span class="hours-days-sub">({{ row.actualHours.toFixed(1) }}h)</span>
+                  </td>
+                  <td>
+                    <span v-if="row.isHighEffortLowCompletion" class="pill danger pill-xs">高投入低完成</span>
+                    <span v-else-if="row.completionPct === 100 && row.totalItems > 0" class="pill ok pill-xs">已闭环</span>
+                    <span v-else-if="row.overdueItems > 0" class="pill warn pill-xs">含超期项</span>
+                    <span v-else class="text-muted-cell">—</span>
+                  </td>
+                </tr>
+              </template>
+              <tr v-if="deliveryModuleMatrixGroups.length === 0">
+                <td colspan="7" class="table-empty-cell">当前范围内暂无合同功能模块或关联交付事项。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Section B: 未闭环事项停滞老化分布 & 外部反馈卡点统计 -->
+      <div class="analytics-2col">
+        <div class="panel-card">
+          <div class="panel-head">
+            <div class="panel-title">未闭环事项停滞老化分布</div>
+            <span class="pill slate mono">在手活跃 {{ deliveryActiveItems.length }} 项</span>
+          </div>
+          <div class="panel-body padded">
+            <div class="aging-bucket-list">
+              <div v-for="b in deliveryAgingBuckets" :key="b.key" class="aging-bucket-row">
+                <div class="aging-bucket-meta">
+                  <span class="pill pill-xs" :class="b.tone">{{ b.label }}</span>
+                  <span class="mono tabular aging-bucket-count">
+                    <strong>{{ b.count }} 项</strong>
+                    <span class="hours-days-sub">({{ b.sharePct.toFixed(1) }}%)</span>
+                  </span>
+                </div>
+                <div class="progress-track aging-track">
+                  <div class="progress-fill" :class="b.tone === 'accent' ? '' : b.tone" :style="{ width: `${b.sharePct}%` }" />
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!selectedScopeProject && deliveryProjectBottlenecks.length > 0" class="sub-table-block">
+              <div class="sub-table-title">分项目卡点汇总</div>
+              <div class="dense-table-wrap">
+                <table class="dense-table">
+                  <thead>
+                    <tr>
+                      <th class="cell-wrap-sm">项目</th>
+                      <th>活跃</th>
+                      <th>待反馈</th>
+                      <th>超期</th>
+                      <th>停滞&gt;14天</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="p in deliveryProjectBottlenecks" :key="p.projectId" class="row-static">
+                      <td class="cell-wrap-sm">{{ p.projectName }}</td>
+                      <td class="mono tabular">{{ p.activeCount }}</td>
+                      <td class="mono tabular" :class="p.waitingCount > 0 ? 'text-warn-cell' : 'text-muted-cell'">{{ p.waitingCount }}</td>
+                      <td class="mono tabular" :class="p.overdueCount > 0 ? 'text-danger-cell' : 'text-muted-cell'">{{ p.overdueCount }}</td>
+                      <td class="mono tabular" :class="p.severeStaleCount > 0 ? 'text-danger-cell' : 'text-muted-cell'">{{ p.severeStaleCount }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-head">
+            <div class="panel-title">负责人待反馈与停滞卡点统计</div>
+            <span class="head-hint">按卡点总数降序</span>
+          </div>
+          <div class="dense-table-wrap">
+            <table class="dense-table">
+              <thead>
+                <tr>
+                  <th>负责人</th>
+                  <th>在手活跃数</th>
+                  <th>待反馈数</th>
+                  <th>超期数</th>
+                  <th>严重停滞(&gt;14天)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in deliveryOwnerBottlenecks" :key="row.ownerId" class="row-static">
+                  <td><strong>{{ row.ownerName }}</strong></td>
+                  <td class="mono tabular">{{ row.activeCount }}</td>
+                  <td class="mono tabular" :class="row.waitingCount > 0 ? 'text-warn-cell' : 'text-muted-cell'">
+                    {{ row.waitingCount }}
+                  </td>
+                  <td class="mono tabular" :class="row.overdueCount > 0 ? 'text-danger-cell' : 'text-muted-cell'">
+                    {{ row.overdueCount }}
+                  </td>
+                  <td class="mono tabular" :class="row.severeStaleCount > 0 ? 'text-danger-cell' : 'text-muted-cell'">
+                    {{ row.severeStaleCount }}
+                  </td>
+                </tr>
+                <tr v-if="deliveryOwnerBottlenecks.length === 0">
+                  <td colspan="5" class="table-empty-cell">当前范围内暂无未闭环活跃事项。</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section C: 合同款项批次履约概览 -->
+      <div v-if="deliveryContractRows.length > 0" class="panel-card">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>合同款项批次履约概览</span>
+            <span class="pill slate mono">{{ deliveryContractRows.length }} 份合同</span>
+          </div>
+          <span class="head-hint">汇总收款/付款合同实际履约进度及各期次当前状态分布</span>
+        </div>
+        <div class="dense-table-wrap">
+          <table class="dense-table">
+            <thead>
+              <tr>
+                <th class="cell-wrap">合同名称 / 方向</th>
+                <th>所属项目</th>
+                <th>合同总额</th>
+                <th>已收 / 已付金额</th>
+                <th>待收 / 待付余额</th>
+                <th class="col-share-bar">履约进度</th>
+                <th>批次状态分布</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in deliveryContractRows" :key="row.contract.id" class="row-static">
+                <td class="cell-wrap">
+                  <div class="entity-name-cell">
+                    <span class="pill pill-xs" :class="row.direction === 'payable' ? 'warn' : 'ok'">
+                      {{ row.direction === 'payable' ? '付款合同' : '收款合同' }}
+                    </span>
+                    <strong>{{ row.contract.name }}</strong>
+                    <span class="mono entity-sub">{{ row.contract.code }}</span>
+                  </div>
+                </td>
+                <td>{{ row.projectName }}</td>
+                <td class="mono tabular">{{ formatCny(row.totalAmount) }}</td>
+                <td class="mono tabular"><strong>{{ formatCny(row.paidAmount) }}</strong></td>
+                <td class="mono tabular text-secondary-cell">{{ formatCny(row.remainingAmount) }}</td>
+                <td>
+                  <div class="progress-mini">
+                    <div class="progress-track progress-track-wide">
+                      <div
+                        class="progress-fill"
+                        :class="row.fulfillmentPct >= 100 ? 'ok' : row.direction === 'payable' ? 'warn' : ''"
+                        :style="{ width: `${row.fulfillmentPct}%` }"
+                      />
+                    </div>
+                    <span class="mono tabular progress-pct">{{ row.fulfillmentPct.toFixed(1) }}%</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="health-badges-cell">
+                    <span v-if="row.settledCount > 0" class="pill ok pill-xs">已结清 {{ row.settledCount }}</span>
+                    <span v-if="row.preparingCount > 0" class="pill warn pill-xs">准备申请中 {{ row.preparingCount }}</span>
+                    <span v-if="row.pendingCount > 0" class="pill slate pill-xs">未触发 {{ row.pendingCount }}</span>
+                    <span v-if="row.totalBatches === 0" class="text-muted-cell">暂无批次</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2482,5 +4000,139 @@ const drillItemRankRows = computed(() => {
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+}
+
+.analytics-dim-tabs {
+  flex-wrap: wrap;
+}
+
+.scope-filter-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.metric-value--warn {
+  color: var(--warn);
+}
+
+.metric-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.text-warn-cell {
+  color: var(--warn);
+}
+
+.col-burn-bar {
+  min-width: 165px;
+}
+
+.burn-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.burn-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.burn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.burn-dot.is-in,
+.burn-stack-seg.is-in {
+  background: var(--ok);
+}
+
+.burn-dot.is-out,
+.burn-stack-seg.is-out {
+  background: var(--warn);
+}
+
+.burn-stack-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.burn-stack-track {
+  display: flex;
+  width: 96px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--bg-code);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.burn-stack-seg {
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.health-badges-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.contract-rate-split {
+  font-size: 17px;
+}
+
+.aging-bucket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aging-bucket-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aging-bucket-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.aging-bucket-count {
+  font-size: 12px;
+}
+
+.aging-track {
+  width: 100%;
+  height: 7px;
+}
+
+.sub-table-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.sub-table-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
 }
 </style>

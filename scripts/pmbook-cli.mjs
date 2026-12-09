@@ -3619,6 +3619,7 @@ function main() {
               m.location,
               m.transcriptSnippet,
               ...(m.notesHtml || []),
+              ...(m.chapters || []).flatMap((ch) => [ch.title, ch.summary]),
               ...(m.candidates || []).map((c) => c.text)
             )
           )

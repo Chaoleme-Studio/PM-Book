@@ -2455,7 +2455,12 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const core = (text: string): string => extractStrictActionCore(text);
     const candidateCore = core(cand.text);
     if (!candidateCore) return [...ids];
-    const passages = [mtg.summary ?? '', ...(mtg.notesHtml ?? []), mtg.transcriptSnippet]
+    const passages = [
+      mtg.summary ?? '',
+      ...(mtg.notesHtml ?? []),
+      ...(mtg.chapters ?? []).flatMap((ch) => [ch.title, ch.summary]),
+      mtg.transcriptSnippet,
+    ]
       .filter(Boolean)
       .flatMap((text) => String(text).replace(/<\/?(?:p|div|li|br|h[1-6])[^>]*>/gi, '\n')
         .replace(/<[^>]*>/g, ' ').split(/[，,；;。！？!?\n]+/));
@@ -2558,7 +2563,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
 
   function updateMeeting(
     meetingId: string,
-    patch: Partial<Pick<Meeting, 'title' | 'date' | 'location' | 'summary' | 'projectId' | 'transcriptSnippet' | 'notesHtml' | 'attendees'>> & { recurrence?: Meeting['recurrence'] | null },
+    patch: Partial<Pick<Meeting, 'title' | 'date' | 'location' | 'summary' | 'projectId' | 'transcriptSnippet' | 'notesHtml' | 'chapters' | 'attendees'>> & { recurrence?: Meeting['recurrence'] | null },
     options?: { silent?: boolean }
   ): void {
     if (!ensureWorkspaceWritable()) return;
@@ -2594,14 +2599,22 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (patch.projectId !== undefined) mtg.projectId = patch.projectId;
     if (patch.transcriptSnippet !== undefined) mtg.transcriptSnippet = patch.transcriptSnippet;
     if (patch.notesHtml !== undefined) mtg.notesHtml = patch.notesHtml;
+    if (patch.chapters !== undefined) mtg.chapters = patch.chapters;
     if (patch.attendees !== undefined && patch.attendees.length > 0) mtg.attendees = patch.attendees;
     if (patch.recurrence === null) delete mtg.recurrence;
     else if (patch.recurrence !== undefined) mtg.recurrence = patch.recurrence;
-    registerTemporaryMentions([mtg.title, mtg.summary ?? '', ...mtg.notesHtml, mtg.transcriptSnippet].join('\n'));
+    registerTemporaryMentions([
+      mtg.title,
+      mtg.summary ?? '',
+      ...mtg.notesHtml,
+      ...(mtg.chapters ?? []).flatMap((ch) => [ch.title, ch.summary]),
+      mtg.transcriptSnippet,
+    ].join('\n'));
     if (
       patch.title !== undefined ||
       patch.summary !== undefined ||
       patch.notesHtml !== undefined ||
+      patch.chapters !== undefined ||
       patch.transcriptSnippet !== undefined ||
       patch.projectId !== undefined
     ) {

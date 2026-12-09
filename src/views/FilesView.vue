@@ -13,26 +13,71 @@ import {
   FolderPlus,
   FolderSearch,
   Link2,
-  PanelRightClose,
-  PanelRightOpen,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-vue-next';
-import { PM_ACCEPTANCE_CHECKLIST, PM_LIFECYCLE_FOLDERS } from '@/data/seed';
+import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
 import { V2_LIFECYCLE_FOLDERS } from '@/utils/v2Migration';
-import type { ActivityEntry, LocalFileRef, WorkItem } from '@/types/pmbook';
+import type {
+  ActivityEntry,
+  Contract,
+  LocalFileRef,
+  Meeting,
+  PaymentInstallment,
+  WorkItem,
+} from '@/types/pmbook';
+
+type SmartViewKey =
+  | 'all'
+  | 'staging'
+  | 'unlinked'
+  | 'workitems'
+  | 'contracts'
+  | 'meetings'
+  | 'missing';
+
+interface FolderTreeNode {
+  path: string;
+  name: string;
+  depth: number;
+}
+
+interface ContractAttributionRef {
+  key: string;
+  contract: Contract;
+  kind: 'contract' | 'installment';
+  installment?: PaymentInstallment;
+  label: string;
+  detail: string;
+}
+
+interface FileAttribution {
+  workItems: WorkItem[];
+  directWorkItemIds: Set<string>;
+  rawWorkItemIds: string[];
+  activityMeta: { item: WorkItem; act: ActivityEntry } | null;
+  isActivityOutput: boolean;
+  contracts: ContractAttributionRef[];
+  inContractFolder: boolean;
+  meetings: Meeting[];
+  inMeetingFolder: boolean;
+  isStaging: boolean;
+  hasBusinessLink: boolean;
+  searchText: string;
+}
 
 const store = usePmBookStore();
 
-const viewMode = ref<'opus' | 'acceptance'>('opus');
-const hideRightPane = ref(false);
 const selectedProjectId = ref<string>(store.scopedProject?.id ?? store.projects[0]?.id ?? '');
+const smartView = ref<SmartViewKey>('all');
 const selectedFolder = ref<string>('ALL');
 const selectedFileId = ref<string>('');
-const fileFilterMode = ref<'all' | 'missing' | 'activity' | 'unlinked'>('all');
+const searchQuery = ref<string>('');
 const isDragOver = ref(false);
 const scanning = ref(false);
 const checkingMissing = ref(false);
@@ -53,20 +98,33 @@ const movingFile = ref(false);
 const linkingFileId = ref<string | null>(null);
 
 const folderTemplates = computed<string[]>(() => {
-  const configured = store.workspaceConfig.folderTemplates.length > 0
-    ? store.workspaceConfig.folderTemplates
-    : PM_LIFECYCLE_FOLDERS;
+  const configured =
+    store.workspaceConfig.folderTemplates.length > 0
+      ? store.workspaceConfig.folderTemplates
+      : PM_LIFECYCLE_FOLDERS;
   return [...new Set([...V2_LIFECYCLE_FOLDERS, ...configured])];
 });
 
-interface FolderTreeNode {
-  path: string;
-  name: string;
-  depth: number;
-}
-
 function normalizeDirPath(raw: string): string {
   return raw.trim().replace(/\\+/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function matchesAttachmentRef(file: LocalFileRef, refPath?: string, refName?: string): boolean {
+  const fName = file.name.trim();
+  const fAbs = normalizeDirPath(file.absolutePath || '');
+  const fRel = normalizeDirPath(file.relativePath || '');
+  const p = normalizeDirPath(refPath || '');
+  const n = (refName ?? '').trim();
+
+  if (p) {
+    if (fAbs && p === fAbs) return true;
+    if (fRel && p === fRel) return true;
+    if (p === fName) return true;
+    if (fAbs && fAbs.endsWith(`/${p}`)) return true;
+    if (fRel && fRel.endsWith(`/${p}`)) return true;
+  }
+  if (n && n === fName) return true;
+  return false;
 }
 
 watch(
@@ -152,6 +210,7 @@ watch(
   () => [activeProject.value?.id, activeProject.value?.rootPath],
   () => {
     editingFileId.value = null;
+    linkingFileId.value = null;
     diskSubfolders.value = [];
     void loadDiskSubfolders();
   },
@@ -170,10 +229,28 @@ function matchesFolder(file: LocalFileRef, folder: string): boolean {
   return false;
 }
 
+function isStagingFile(file: LocalFileRef): boolean {
+  return matchesFolder(file, '99-未归档');
+}
+
 const projectFiles = computed<LocalFileRef[]>(() => {
   const proj = activeProject.value;
   if (!proj) return [];
   return store.files.filter((f) => f.projectId === proj.id);
+});
+
+const projectContracts = computed<Contract[]>(() => {
+  const proj = activeProject.value;
+  if (!proj) return [];
+  return store.contracts.filter((c) => c.projectId === proj.id);
+});
+
+const projectMeetings = computed<Meeting[]>(() => {
+  const proj = activeProject.value;
+  if (!proj) return [];
+  return store.meetings.filter(
+    (m) => m.projectId === proj.id || (m.relatedProjectIds ?? []).includes(proj.id)
+  );
 });
 
 const folderTree = computed<FolderTreeNode[]>(() => {
@@ -251,25 +328,35 @@ const allFolderPaths = computed<string[]>(() => folderTree.value.map((n) => n.pa
 const collapsedFoldersByProject = ref<Record<string, string[]>>({});
 const folderStateKey = computed(() => `${store.isSampleMode ? 'sample' : 'prod'}:${activeProject.value?.id ?? ''}`);
 const collapsedFolders = computed(() => new Set(collapsedFoldersByProject.value[folderStateKey.value] ?? []));
-const foldersWithChildren = computed(() => new Set(folderTree.value.flatMap((node) => {
-  const slash = node.path.lastIndexOf('/');
-  return slash >= 0 ? [node.path.slice(0, slash)] : [];
-})));
-const visibleFolderTree = computed(() => folderTree.value.filter((node) => {
-  let slash = node.path.lastIndexOf('/');
-  while (slash >= 0) {
-    const parent = node.path.slice(0, slash);
-    if (collapsedFolders.value.has(parent)) return false;
-    slash = parent.lastIndexOf('/');
-  }
-  return true;
-}));
+const foldersWithChildren = computed(
+  () =>
+    new Set(
+      folderTree.value.flatMap((node) => {
+        const slash = node.path.lastIndexOf('/');
+        return slash >= 0 ? [node.path.slice(0, slash)] : [];
+      })
+    )
+);
+const visibleFolderTree = computed(() =>
+  folderTree.value.filter((node) => {
+    let slash = node.path.lastIndexOf('/');
+    while (slash >= 0) {
+      const parent = node.path.slice(0, slash);
+      if (collapsedFolders.value.has(parent)) return false;
+      slash = parent.lastIndexOf('/');
+    }
+    return true;
+  })
+);
 
 function toggleFolderCollapse(path: string): void {
   const next = new Set(collapsedFolders.value);
   if (next.has(path)) next.delete(path);
   else next.add(path);
-  collapsedFoldersByProject.value = { ...collapsedFoldersByProject.value, [folderStateKey.value]: [...next] };
+  collapsedFoldersByProject.value = {
+    ...collapsedFoldersByProject.value,
+    [folderStateKey.value]: [...next],
+  };
 }
 
 watch(folderTree, (nodes) => {
@@ -278,30 +365,301 @@ watch(folderTree, (nodes) => {
   }
 });
 
-const folderScopedFiles = computed<LocalFileRef[]>(() => {
-  if (selectedFolder.value === 'ALL') return projectFiles.value;
-  return projectFiles.value.filter((f) => matchesFolder(f, selectedFolder.value));
+const workItemById = computed<Map<string, WorkItem>>(() => {
+  return new Map(store.workItems.map((w) => [w.id, w]));
 });
 
-const missingFilesCount = computed<number>(
-  () => folderScopedFiles.value.filter((f) => f.status === 'missing').length
-);
+const fileAttributionMap = computed<Map<string, FileAttribution>>(() => {
+  const map = new Map<string, FileAttribution>();
+  const wiMap = workItemById.value;
+  const contracts = projectContracts.value;
+  const meetings = projectMeetings.value;
 
-const activityFilesCount = computed<number>(
-  () => folderScopedFiles.value.filter((f) => Boolean(f.activityId)).length
-);
+  for (const file of projectFiles.value) {
+    const directIds = new Set<string>(file.linkedItems ?? []);
+    const activityWorkItemIds = new Set<string>();
+    let activityMeta: { item: WorkItem; act: ActivityEntry } | null = null;
+    let isActivityOutput = Boolean(file.activityId);
 
-const unlinkedFilesCount = computed<number>(
-  () => folderScopedFiles.value.filter((f) => getFileLinkedItemIds(f).length === 0).length
-);
+    for (const w of store.workItems) {
+      if (w.fileIds.includes(file.id)) {
+        directIds.add(w.id);
+      }
+      for (const act of w.activities ?? []) {
+        const matchedAct =
+          (act.attachmentFileIds ?? []).includes(file.id) ||
+          (file.activityId && act.id === file.activityId);
+        if (matchedAct) {
+          activityWorkItemIds.add(w.id);
+          isActivityOutput = true;
+          if (!activityMeta) {
+            activityMeta = { item: w, act };
+          }
+        }
+      }
+    }
+
+    const allWorkItemIds = [...new Set([...directIds, ...activityWorkItemIds])];
+    const workItems: WorkItem[] = [];
+    const rawWorkItemIds: string[] = [];
+    for (const id of allWorkItemIds) {
+      const hit = wiMap.get(id);
+      if (hit) workItems.push(hit);
+      else rawWorkItemIds.push(id);
+    }
+
+    // 2) Contract & Installment matching
+    const contractRefs: ContractAttributionRef[] = [];
+    const seenContractKeys = new Set<string>();
+    for (const ct of contracts) {
+      for (const att of ct.attachments ?? []) {
+        if (matchesAttachmentRef(file, att.path, att.name)) {
+          const dedupeKey = `ct:${ct.id}`;
+          if (!seenContractKeys.has(dedupeKey)) {
+            seenContractKeys.add(dedupeKey);
+            contractRefs.push({
+              key: `ct:${ct.id}:${att.id}`,
+              contract: ct,
+              kind: 'contract',
+              label: `📄 合同主件 · ${ct.name}`,
+              detail: `${ct.code} · ${att.category}：${att.name}`,
+            });
+          }
+        }
+      }
+      for (const ins of ct.installments ?? []) {
+        let matchedIns = false;
+        let detail = '';
+        let label = `💰 ${ins.name} 付款凭证`;
+        for (const att of ins.attachments ?? []) {
+          if (matchesAttachmentRef(file, att.path, att.name)) {
+            matchedIns = true;
+            detail = `${ct.name} · ${att.category}：${att.name}`;
+            break;
+          }
+        }
+        if (!matchedIns) {
+          for (const inv of ins.invoiceFiles ?? []) {
+            if (matchesAttachmentRef(file, inv, inv)) {
+              matchedIns = true;
+              label = `💰 ${ins.name} 发票凭证`;
+              detail = `${ct.name} · 发票/凭证：${inv}`;
+              break;
+            }
+          }
+        }
+        if (matchedIns) {
+          const dedupeKey = `ins:${ct.id}:${ins.id}`;
+          if (!seenContractKeys.has(dedupeKey)) {
+            seenContractKeys.add(dedupeKey);
+            contractRefs.push({
+              key: dedupeKey,
+              contract: ct,
+              kind: 'installment',
+              installment: ins,
+              label,
+              detail,
+            });
+          }
+        }
+      }
+    }
+
+    const inContractFolder = matchesFolder(file, '02 合同材料');
+    const inMeetingFolder = matchesFolder(file, '05 会议纪要');
+
+    // 3) Meeting matching
+    const matchedMeetings: Meeting[] = [];
+    const seenMeetingIds = new Set<string>();
+    for (const mtg of meetings) {
+      const viaMedia = (mtg.mediaFiles ?? []).some((m) => matchesAttachmentRef(file, m.path, m.name));
+      const viaSource = workItems.some((w) =>
+        (w.sources ?? []).some(
+          (src) =>
+            src.type === '会议原文' &&
+            src.refId === mtg.id &&
+            (inMeetingFolder || src.label.includes(file.name) || src.quote.includes(file.name))
+        )
+      );
+      const viaBodyMention =
+        file.name.trim().length >= 4 &&
+        ((mtg.transcriptSnippet ?? '').includes(file.name) ||
+          (mtg.notesHtml ?? []).some((n) => n.includes(file.name)));
+      if ((viaMedia || viaSource || viaBodyMention) && !seenMeetingIds.has(mtg.id)) {
+        seenMeetingIds.add(mtg.id);
+        matchedMeetings.push(mtg);
+      }
+    }
+
+    const isStaging = isStagingFile(file);
+    const hasBusinessLink =
+      workItems.length > 0 ||
+      rawWorkItemIds.length > 0 ||
+      contractRefs.length > 0 ||
+      matchedMeetings.length > 0;
+
+    const searchParts = [
+      file.id,
+      file.name,
+      file.relativePath ?? '',
+      file.folder,
+      file.preview ?? '',
+      ...workItems.flatMap((w) => [w.id, w.title, w.type]),
+      ...rawWorkItemIds,
+      ...contractRefs.flatMap((c) => [c.contract.id, c.contract.code, c.contract.name, c.contract.vendor, c.installment?.name ?? '', c.detail]),
+      ...matchedMeetings.flatMap((m) => [m.id, m.title]),
+      inContractFolder ? '02 合同材料 合同' : '',
+      inMeetingFolder ? '05 会议纪要 会议' : '',
+    ];
+
+    map.set(file.id, {
+      workItems,
+      directWorkItemIds: directIds,
+      rawWorkItemIds,
+      activityMeta,
+      isActivityOutput,
+      contracts: contractRefs,
+      inContractFolder,
+      meetings: matchedMeetings,
+      inMeetingFolder,
+      isStaging,
+      hasBusinessLink,
+      searchText: searchParts.join(' ').toLowerCase(),
+    });
+  }
+  return map;
+});
+
+function getAttribution(fileId: string): FileAttribution {
+  return (
+    fileAttributionMap.value.get(fileId) ?? {
+      workItems: [],
+      directWorkItemIds: new Set<string>(),
+      rawWorkItemIds: [],
+      activityMeta: null,
+      isActivityOutput: false,
+      contracts: [],
+      inContractFolder: false,
+      meetings: [],
+      inMeetingFolder: false,
+      isStaging: false,
+      hasBusinessLink: false,
+      searchText: '',
+    }
+  );
+}
+
+function matchesSmartView(file: LocalFileRef, view: SmartViewKey): boolean {
+  const attr = getAttribution(file.id);
+  switch (view) {
+    case 'all':
+      return true;
+    case 'staging':
+      return attr.isStaging;
+    case 'unlinked':
+      return !attr.hasBusinessLink;
+    case 'workitems':
+      return attr.workItems.length > 0 || attr.rawWorkItemIds.length > 0 || attr.isActivityOutput || matchesFolder(file, '04 工作记录');
+    case 'contracts':
+      return attr.inContractFolder || attr.contracts.length > 0;
+    case 'meetings':
+      return attr.inMeetingFolder || attr.meetings.length > 0;
+    case 'missing':
+      return file.status === 'missing';
+    default:
+      return true;
+  }
+}
+
+const smartViewItems = computed<
+  Array<{
+    key: SmartViewKey;
+    label: string;
+    count: number;
+    tone?: 'warn' | 'danger' | 'accent';
+  }>
+>(() => {
+  const files = projectFiles.value;
+  const countFor = (key: SmartViewKey) => files.filter((f) => matchesSmartView(f, key)).length;
+  return [
+    { key: 'all', label: '全部项目资料', count: files.length },
+    { key: 'staging', label: '待归档暂存 (99-未归档)', count: countFor('staging'), tone: 'warn' },
+    { key: 'unlinked', label: '游离未关联文件', count: countFor('unlinked'), tone: 'warn' },
+    { key: 'workitems', label: '事项与推进产出 (04)', count: countFor('workitems'), tone: 'accent' },
+    { key: 'contracts', label: '合同与收付款材料 (02)', count: countFor('contracts'), tone: 'accent' },
+    { key: 'meetings', label: '会议录音与纪要资料 (05)', count: countFor('meetings'), tone: 'accent' },
+    { key: 'missing', label: '路径失联待修复', count: countFor('missing'), tone: 'danger' },
+  ];
+});
+
+const activeSmartViewLabel = computed<string>(() => {
+  return smartViewItems.value.find((sv) => sv.key === smartView.value)?.label ?? '全部项目资料';
+});
+
+const summaryStats = computed(() => {
+  const files = projectFiles.value;
+  let attributed = 0;
+  let workItemCount = 0;
+  let contractCount = 0;
+  let meetingCount = 0;
+  let stagingOrUnlinked = 0;
+  let missing = 0;
+
+  for (const f of files) {
+    const attr = getAttribution(f.id);
+    if (attr.hasBusinessLink) attributed += 1;
+    if (attr.workItems.length > 0 || attr.rawWorkItemIds.length > 0) workItemCount += 1;
+    if (attr.contracts.length > 0 || attr.inContractFolder) contractCount += 1;
+    if (attr.meetings.length > 0 || attr.inMeetingFolder) meetingCount += 1;
+    if (attr.isStaging || !attr.hasBusinessLink) stagingOrUnlinked += 1;
+    if (f.status === 'missing') missing += 1;
+  }
+  return {
+    total: files.length,
+    attributed,
+    workItemCount,
+    contractCount,
+    meetingCount,
+    stagingOrUnlinked,
+    missing,
+  };
+});
+
+function selectSmartView(view: SmartViewKey): void {
+  smartView.value = view;
+  selectedFolder.value = 'ALL';
+}
+
+function selectFolderNode(folderPath: string): void {
+  selectedFolder.value = folderPath;
+  smartView.value = 'all';
+}
+
+function resetFilters(): void {
+  smartView.value = 'all';
+  selectedFolder.value = 'ALL';
+  searchQuery.value = '';
+}
+
+const scopeBaseFiles = computed<LocalFileRef[]>(() => {
+  if (selectedFolder.value !== 'ALL') {
+    return projectFiles.value.filter((f) => matchesFolder(f, selectedFolder.value));
+  }
+  if (smartView.value !== 'all') {
+    return projectFiles.value.filter((f) => matchesSmartView(f, smartView.value));
+  }
+  return projectFiles.value;
+});
 
 const visibleFiles = computed<LocalFileRef[]>(() => {
-  const base = folderScopedFiles.value;
-  if (fileFilterMode.value === 'missing') return base.filter((f) => f.status === 'missing');
-  if (fileFilterMode.value === 'activity') return base.filter((f) => Boolean(f.activityId));
-  if (fileFilterMode.value === 'unlinked') return base.filter((f) => getFileLinkedItemIds(f).length === 0);
-  return base;
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return scopeBaseFiles.value;
+  return scopeBaseFiles.value.filter((f) => getAttribution(f.id).searchText.includes(q));
 });
+
+const hasActiveFilter = computed<boolean>(
+  () => selectedFolder.value !== 'ALL' || smartView.value !== 'all' || searchQuery.value.trim().length > 0
+);
 
 const selectedFile = computed<LocalFileRef | null>(() => {
   return (
@@ -340,22 +698,6 @@ function folderHasIssue(folder: string): boolean {
   );
 }
 
-const acceptanceStatusList = computed(() => {
-  return PM_ACCEPTANCE_CHECKLIST.map((item) => {
-    const matchingFiles = projectFiles.value.filter((f) => f.acceptanceCode === item.code);
-    const matched = matchingFiles.find((f) => f.status === 'ok') ?? matchingFiles[0] ?? null;
-    let state: 'ready' | 'repair' | 'missing' = 'missing';
-    if (matched) {
-      state = matched.status === 'ok' ? 'ready' : 'repair';
-    }
-    return { item, matched, state };
-  });
-});
-
-const acceptanceReadyCount = computed(
-  () => acceptanceStatusList.value.filter((entry) => entry.state === 'ready').length
-);
-
 function fileIconEmoji(ext: string): string {
   const lower = ext.toLowerCase();
   if (lower === 'xlsx' || lower === 'xls' || lower === 'csv') return '📊';
@@ -370,22 +712,19 @@ function selectAndInspectFile(file: LocalFileRef): void {
   store.openInspector('file', file.id);
 }
 
-function getFileLinkedItemIds(file: LocalFileRef): string[] {
-  const fromItems = store.workItems
-    .filter((w) => w.fileIds.includes(file.id))
-    .map((w) => w.id);
-  return [...new Set([...(file.linkedItems ?? []), ...fromItems])];
-}
-
-function getFileLinkedWorkItems(file: LocalFileRef): WorkItem[] {
-  const ids = getFileLinkedItemIds(file);
-  return ids
-    .map((id) => store.workItems.find((w) => w.id === id))
-    .filter((w): w is WorkItem => Boolean(w));
+function openContractForFile(projectId: string, contractId?: string): void {
+  if (contractId) {
+    store.selectedContractId = contractId;
+  }
+  store.navigate('contracts', projectId || null);
 }
 
 function availableItemsToLinkForFile(file: LocalFileRef): WorkItem[] {
-  const linkedSet = new Set(getFileLinkedItemIds(file));
+  const attr = getAttribution(file.id);
+  const linkedSet = new Set([
+    ...attr.workItems.map((w) => w.id),
+    ...attr.rawWorkItemIds,
+  ]);
   return store.workItems
     .filter((w) => !linkedSet.has(w.id))
     .sort((a, b) => {
@@ -401,17 +740,6 @@ function handleQuickLinkFileToItem(file: LocalFileRef, event: Event): void {
   if (!targetId) return;
   store.toggleWorkItemFileLink(targetId, file.id);
   linkingFileId.value = null;
-}
-
-function findActivityMeta(file: LocalFileRef): { item: WorkItem; act: ActivityEntry } | null {
-  if (!file.activityId) return null;
-  const linked = getFileLinkedWorkItems(file);
-  const candidates = linked.length > 0 ? linked : store.workItems.filter((w) => w.projectId === file.projectId);
-  for (const w of candidates) {
-    const hit = w.activities.find((a) => a.id === file.activityId);
-    if (hit) return { item: w, act: hit };
-  }
-  return null;
 }
 
 function isLegacyFolderName(folderPath: string): boolean {
@@ -452,7 +780,7 @@ async function handleCheckMissingFiles(): Promise<void> {
         missing > 0 ? 'warn' : 'success'
       );
       if (missing > 0) {
-        fileFilterMode.value = 'missing';
+        selectSmartView('missing');
       }
     } catch {
       store.pushToast('检测本地文件路径失败，请检查磁盘权限', 'error');
@@ -468,6 +796,9 @@ async function handleCheckMissingFiles(): Promise<void> {
       : '浏览器预览模式未检测到已标记失联的文件',
     missingLocal > 0 ? 'warn' : 'info'
   );
+  if (missingLocal > 0) {
+    selectSmartView('missing');
+  }
 }
 
 async function handleBindOrRelocateDirectory(): Promise<void> {
@@ -730,11 +1061,7 @@ function handleNativeDrop(event: DragEvent): void {
       <div>
         <div class="view-title-row">
           <h1 class="view-title">
-            {{
-              activeProject
-                ? `${activeProject.name} · 本地文件映射 (Directory Opus 风格)`
-                : '本地文件映射中心 (Directory Opus 风格)'
-            }}
+            {{ activeProject ? `${activeProject.name} · 项目资料工作台` : '项目资料工作台' }}
           </h1>
           <select
             v-if="!store.scopedProject && store.projects.length > 0"
@@ -748,29 +1075,11 @@ function handleNativeDrop(event: DragEvent): void {
           </select>
         </div>
         <p class="view-subtitle">
-          物理文件留在本地磁盘原处（不写 EXIF、不建软链接、不做 NAS 拷贝）；目录迁移可整树批量重定位，严格区分「移除关联」与「移至系统回收站」。
+          物理文件留在本地磁盘原处（不写 EXIF、不建软链接、不做 NAS 拷贝）；按标准项目目录组织，强化工作事项、合同材料与会议纪要的业务归属联动。
         </p>
       </div>
 
       <div v-if="activeProject" class="view-toolbar">
-        <div class="seg-group">
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: viewMode === 'opus' }"
-            @click="viewMode = 'opus'"
-          >
-            三栏目录与核验
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: viewMode === 'acceptance' }"
-            @click="viewMode = 'acceptance'"
-          >
-            17 类验收材料矩阵
-          </button>
-        </div>
         <button type="button" class="btn-primary" @click="handleAddLocalFiles">
           <FilePlus2 :size="13" />
           <span>添加本地文件引用</span>
@@ -848,7 +1157,7 @@ function handleNativeDrop(event: DragEvent): void {
           v-model="oldSubfolderPrefix"
           type="text"
           class="mini-input mono relocate-input"
-          placeholder="旧子目录前缀（例如：06-事项资料/一期需求）"
+          placeholder="旧子目录前缀（例如：04 工作记录/一期需求）"
           aria-label="旧子目录前缀"
         />
         <span class="relocate-arrow">→</span>
@@ -856,7 +1165,7 @@ function handleNativeDrop(event: DragEvent): void {
           v-model="newSubfolderPrefix"
           type="text"
           class="mini-input mono relocate-input"
-          placeholder="新子目录前缀（例如：06-事项资料/V2需求）"
+          placeholder="新子目录前缀（例如：04 工作记录/V2需求）"
           aria-label="新子目录前缀"
         />
         <button
@@ -994,7 +1303,7 @@ function handleNativeDrop(event: DragEvent): void {
       <div class="panel-body padded empty-workspace-body">
         <div class="empty-workspace-title">尚未创建项目，暂无可映射的本地目录</div>
         <div class="empty-workspace-desc">
-          先新建一个项目并绑定本地硬盘文件夹，即可使用 V2 六段生命周期目录（含 <code>04 工作记录/&lt;合同&gt;/&lt;模块&gt;/&lt;需求或任务&gt;</code>）、扫描本地磁盘文件并对照 17 项软件验收清单。
+          先新建一个项目并绑定本地硬盘文件夹，即可使用六段标准项目目录（含 <code>04 工作记录/&lt;合同&gt;/&lt;模块&gt;/&lt;需求或任务&gt;</code>），扫描本地磁盘文件并关联工作事项、合同材料与会议纪要。
         </div>
         <button
           type="button"
@@ -1007,84 +1316,48 @@ function handleNativeDrop(event: DragEvent): void {
       </div>
     </div>
 
-    <!-- Mode B: Full-Width 17-Class Acceptance Matrix -->
-    <div v-else-if="viewMode === 'acceptance'" class="panel-card">
-      <div class="panel-head">
-        <div class="panel-title">
-          📋 软件项目 17 类标准验收材料映射矩阵（直接引用磁盘文件，无需重复复制）
+    <!-- 2-Pane Project File Workbench -->
+    <div v-else class="workbench-layout">
+      <!-- Left Pane: Business Smart Views + Standard Folder Tree -->
+      <aside class="workbench-pane workbench-pane-left">
+        <div class="workbench-pane-head">
+          <span>业务智能视图</span>
+          <span class="mono pane-head-meta">业务归属</span>
         </div>
-        <span class="matrix-hint">
-          建议归入「04 工作记录」；按验收编号匹配，已有目录无需移动
-        </span>
-      </div>
-      <div class="dense-table-wrap">
-        <table class="dense-table">
-          <thead>
-            <tr>
-              <th>编号</th>
-              <th>验收材料名称</th>
-              <th title="仅为建议，验收材料按编号关联，旧目录仍可使用">建议目录</th>
-              <th>是否必备</th>
-              <th>映射本地真实文件</th>
-              <th>就绪状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="entry in acceptanceStatusList"
-              :key="entry.item.code"
-              @click="entry.matched && selectAndInspectFile(entry.matched)"
-            >
-              <td class="mono">{{ entry.item.code }}</td>
-              <td class="cell-strong">{{ entry.item.name }}</td>
-              <td>
-                <span class="pill slate pill-square">{{ entry.item.folder }}</span>
-              </td>
-              <td>
-                <span v-if="entry.item.required" class="pill accent">必备</span>
-                <span v-else class="text-muted-cell">按需</span>
-              </td>
-              <td>
-                <button
-                  v-if="entry.matched"
-                  type="button"
-                  class="text-btn mono"
-                  @click.stop="selectAndInspectFile(entry.matched)"
-                >
-                  {{ entry.matched.name }}
-                </button>
-                <span v-else class="text-faint-cell">暂未关联本地文件</span>
-              </td>
-              <td>
-                <span v-if="entry.state === 'ready'" class="pill ok">已就绪</span>
-                <span v-else-if="entry.state === 'repair'" class="pill danger">路径待修复</span>
-                <span
-                  v-else
-                  class="pill"
-                  :class="entry.item.required ? 'warn' : 'slate'"
-                >
-                  {{ entry.item.required ? '缺口待补' : '可裁剪' }}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
 
-    <!-- Mode A: Directory Opus 3-Pane Layout -->
-    <div
-      v-else
-      class="opus-layout"
-      :class="{ 'inspector-open': Boolean(store.inspector) || hideRightPane }"
-    >
-      <!-- Left Pane: Merged Multi-Level Directory Tree -->
-      <div class="opus-pane">
-        <div class="opus-pane-head">
-          <span>项目目录树 ({{ folderTree.length }})</span>
-          <span class="mono pane-head-meta">本地根目录</span>
-        </div>
-        <div class="opus-pane-scroll">
+        <div class="workbench-pane-scroll">
+          <!-- Top Section: Smart Business Views -->
+          <div class="smart-views-list" role="navigation" aria-label="业务智能视图">
+            <button
+              v-for="sv in smartViewItems"
+              :key="sv.key"
+              type="button"
+              class="smart-view-btn"
+              :class="{
+                active: selectedFolder === 'ALL' && smartView === sv.key,
+                'smart-view-btn--danger': sv.key === 'missing' && sv.count > 0,
+              }"
+              @click="selectSmartView(sv.key)"
+            >
+              <span class="smart-view-label">{{ sv.label }}</span>
+              <span
+                class="nav-badge tabular"
+                :class="{
+                  danger: sv.key === 'missing' && sv.count > 0,
+                  warn: (sv.key === 'staging' || sv.key === 'unlinked') && sv.count > 0,
+                  accent: sv.tone === 'accent' && sv.count > 0,
+                  'nav-badge--empty': sv.count === 0,
+                }"
+              >
+                {{ sv.count }}
+              </span>
+            </button>
+          </div>
+
+          <div class="left-section-divider">
+            <span>标准项目目录树 ({{ folderTree.length }})</span>
+          </div>
+
           <div class="root-path-row">
             <span class="mono root-path-text">
               {{ activeProject.rootPath || '尚未绑定本地目录' }}
@@ -1100,113 +1373,78 @@ function handleNativeDrop(event: DragEvent): void {
             </button>
           </div>
 
-          <button
-            type="button"
-            class="folder-node"
-            :class="{ active: selectedFolder === 'ALL' }"
-            @click="selectedFolder = 'ALL'"
-          >
-            <span class="folder-label-text">
-              📂 全部目录
-            </span>
-            <span class="nav-badge tabular">{{ projectFiles.length }}</span>
-          </button>
-
-          <div
-            v-for="node in visibleFolderTree"
-            :key="node.path"
-            class="folder-node"
-            :class="{ active: selectedFolder === node.path }"
-            :style="{ paddingLeft: `${8 + node.depth * 12}px` }"
-            :title="node.path"
-          >
-            <button
-              v-if="foldersWithChildren.has(node.path)"
-              type="button"
-              class="icon-btn folder-collapse-btn"
-              :aria-label="`${collapsedFolders.has(node.path) ? '展开' : '收起'}目录 ${node.name}`"
-              :aria-expanded="!collapsedFolders.has(node.path)"
-              @click.stop="toggleFolderCollapse(node.path)"
+          <div class="folder-tree-list">
+            <div
+              v-for="node in visibleFolderTree"
+              :key="node.path"
+              class="folder-node"
+              :class="{ active: selectedFolder === node.path }"
+              :style="{ paddingLeft: `${8 + node.depth * 12}px` }"
+              :title="node.path"
             >
-              <ChevronRight v-if="collapsedFolders.has(node.path)" :size="12" />
-              <ChevronDown v-else :size="12" />
-            </button>
-            <span v-else class="folder-collapse-spacer" aria-hidden="true" />
-            <button
-              type="button"
-              class="folder-select-btn"
-              :aria-label="`筛选目录 ${node.path}`"
-              @click="selectedFolder = node.path"
-            >
-              <span class="folder-label-text">
-                📁 {{ node.name }}
-                <span
-                  v-if="node.depth === 0 && isLegacyFolderName(node.path)"
-                  class="legacy-tag"
-                  title="兼容保留的历史目录映射"
-                >
-                  (历史)
+              <button
+                v-if="foldersWithChildren.has(node.path)"
+                type="button"
+                class="icon-btn folder-collapse-btn"
+                :aria-label="`${collapsedFolders.has(node.path) ? '展开' : '收起'}目录 ${node.name}`"
+                :aria-expanded="!collapsedFolders.has(node.path)"
+                @click.stop="toggleFolderCollapse(node.path)"
+              >
+                <ChevronRight v-if="collapsedFolders.has(node.path)" :size="12" />
+                <ChevronDown v-else :size="12" />
+              </button>
+              <span v-else class="folder-collapse-spacer" aria-hidden="true" />
+              <button
+                type="button"
+                class="folder-select-btn"
+                :aria-label="`筛选目录 ${node.path}`"
+                @click="selectFolderNode(node.path)"
+              >
+                <span class="folder-label-text">
+                  📁 {{ node.name }}
+                  <span
+                    v-if="node.depth === 0 && isLegacyFolderName(node.path)"
+                    class="legacy-tag"
+                    title="暂存或历史目录映射"
+                  >
+                    (暂存)
+                  </span>
                 </span>
-              </span>
-              <span
-                class="nav-badge tabular"
-                :class="{
-                  danger: folderHasIssue(node.path) && folderCount(node.path) > 0,
-                  'nav-badge--empty': folderCount(node.path) === 0,
-                }"
-              >
-                {{ folderCount(node.path) }}
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Middle Pane: File Table + Drag-Drop Zone -->
-      <div class="opus-pane opus-pane-mid">
-        <div class="opus-pane-head opus-pane-head--wrap">
-          <span class="pane-title-truncate">
-            {{ selectedFolder === 'ALL' ? '全部目录 (V2规范 + 兼容历史目录)' : selectedFolder }}
-            ({{ visibleFiles.length }}/{{ folderScopedFiles.length }})
-          </span>
-          <div class="pane-head-actions">
-            <div class="seg-group">
-              <button
-                type="button"
-                class="seg-btn seg-btn--compact"
-                :class="{ active: fileFilterMode === 'all' }"
-                @click="fileFilterMode = 'all'"
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                class="seg-btn seg-btn--compact"
-                :class="{
-                  active: fileFilterMode === 'missing',
-                  'seg-btn--danger': missingFilesCount > 0 && fileFilterMode !== 'missing',
-                }"
-                @click="fileFilterMode = 'missing'"
-              >
-                失联({{ missingFilesCount }})
-              </button>
-              <button
-                type="button"
-                class="seg-btn seg-btn--compact"
-                :class="{ active: fileFilterMode === 'activity' }"
-                @click="fileFilterMode = 'activity'"
-              >
-                推进附件({{ activityFilesCount }})
-              </button>
-              <button
-                type="button"
-                class="seg-btn seg-btn--compact"
-                :class="{ active: fileFilterMode === 'unlinked' }"
-                @click="fileFilterMode = 'unlinked'"
-              >
-                未关联({{ unlinkedFilesCount }})
+                <span
+                  class="nav-badge tabular"
+                  :class="{
+                    danger: folderHasIssue(node.path) && folderCount(node.path) > 0,
+                    'nav-badge--empty': folderCount(node.path) === 0,
+                  }"
+                >
+                  {{ folderCount(node.path) }}
+                </span>
               </button>
             </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Pane: File Ledger & Business Attribution Workbench -->
+      <section class="workbench-pane workbench-pane-main">
+        <div class="workbench-pane-head workbench-pane-head--wrap">
+          <div class="pane-title-group">
+            <span class="pane-title-truncate">
+              {{ selectedFolder !== 'ALL' ? `目录 · ${selectedFolder}` : activeSmartViewLabel }}
+            </span>
+            <span class="pill slate tabular">
+              {{ visibleFiles.length }} / {{ scopeBaseFiles.length }} 份
+            </span>
+            <button
+              v-if="hasActiveFilter"
+              type="button"
+              class="text-btn"
+              @click="resetFilters"
+            >
+              重置筛选
+            </button>
+          </div>
+          <div class="pane-head-actions">
             <button
               type="button"
               class="btn-primary btn-primary-compact"
@@ -1215,16 +1453,62 @@ function handleNativeDrop(event: DragEvent): void {
               <FilePlus2 :size="12" />
               <span>添加本地文件引用</span>
             </button>
+          </div>
+        </div>
+
+        <!-- Compact Summary Strip + Attribution Search -->
+        <div class="workbench-summary-bar">
+          <div class="summary-chips">
+            <div class="summary-chip">
+              <span class="summary-chip-label">总资料数</span>
+              <strong class="summary-chip-val tabular">{{ summaryStats.total }}</strong>
+            </div>
+            <div class="summary-chip">
+              <span class="summary-chip-label">已关联业务对象</span>
+              <strong class="summary-chip-val summary-chip-val--ok tabular">
+                {{ summaryStats.attributed }}
+              </strong>
+              <span class="summary-chip-sub tabular">
+                事项 {{ summaryStats.workItemCount }} · 合同 {{ summaryStats.contractCount }} · 会议 {{ summaryStats.meetingCount }}
+              </span>
+            </div>
             <button
-              v-if="!store.inspector"
               type="button"
-              class="row-icon-btn"
-              :class="{ active: !hideRightPane }"
-              :title="hideRightPane ? '展开右侧 17 项验收清单' : '隐藏右侧 17 项验收清单'"
-              @click="hideRightPane = !hideRightPane"
+              class="summary-chip summary-chip--btn"
+              :class="{ 'summary-chip--warn': summaryStats.stagingOrUnlinked > 0 }"
+              @click="selectSmartView(smartView === 'unlinked' ? 'staging' : 'unlinked')"
             >
-              <PanelRightOpen v-if="hideRightPane" :size="14" />
-              <PanelRightClose v-else :size="14" />
+              <span class="summary-chip-label">待归档/游离文件</span>
+              <strong class="summary-chip-val tabular">{{ summaryStats.stagingOrUnlinked }}</strong>
+            </button>
+            <button
+              type="button"
+              class="summary-chip summary-chip--btn"
+              :class="{ 'summary-chip--danger': summaryStats.missing > 0 }"
+              @click="selectSmartView('missing')"
+            >
+              <span class="summary-chip-label">路径失联数</span>
+              <strong class="summary-chip-val tabular">{{ summaryStats.missing }}</strong>
+            </button>
+          </div>
+
+          <div class="workbench-search-wrap">
+            <Search :size="13" class="workbench-search-icon" />
+            <input
+              v-model="searchQuery"
+              type="text"
+              class="mini-input workbench-search-input"
+              placeholder="搜索文件名、路径、关联事项/合同/会议..."
+              aria-label="搜索项目资料"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="icon-btn workbench-search-clear"
+              aria-label="清空搜索"
+              @click="searchQuery = ''"
+            >
+              <X :size="12" />
             </button>
           </div>
         </div>
@@ -1242,12 +1526,12 @@ function handleNativeDrop(event: DragEvent): void {
           </span>
         </div>
 
-        <div class="opus-pane-scroll opus-pane-scroll--flush">
+        <div class="workbench-pane-scroll workbench-pane-scroll--flush">
           <table class="dense-table">
             <thead>
               <tr>
-                <th class="cell-wrap">文件名</th>
-                <th class="col-nowrap">业务关联引用</th>
+                <th class="cell-wrap">文件名 / 目录路径</th>
+                <th class="col-attribution">业务归属（事项 / 合同 / 会议）</th>
                 <th class="col-nowrap">大小 / 更新</th>
                 <th class="col-right col-nowrap">操作</th>
               </tr>
@@ -1267,22 +1551,19 @@ function handleNativeDrop(event: DragEvent): void {
                       <span class="file-emoji">{{ fileIconEmoji(f.ext) }}</span>
                       <span class="file-name-text">{{ f.name }}</span>
                       <span
-                        v-if="f.activityId"
+                        v-if="getAttribution(f.id).isActivityOutput"
                         class="pill violet pill-square pill-xs"
                         :title="
-                          findActivityMeta(f)
-                            ? `单次推进附件 · ${findActivityMeta(f)?.act.date}：${findActivityMeta(f)?.act.text}`
-                            : `单次推进附件 (${f.activityId})`
+                          getAttribution(f.id).activityMeta
+                            ? `单次推进产出 · ${getAttribution(f.id).activityMeta?.act.date}：${getAttribution(f.id).activityMeta?.act.text}`
+                            : `单次推进产出 (${f.activityId || '推进附件'})`
                         "
                       >
                         推进附件
                       </span>
                     </div>
-                    <div
-                      v-if="f.relativePath && f.relativePath !== f.name"
-                      class="mono file-relpath"
-                    >
-                      {{ f.relativePath }}
+                    <div class="mono file-relpath">
+                      {{ f.relativePath && f.relativePath !== f.name ? f.relativePath : `${f.folder}/${f.name}` }}
                     </div>
                     <div
                       v-if="f.status === 'missing'"
@@ -1291,18 +1572,20 @@ function handleNativeDrop(event: DragEvent): void {
                       ⚠ 本地原路径已变更/失联
                     </div>
                     <div
-                      v-else-if="f.folder === '99-未归档'"
+                      v-else-if="getAttribution(f.id).isStaging"
                       class="file-status-unsorted"
                     >
                       ● 99-未归档暂存文件
                     </div>
                   </td>
+
                   <td class="cell-wrap-sm" @click.stop>
                     <div class="file-links-wrap">
+                      <!-- 1. WorkItem attribution pills -->
                       <span
-                        v-for="wi in getFileLinkedWorkItems(f)"
+                        v-for="wi in getAttribution(f.id).workItems"
                         :key="wi.id"
-                        class="item-ref-tag file-link-tag"
+                        class="attr-pill attr-pill--item"
                         :title="`[${wi.type}] ${wi.id} · ${wi.title}`"
                         @click="store.openInspector('item', wi.id)"
                       >
@@ -1310,9 +1593,10 @@ function handleNativeDrop(event: DragEvent): void {
                           {{ wi.type }}·{{ wi.id }} {{ wi.title }}
                         </span>
                         <button
+                          v-if="getAttribution(f.id).directWorkItemIds.has(wi.id)"
                           type="button"
-                          title="解除关联"
-                          aria-label="解除关联"
+                          title="解除事项关联"
+                          aria-label="解除事项关联"
                           class="file-link-unlink"
                           @click.stop="store.toggleWorkItemFileLink(wi.id, f.id)"
                         >
@@ -1320,16 +1604,56 @@ function handleNativeDrop(event: DragEvent): void {
                         </button>
                       </span>
                       <span
-                        v-for="rawId in getFileLinkedItemIds(f).filter((id) => !store.workItems.some((w) => w.id === id))"
+                        v-for="rawId in getAttribution(f.id).rawWorkItemIds"
                         :key="rawId"
-                        class="item-ref-tag"
+                        class="attr-pill attr-pill--item"
                         @click="store.openInspector('item', rawId)"
                       >
                         {{ rawId }}
                       </span>
-                      <span v-if="f.acceptanceCode" class="pill ok pill-square">
-                        验收#{{ f.acceptanceCode }}
+
+                      <!-- 2. Contract & Installment attribution pills -->
+                      <button
+                        v-for="ctRef in getAttribution(f.id).contracts"
+                        :key="ctRef.key"
+                        type="button"
+                        class="attr-pill"
+                        :class="ctRef.kind === 'contract' ? 'attr-pill--contract' : 'attr-pill--installment'"
+                        :title="ctRef.detail"
+                        @click="openContractForFile(f.projectId, ctRef.contract.id)"
+                      >
+                        <span class="file-link-label">{{ ctRef.label }}</span>
+                      </button>
+                      <button
+                        v-if="getAttribution(f.id).inContractFolder && getAttribution(f.id).contracts.length === 0"
+                        type="button"
+                        class="attr-pill attr-pill--contract-dir"
+                        title="归档于 02 合同材料目录，点击查看项目合同台账"
+                        @click="openContractForFile(f.projectId, projectContracts[0]?.id)"
+                      >
+                        📁 02 合同材料
+                      </button>
+
+                      <!-- 3. Meeting attribution pills -->
+                      <button
+                        v-for="mtg in getAttribution(f.id).meetings"
+                        :key="mtg.id"
+                        type="button"
+                        class="attr-pill attr-pill--meeting"
+                        :title="`打开会议记录 ${mtg.id} · ${mtg.title}`"
+                        @click="store.openMeeting(mtg.id)"
+                      >
+                        <span class="file-link-label">🎙 会议资料 · {{ mtg.title }}</span>
+                      </button>
+
+                      <!-- 4. Unlinked orphan hint + quick actions -->
+                      <span
+                        v-if="!getAttribution(f.id).hasBusinessLink"
+                        class="pill slate pill-square"
+                      >
+                        未关联业务对象
                       </span>
+
                       <button
                         v-if="availableItemsToLinkForFile(f).length > 0 && linkingFileId !== f.id"
                         type="button"
@@ -1338,7 +1662,7 @@ function handleNativeDrop(event: DragEvent): void {
                         @click="linkingFileId = f.id"
                       >
                         <Link2 :size="11" />
-                        <span>关联需求/任务</span>
+                        <span>+ 关联事项</span>
                       </button>
                       <select
                         v-if="linkingFileId === f.id"
@@ -1356,12 +1680,25 @@ function handleNativeDrop(event: DragEvent): void {
                           [{{ cand.type }}] {{ cand.id }} · {{ cand.title }}
                         </option>
                       </select>
+
+                      <button
+                        v-if="getAttribution(f.id).isStaging"
+                        type="button"
+                        class="btn-ghost btn-archive-quick"
+                        title="将暂存文件归档移动到标准项目目录"
+                        @click="openMoveRenameEditor(f)"
+                      >
+                        <FolderInput :size="11" />
+                        <span>归档移动</span>
+                      </button>
                     </div>
                   </td>
+
                   <td class="tabular file-meta-cell">
                     <div>{{ f.size }}</div>
                     <div>{{ f.updatedAt.slice(5) }}</div>
                   </td>
+
                   <td class="col-right col-nowrap" @click.stop>
                     <div class="row-icon-actions">
                       <button
@@ -1383,10 +1720,10 @@ function handleNativeDrop(event: DragEvent): void {
                         <Wrench :size="13" />
                       </button>
                       <button
-                        v-if="f.folder === '99-未归档'"
+                        v-if="getAttribution(f.id).isStaging"
                         type="button"
                         class="row-icon-btn row-icon-warn"
-                        title="归档至 04 工作记录"
+                        title="一键归档至 04 工作记录"
                         @click="store.archiveUnsortedFile(f.id, '04 工作记录')"
                       >
                         <FolderInput :size="13" />
@@ -1429,7 +1766,7 @@ function handleNativeDrop(event: DragEvent): void {
                       <select
                         v-model="editTargetFolder"
                         class="mini-select"
-                        aria-label="目标生命周期目录"
+                        aria-label="目标标准目录"
                       >
                         <option v-for="dir in allFolderPaths" :key="dir" :value="dir">
                           {{ dir }}
@@ -1463,158 +1800,65 @@ function handleNativeDrop(event: DragEvent): void {
               </template>
               <tr v-if="visibleFiles.length === 0">
                 <td colspan="4" class="table-empty-cell">
-                  当前目录按需留空（拒绝无效空文件夹堆积）
+                  {{
+                    hasActiveFilter
+                      ? '当前筛选条件或搜索关键词下暂无匹配文件'
+                      : '当前目录按需留空（拒绝无效空文件夹堆积）'
+                  }}
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
-      </div>
-
-      <!-- Right Pane: 17-Item Software Acceptance Checklist + Contextual Repair/Archive Action -->
-      <div class="opus-pane opus-pane-right">
-        <div class="opus-pane-head">
-          <span>📋 17 项软件验收齐套清单</span>
-          <span class="pill accent tabular">
-            {{ acceptanceReadyCount }} / {{ PM_ACCEPTANCE_CHECKLIST.length }}
-          </span>
-        </div>
-
-        <div class="opus-pane-scroll opus-pane-scroll--stack">
-          <!-- Active Missing / Unfiled Callout -->
-          <div
-            v-if="selectedFile && selectedFile.status === 'missing'"
-            class="callout-box callout-danger"
-          >
-            <div class="callout-title callout-title--danger">
-              ⚠ 本地路径已变更（关联关系仍完好）
-            </div>
-            <div class="callout-path">
-              {{ selectedFile.detectedCandidate || selectedFile.expectedPath || selectedFile.name }}
-            </div>
-            <button
-              type="button"
-              class="btn-primary btn-full"
-              @click="store.relinkFile(selectedFile.id)"
-            >
-              智能定位修复至新路径
-            </button>
-          </div>
-
-          <div
-            v-if="selectedFile && selectedFile.folder === '99-未归档'"
-            class="callout-box callout-warn"
-          >
-            <div class="callout-title callout-title--warn">
-              📥 待归档本地新文件：{{ selectedFile.name }}
-            </div>
-            <div class="callout-desc">一键移入 V2 正式工作目录（04 工作记录）：</div>
-            <button
-              type="button"
-              class="btn-primary btn-full"
-              @click="store.archiveUnsortedFile(selectedFile.id, '04 工作记录')"
-            >
-              归档至 04 工作记录
-            </button>
-          </div>
-
-          <!-- 17-Item Software Acceptance Checklist -->
-          <div class="source-chip-list">
-            <div
-              v-for="entry in acceptanceStatusList"
-              :key="entry.item.code"
-              class="source-row"
-              :class="{ 'source-row--clickable': Boolean(entry.matched) }"
-              @click="entry.matched && selectAndInspectFile(entry.matched)"
-            >
-              <div class="checklist-item-main">
-                <div class="checklist-item-top">
-                  <span class="mono checklist-code">
-                    {{ entry.item.code }}
-                  </span>
-                  <span class="checklist-name">
-                    {{ entry.item.name }}
-                  </span>
-                </div>
-                <div class="checklist-meta">
-                  建议：{{ entry.item.folder }} · {{ entry.item.required ? '必备' : '按需' }}
-                  <span v-if="entry.matched" class="mono checklist-matched">
-                    · {{ entry.matched.name }}
-                  </span>
-                </div>
-              </div>
-
-              <span v-if="entry.state === 'ready'" class="pill ok">已就绪</span>
-              <span v-else-if="entry.state === 'repair'" class="pill danger">待修复</span>
-              <span
-                v-else
-                class="pill"
-                :class="entry.item.required ? 'warn' : 'slate'"
-              >
-                {{ entry.item.required ? '缺口' : '可裁剪' }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* Directory Opus 3-Pane Layout */
-.opus-layout {
+/* 2-Pane Project File Workbench Layout */
+.workbench-layout {
   display: grid;
-  grid-template-columns: 215px minmax(280px, 1.35fr) minmax(260px, 1fr);
+  grid-template-columns: 244px minmax(0, 1fr);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   height: calc(100vh - 226px);
-  min-height: 440px;
+  min-height: 460px;
   overflow: hidden;
 }
 
-.opus-layout.inspector-open {
-  grid-template-columns: 190px minmax(0, 1fr);
-}
-
-.opus-layout.inspector-open .opus-pane-right {
-  display: none;
-}
-
-@container main-canvas (max-width: 980px) {
-  .opus-layout {
-    grid-template-columns: 190px minmax(0, 1fr);
-  }
-  .opus-layout .opus-pane-right {
-    display: none;
-  }
-}
-
-@container main-canvas (max-width: 680px) {
-  .opus-layout {
+@container main-canvas (max-width: 760px) {
+  .workbench-layout {
     grid-template-columns: 1fr;
     height: auto;
   }
 }
 
-.opus-pane {
+.workbench-pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.workbench-pane-left {
+  background: var(--bg-shell);
   border-right: 1px solid var(--border-hairline);
 }
 
-.opus-pane:last-child {
-  border-right: none;
-  background: var(--bg-shell);
-}
-
-.opus-pane-mid {
+.workbench-pane-main {
   min-width: 0;
+  background: var(--bg-surface);
 }
 
-.opus-pane-head {
+@container main-canvas (max-width: 760px) {
+  .workbench-pane-left {
+    border-right: none;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+}
+
+.workbench-pane-head {
   padding: 8px 10px;
   background: var(--bg-surface-2);
   border-bottom: 1px solid var(--border-hairline);
@@ -1623,38 +1867,102 @@ function handleNativeDrop(event: DragEvent): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
-.opus-pane-head--wrap {
-  gap: 6px;
+.workbench-pane-head--wrap {
   flex-wrap: wrap;
 }
 
-.opus-pane-scroll {
+.pane-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.workbench-pane-scroll {
   flex: 1;
   overflow-y: auto;
   padding: 6px;
 }
 
-.opus-pane-scroll--flush {
+.workbench-pane-scroll--flush {
   padding: 0;
   overflow: auto;
 }
 
-.opus-pane-scroll--stack {
-  padding: 10px;
+/* Smart Business Views */
+.smart-views-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
 }
 
-.folder-node {
+.smart-view-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   width: 100%;
   padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.smart-view-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.smart-view-btn.active {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.smart-view-btn--danger:not(.active) .smart-view-label {
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.smart-view-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.left-section-divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 4px 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+
+.folder-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.folder-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 8px;
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -1683,6 +1991,7 @@ function handleNativeDrop(event: DragEvent): void {
   border-radius: 99px;
   background: var(--bg-code);
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .nav-badge.accent {
@@ -1704,9 +2013,117 @@ function handleNativeDrop(event: DragEvent): void {
   opacity: 0.65;
 }
 
-.drop-zone-banner {
-  margin: 6px 8px;
+/* Summary Strip & Search Bar */
+.workbench-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
   padding: 8px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.summary-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.summary-chip--btn {
+  cursor: pointer;
+}
+
+.summary-chip--btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.summary-chip--warn {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.summary-chip--danger {
+  border-color: rgba(220, 38, 38, 0.4);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.summary-chip-label {
+  font-weight: 500;
+}
+
+.summary-chip-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.summary-chip--warn .summary-chip-val {
+  color: var(--warn);
+}
+
+.summary-chip--danger .summary-chip-val {
+  color: var(--danger);
+}
+
+.summary-chip-val--ok {
+  color: var(--ok);
+}
+
+.summary-chip-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.workbench-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-width: 180px;
+}
+
+.workbench-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.workbench-search-input {
+  width: 100%;
+  padding-left: 26px;
+  padding-right: 26px;
+}
+
+.workbench-search-clear {
+  position: absolute;
+  right: 3px;
+  width: 20px;
+  height: 20px;
+}
+
+.drop-zone-banner {
+  margin: 6px 10px;
+  padding: 7px 10px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-surface-2);
@@ -1904,7 +2321,7 @@ function handleNativeDrop(event: DragEvent): void {
   flex-shrink: 0;
 }
 
-/* Empty Workspace & Matrix Table */
+/* Empty Workspace */
 .empty-workspace-body {
   padding: 44px 20px;
   text-align: center;
@@ -1922,27 +2339,10 @@ function handleNativeDrop(event: DragEvent): void {
 .empty-workspace-desc {
   font-size: 12px;
   color: var(--text-muted);
-  max-width: 480px;
+  max-width: 520px;
 }
 
-.matrix-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.cell-strong {
-  font-weight: 600;
-}
-
-.text-muted-cell {
-  color: var(--text-muted);
-}
-
-.text-faint-cell {
-  color: var(--text-faint);
-}
-
-/* Directory Tree & Middle Pane Controls */
+/* Directory Tree Controls */
 .pane-head-meta {
   font-size: 10.5px;
   color: var(--text-muted);
@@ -1953,7 +2353,7 @@ function handleNativeDrop(event: DragEvent): void {
   align-items: flex-start;
   justify-content: space-between;
   gap: 4px;
-  padding: 3px 6px 7px;
+  padding: 2px 6px 6px;
 }
 
 .root-path-text {
@@ -2021,24 +2421,19 @@ function handleNativeDrop(event: DragEvent): void {
   flex-wrap: wrap;
 }
 
-.seg-btn--compact {
-  padding: 1px 6px;
-  font-size: 10.5px;
-}
-
-.seg-btn--danger {
-  color: var(--danger);
-}
-
 .btn-primary-compact {
-  height: 23px;
+  height: 24px;
   font-size: 11px;
-  padding: 0 8px;
+  padding: 0 9px;
 }
 
-/* File Table & Inline Drawer */
+/* File Table & Business Attribution Pills */
 .col-nowrap {
   white-space: nowrap;
+}
+
+.col-attribution {
+  min-width: 260px;
 }
 
 .col-right {
@@ -2086,14 +2481,53 @@ function handleNativeDrop(event: DragEvent): void {
 
 .file-links-wrap {
   display: flex;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: wrap;
   align-items: center;
 }
 
-.file-link-tag {
-  max-width: 210px;
-  gap: 3px;
+.attr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.attr-pill--item {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.attr-pill--contract {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attr-pill--installment {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.attr-pill--contract-dir {
+  background: var(--bg-surface-2);
+  border-color: var(--border-hairline);
+  color: var(--accent);
+}
+
+.attr-pill--meeting {
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.attr-pill:hover {
+  filter: brightness(0.95);
 }
 
 .file-link-label {
@@ -2109,19 +2543,27 @@ function handleNativeDrop(event: DragEvent): void {
   color: inherit;
   font-size: 11px;
   line-height: 1;
+  cursor: pointer;
 }
 
 .btn-link-item {
-  height: 20px;
-  padding: 0 5px;
-  font-size: 10.5px;
+  height: 21px;
+  padding: 0 6px;
+  font-size: 11px;
   color: var(--accent);
+}
+
+.btn-archive-quick {
+  height: 21px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--warn);
 }
 
 .mini-select-inline {
   height: 22px;
   font-size: 11px;
-  max-width: 210px;
+  max-width: 220px;
 }
 
 .file-meta-cell {
@@ -2166,87 +2608,7 @@ function handleNativeDrop(event: DragEvent): void {
 
 .table-empty-cell {
   text-align: center;
-  padding: 30px;
+  padding: 32px;
   color: var(--text-muted);
-}
-
-/* Right Pane Checklist & Callouts */
-.callout-box {
-  padding: 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-}
-
-.callout-danger {
-  background: var(--danger-soft);
-  border: 1px solid rgba(220, 38, 38, 0.25);
-}
-
-.callout-warn {
-  background: var(--warn-soft);
-  border: 1px solid rgba(217, 119, 6, 0.25);
-}
-
-.callout-title {
-  font-weight: 650;
-  margin-bottom: 4px;
-}
-
-.callout-title--danger {
-  color: var(--danger);
-}
-
-.callout-title--warn {
-  color: var(--warn);
-}
-
-.callout-path {
-  margin-bottom: 8px;
-  word-break: break-all;
-}
-
-.callout-desc {
-  margin-bottom: 8px;
-}
-
-.btn-full {
-  width: 100%;
-}
-
-.source-row--clickable {
-  cursor: pointer;
-}
-
-.checklist-item-main {
-  min-width: 0;
-  flex: 1;
-}
-
-.checklist-item-top {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.checklist-code {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.checklist-name {
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.checklist-meta {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
-.checklist-matched {
-  margin-left: 4px;
 }
 </style>

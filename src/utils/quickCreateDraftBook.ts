@@ -1,6 +1,24 @@
 // Drafts for quick creation belong to a workspace and a project. Keep a list
 // per project so an ID remap can never overwrite another unsent draft.
 export const QUICK_CREATE_BOOK_KEY = 'items-quick-create-book';
+export const QUICK_CREATE_PREFS_KEY = 'items-quick-create-prefs';
+
+export type QuickCreatePrefType = '需求' | '任务' | '会议';
+export type QuickCreatePrefScope = 'in' | 'out';
+
+export interface QuickCreatePrefs {
+  type: QuickCreatePrefType;
+  moduleId: string;
+  scope: QuickCreatePrefScope;
+  ownerId: string;
+}
+
+export const DEFAULT_QUICK_CREATE_PREFS: QuickCreatePrefs = {
+  type: '需求',
+  moduleId: '',
+  scope: 'in',
+  ownerId: 'U-ME',
+};
 
 export interface QuickCreateDraftForm {
   contextProjectId: string;
@@ -53,6 +71,38 @@ export function remapQuickCreateDraftBook<T extends QuickCreateDraftEntry>(
         ? { pending: { ...entry.pending, submitted: remapForm(entry.pending.submitted) } }
         : {}) });
     }
+  }
+  return result;
+}
+
+export function isQuickCreatePrefsBook(value: unknown): value is Record<string, QuickCreatePrefs> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.values(value).every((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const prefs = entry as Record<string, unknown>;
+    return (
+      (prefs.type === '需求' || prefs.type === '任务' || prefs.type === '会议') &&
+      typeof prefs.moduleId === 'string' &&
+      (prefs.scope === 'in' || prefs.scope === 'out') &&
+      typeof prefs.ownerId === 'string'
+    );
+  });
+}
+
+export function remapQuickCreatePrefsBook(
+  prefsBook: Record<string, QuickCreatePrefs>,
+  remaps: Record<string, Record<string, string>>,
+): Record<string, QuickCreatePrefs> {
+  const result: Record<string, QuickCreatePrefs> = {};
+  for (const [oldProject, prefs] of Object.entries(prefsBook)) {
+    if (!prefs || typeof prefs !== 'object') continue;
+    const project = oldProject === '__ALL__' ? '__ALL__' : (remaps.projects?.[oldProject] ?? oldProject);
+    result[project] = {
+      type: prefs.type === '任务' || prefs.type === '会议' ? prefs.type : '需求',
+      moduleId: remaps.contractModules?.[prefs.moduleId] ?? prefs.moduleId,
+      scope: prefs.scope === 'out' ? 'out' : 'in',
+      ownerId: remaps.people?.[prefs.ownerId] ?? prefs.ownerId,
+    };
   }
   return result;
 }

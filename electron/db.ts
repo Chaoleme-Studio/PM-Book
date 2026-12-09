@@ -312,6 +312,7 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'attachments',
   'mediaFiles',
   'notesHtml',
+  'chapters',
   'fileIds',
   'linkedItemIds',
   'participantIds',
@@ -651,7 +652,7 @@ function remapDesktopCloneReferences(
 
   if (personMap.size > 0) {
     const fields: Record<string, string[]> = {
-      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'summary', 'notesHtml', 'transcriptSnippet', 'candidates'],
+      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'summary', 'notesHtml', 'chapters', 'transcriptSnippet', 'candidates'],
       notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
     };
     for (const [collection, names] of Object.entries(fields)) {
@@ -1028,7 +1029,7 @@ function mergeEntityArray(
         // Two windows opened the same occurrence before either saved. Keep a single
         // identity for worklog links and preserve independently written content.
         const combined: Record<string, unknown> = { ...curr, ...next };
-        for (const field of ['notesHtml', 'mediaFiles', 'candidates']) {
+        for (const field of ['notesHtml', 'chapters', 'mediaFiles', 'candidates']) {
           const values = [...(Array.isArray(curr[field]) ? curr[field] : []), ...(Array.isArray(next[field]) ? next[field] : [])];
           const seenValues = new Set<string>();
           combined[field] = values.filter((value) => {

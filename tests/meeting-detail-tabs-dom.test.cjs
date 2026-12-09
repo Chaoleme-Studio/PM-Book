@@ -35,7 +35,15 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     const view = await loadComponent('src/views/MeetingsView.vue');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const drafts = await server.ssrLoadModule('/src/utils/drafts.ts');
-    const { createEmptyWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
+    const { createEmptyWorkspace, createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
+    const seedSample = createSeedWorkspace();
+    for (const mtgId of ['MTG-001', 'MTG-002', 'MTG-003']) {
+      const seededMeeting = seedSample.meetings.find((entry) => entry.id === mtgId);
+      assert.ok(seededMeeting && Array.isArray(seededMeeting.chapters) && seededMeeting.chapters.length >= 2, `${mtgId} should include seeded chapters`);
+      for (const ch of seededMeeting.chapters) {
+        assert.ok(ch.id && ch.title && ch.timestamp && ch.summary);
+      }
+    }
     drafts.resetDraftCacheForTests();
     drafts.setActiveDraftNamespace('prod:meeting-tabs', { legacyFallbackNamespace: null });
     const pinia = createPinia();
@@ -45,7 +53,10 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     const project = await store.createProject({ name: '会议测试项目' });
     const first = store.createMeeting({ title: '会议 A', projectId: project.id, date: '2028-01-01', summary: '会前准备', notes: '原有手工纪要' });
     first.mediaFiles.push({ id: 'MEDIA-1', name: '原始录音.mp3', kind: 'audio', path: path.join(dir, 'audio.mp3') });
-    store.updateMeeting(first.id, { transcriptSnippet: '已有逐字稿' });
+    store.updateMeeting(first.id, {
+      transcriptSnippet: '已有逐字稿',
+      chapters: [{ id: 'CH-SEED', title: '既有议题一', timestamp: '00:00 - 10:00', summary: '对齐需求边界，请 @我自己 跟进。' }],
+    });
     store.addMeetingCandidate(first.id, 'U-ME', '跟进既有行动项');
     const second = store.createMeeting({ title: '会议 B', projectId: project.id, date: '2028-01-02', notes: '会议 B 内容' });
     store.selectedMeetingId = first.id;
@@ -70,9 +81,10 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     };
     const button = (text, parent = target) => [...parent.querySelectorAll('button')].find((entry) => entry.textContent.trim() === text);
     const meetingRow = (name) => [...target.querySelectorAll('.meeting-list-item')].find((entry) => entry.textContent.includes(name));
-    assert.deepEqual(tabs().map((entry) => entry.textContent.trim()), ['转写', 'AI 纪要', '章节', '笔记']);
-    assert.equal(tab('AI 纪要').getAttribute('aria-selected'), 'true');
-    assert.match(panel('summary').textContent, /AI 自动生成纪要暂未开放/);
+    assert.deepEqual(tabs().map((entry) => entry.textContent.trim()), ['转写', '会议纪要', '章节重点']);
+    assert.equal(panel('notes'), null);
+    assert.equal(tab('会议纪要').getAttribute('aria-selected'), 'true');
+    assert.doesNotMatch(panel('summary').textContent, /AI 自动生成纪要暂未开放/);
     assert.match(panel('summary').textContent, /原有手工纪要/);
     assert.match(panel('summary').textContent, /跟进既有行动项/);
     assert.match(target.textContent, /会议摘要：会前准备/);
@@ -124,16 +136,84 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     const transcript = () => target.querySelector('[aria-label="会议逐字稿手工编辑与 AI 转写预留区"]');
     assert.equal(transcript().value, '已有逐字稿');
     await input(transcript(), '手工补充转写');
-    await clickTab('章节');
+    await clickTab('章节重点');
     assert.equal(store.meetings.find((meeting) => meeting.id === first.id).transcriptSnippet, '手工补充转写');
-    assert.match(panel('chapters').textContent, /章节暂未开放/);
+    assert.match(panel('chapters').textContent, /共 1 个章节重点/);
+    assert.match(panel('chapters').textContent, /既有议题一/);
+    assert.match(panel('chapters').textContent, /00:00 - 10:00/);
+    assert.match(panel('chapters').textContent, /对齐需求边界/);
     assert.equal(target.querySelector('audio'), audio, '切换标签不会重新挂载媒体');
-    await clickTab('笔记');
-    assert.match(panel('notes').textContent, /笔记暂未开放/);
-    tab('笔记').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+
+    // Keyboard roving across the 3 tabs: 转写 <-> 会议纪要 <-> 章节重点
+    tab('章节重点').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    await vue.nextTick();
+    assert.equal(tab('转写').getAttribute('aria-selected'), 'true');
+    tab('转写').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    await vue.nextTick();
+    assert.equal(tab('会议纪要').getAttribute('aria-selected'), 'true');
+    tab('会议纪要').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await vue.nextTick();
+    assert.equal(tab('章节重点').getAttribute('aria-selected'), 'true');
+    tab('章节重点').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await vue.nextTick();
+    assert.equal(tab('会议纪要').getAttribute('aria-selected'), 'true');
+    tab('会议纪要').dispatchEvent(new browser.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
     await vue.nextTick();
     assert.equal(tab('转写').getAttribute('aria-selected'), 'true');
     assert.equal(transcript().value, '手工补充转写');
+
+    // Chapter highlights CRUD, reorder, and draft preservation across meeting switches
+    await clickTab('章节重点');
+    button('新增章节重点', panel('chapters')).click(); await vue.nextTick();
+    const chapterTitleInput = () => panel('chapters').querySelector('[aria-label="章节标题"]');
+    const chapterTimeInput = () => panel('chapters').querySelector('[aria-label="时间段 / 议题标签（可选）"]');
+    const chapterSummaryInput = () => panel('chapters').querySelector('textarea[aria-label="章节重点内容"]');
+    await input(chapterTitleInput(), '外部比价服务商评估');
+    await input(chapterTimeInput(), '10:00 - 25:00');
+    await input(chapterSummaryInput(), '补充两家服务商报价与同款命中率对比');
+    panel('chapters').querySelector('form.meeting-chapter-form').dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setImmediate(resolve)); await vue.nextTick();
+    assert.equal(store.meetings.find((m) => m.id === first.id).chapters.length, 2);
+    assert.match(panel('chapters').textContent, /共 2 个章节重点/);
+    assert.match(panel('chapters').textContent, /外部比价服务商评估/);
+    assert.match(panel('chapters').textContent, /10:00 - 25:00/);
+
+    const chapterCards = () => [...panel('chapters').querySelectorAll('.meeting-chapter-card')];
+    assert.equal(chapterCards().length, 2);
+    button('上移', chapterCards()[1]).click(); await vue.nextTick();
+    assert.deepEqual(store.meetings.find((m) => m.id === first.id).chapters.map((ch) => ch.title), ['外部比价服务商评估', '既有议题一']);
+    button('下移', chapterCards()[0]).click(); await vue.nextTick();
+    assert.deepEqual(store.meetings.find((m) => m.id === first.id).chapters.map((ch) => ch.title), ['既有议题一', '外部比价服务商评估']);
+
+    button('编辑', chapterCards()[1]).click(); await vue.nextTick();
+    await input(chapterTitleInput(), '外部比价服务商报价与命中率评估');
+    await input(chapterSummaryInput(), '已补齐三家服务商报价，重点核验命中率');
+    panel('chapters').querySelector('form.meeting-chapter-form').dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setImmediate(resolve)); await vue.nextTick();
+    assert.equal(store.meetings.find((m) => m.id === first.id).chapters[1].title, '外部比价服务商报价与命中率评估');
+    assert.match(panel('chapters').textContent, /已补齐三家服务商报价，重点核验命中率/);
+
+    button('删除', chapterCards()[0]).click(); await vue.nextTick();
+    assert.deepEqual(store.meetings.find((m) => m.id === first.id).chapters.map((ch) => ch.title), ['外部比价服务商报价与命中率评估']);
+    assert.match(panel('chapters').textContent, /共 1 个章节重点/);
+
+    // Unsaved chapter draft is protected when switching meetings and restored on return
+    button('新增章节重点', panel('chapters')).click(); await vue.nextTick();
+    await input(chapterTitleInput(), '切换会议前未保存的章节');
+    await input(chapterSummaryInput(), '半途草稿内容');
+    meetingRow('会议 B').click(); await vue.nextTick();
+    assert.ok(store.confirmDialog, '切换会议应保护未保存的章节重点草稿');
+    store.confirmActiveDialog(); await vue.nextTick();
+    assert.equal(store.selectedMeetingId, second.id);
+    assert.match(panel('chapters').textContent, /共 0 个章节重点/);
+    meetingRow('会议 A').click(); await vue.nextTick();
+    assert.equal(store.selectedMeetingId, first.id);
+    assert.equal(chapterTitleInput().value, '切换会议前未保存的章节');
+    assert.equal(chapterSummaryInput().value, '半途草稿内容');
+    assert.match(panel('chapters').textContent, /已恢复上次未保存的章节草稿/);
+    button('放弃草稿', panel('chapters')).click(); await vue.nextTick();
+    button('取消', panel('chapters')).click(); await vue.nextTick();
+    await clickTab('转写');
 
     // Another client updates the same meeting while this editor still has a
     // draft. Automatic blur/tab/meeting switches must never overwrite it.
@@ -147,7 +227,7 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
       ? { ...meeting, transcriptSnippet: '外部更新的逐字稿（二版）' }
       : meeting);
     await vue.nextTick();
-    await clickTab('章节');
+    await clickTab('章节重点');
     assert.equal(store.meetings.find((meeting) => meeting.id === first.id).transcriptSnippet, '外部更新的逐字稿（二版）');
     await clickTab('转写');
     assert.equal(transcript().value, '本地尚未提交的转写');
@@ -161,12 +241,12 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     store.confirmActiveDialog(); await vue.nextTick();
     assert.equal(store.meetings.find((meeting) => meeting.id === first.id).transcriptSnippet, '本地尚未提交的转写');
 
-    await clickTab('AI 纪要');
+    await clickTab('会议纪要');
     button('编辑纪要', panel('summary')).click(); await vue.nextTick();
     const notesEditor = () => panel('summary').querySelector('textarea[placeholder*="每行一条会议纪要"]');
     await input(notesEditor(), '尚未保存的手工纪要');
-    await clickTab('章节');
-    await clickTab('AI 纪要');
+    await clickTab('章节重点');
+    await clickTab('会议纪要');
     assert.equal(notesEditor().value, '尚未保存的手工纪要', '切换标签不应丢失手工纪要草稿');
     meetingRow('会议 B').click(); await vue.nextTick();
     assert.ok(store.confirmDialog, '切换会议应保留既有未保存保护');
@@ -192,7 +272,7 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     await clickTab('转写');
     store.workspaceReadBlocked = true;
     await input(transcript(), '写入被阻止时保留的转写');
-    await clickTab('AI 纪要');
+    await clickTab('会议纪要');
     meetingRow('会议 B').click(); await vue.nextTick();
     assert.equal(store.selectedMeetingId, second.id);
     meetingRow('会议 A').click(); await vue.nextTick();
@@ -203,7 +283,7 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     button('保存逐字稿', panel('transcript')).click(); await vue.nextTick();
     assert.equal(store.meetings.find((meeting) => meeting.id === first.id).transcriptSnippet, '写入被阻止时保留的转写');
 
-    await clickTab('AI 纪要');
+    await clickTab('会议纪要');
     button('确认生成任务', panel('summary')).click(); await vue.nextTick();
     const candidate = store.meetings.find((meeting) => meeting.id === first.id).candidates[0];
     assert.ok(candidate.confirmed && candidate.targetItemId);

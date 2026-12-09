@@ -885,6 +885,26 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
         `二、人保 e采二期初验倒排：对照 17 类验收文档清单，${md(nextWeekDay)} 前完成内部自查，${md(plusNineDays)} 正式提交甲方签字以触发二期 35% 付款。`,
         `三、消费帮扶复盘同步：${md(thisWeekDate)} 前将县域助农复盘 PPT 发张总预审。`,
       ],
+      chapters: [
+        {
+          id: 'CH-1',
+          title: '外部商品价格监控服务商比选与命中率评估',
+          timestamp: '00:00 - 36:00',
+          summary: '明确不能只看单家报价，需由 @李薇 补充至少 2 家比价服务商横向对比，重点核验 SKU 覆盖率、日更新频次及京东/天猫同款命中率指标。',
+        },
+        {
+          id: 'CH-2',
+          title: '人保 e采二期初验 17 类材料倒排与请款节点对齐',
+          timestamp: '36:00 - 68:00',
+          summary: `对照 17 类初验清单逐项盘点缺口，由 @赵静 于 ${md(thisWeekDate)} 前出具《软件测试报告终版》，@徐菲 同步核对二期 35% 初验款开票及申请包材料。`,
+        },
+        {
+          id: 'CH-3',
+          title: '年度消费帮扶复盘交付口径同步',
+          timestamp: '68:00 - 86:00',
+          summary: `同步县域助农专区复盘进展，确认由 @周晓敏 在 ${md(thisWeekDate)} 前将复盘汇报 PPT 定稿提交 @张总 预审。`,
+        },
+      ],
       candidates: [
         { id: 'MC-1', projectId: 'P-001', ownerId: 'U-01', text: '补充 2 家商品价格监控服务商比选报价及命中率指标', targetItemId: 'WI-001', mode: 'append', confirmed: true },
         { id: 'MC-2', projectId: 'P-001', ownerId: 'U-05', text: `${md(thisWeekDate)} 前出具《软件测试报告终版》并归档至 04 工作记录`, targetItemId: 'WI-009', mode: 'append', confirmed: false },
@@ -904,6 +924,26 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
         '二、回滚预案：灰度切流必须保留 5 分钟一键回切原认证中心能力。',
         '三、顺带决策：商城积分兑换虚拟卡券方案因税务与合规链条风险，明确终止不再开展。',
       ],
+      chapters: [
+        {
+          id: 'CH-1',
+          title: '旧版信创浏览器 Cookie 跨域二次跳转卡点定位',
+          timestamp: '00:00 - 28:00',
+          summary: '复现灰度切流后旧版 IE 与信创浏览器登录态丢失问题，由 @陈志远 定级为高风险阻塞，请 @黄涛 48 小时内推进集团安全部白名单审批。',
+        },
+        {
+          id: 'CH-2',
+          title: '灰度切流应急回滚机制与联调窗口保障',
+          timestamp: '28:00 - 52:00',
+          summary: '确定人保 e采与信创平台联调前必须验证 5 分钟一键回切原认证中心能力，@陈志远 负责补齐回滚演练脚本与验证截图。',
+        },
+        {
+          id: 'CH-3',
+          title: '积分直兑第三方虚拟卡券需求合规终止决策',
+          timestamp: '52:00 - 71:00',
+          summary: '@张总 明确虚拟卡券涉及发票税率与合规审计链条风险，决定本项目不再推进实施，保留调研材料归档备查。',
+        },
+      ],
       candidates: [
         { id: 'MC-4', projectId: 'P-002', ownerId: 'U-12', text: '跟进信息安全部批复跨域 SameSite 白名单', targetItemId: 'WI-003', mode: 'append', confirmed: false },
         { id: 'MC-5', projectId: 'P-002', ownerId: 'U-02', text: '补充 5 分钟一键回滚演练脚本与验证截图', targetItemId: '', mode: 'new', confirmed: false },
@@ -920,6 +960,20 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       notesHtml: [
         '一、确认 38 类物资国标编码映射方案，电商侧与数据中心侧口径对齐。',
         '二、历史遗留 1.4 万条无类目商品需业务方确认兜底归类原则。',
+      ],
+      chapters: [
+        {
+          id: 'CH-1',
+          title: '38 类物资国标编码映射口径对齐',
+          timestamp: '00:00 - 46:00',
+          summary: '@郭明 汇报已完成 38 个大类的国标编码映射，与 @李薇 核对电商侧类目颗粒度，确认主表映射规则一致。',
+        },
+        {
+          id: 'CH-2',
+          title: '历史 1.4 万条脏数据兜底策略与签字确认路径',
+          timestamp: '46:00 - 88:00',
+          summary: '针对无明确类目的历史遗留 SKU 制定兜底归类方案，明确由项目经理跟进集团数据中心业务方签字确认后落地清洗脚本。',
+        },
       ],
       candidates: [
         { id: 'MC-6', projectId: 'P-003', ownerId: 'U-ME', text: '催办集团数据中心签字确认历史脏数据兜底规则', targetItemId: 'WI-005', mode: 'append', confirmed: false },

@@ -4052,9 +4052,6 @@ onUnmounted(() => {
             <span class="pill" :class="activeFile.status === 'ok' ? 'ok' : 'danger'">
               {{ activeFile.status === 'ok' ? '本地映射正常' : '路径失联' }}
             </span>
-            <span v-if="activeFile.acceptanceCode" class="pill violet pill-square">
-              验收 #{{ activeFile.acceptanceCode }}
-            </span>
           </div>
           <button
             type="button"

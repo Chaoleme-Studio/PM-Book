@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Bold,
   Check,
@@ -23,6 +23,7 @@ import {
   Tag,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { createTemporaryMentionPerson } from '@/utils/mentions';
@@ -53,8 +54,10 @@ const lastSavedLabel = ref('已自动保存');
 
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const tagsInputRef = ref<HTMLInputElement | null>(null);
+const canvasWrapRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLDivElement | null>(null);
 const linkInputRef = ref<HTMLInputElement | null>(null);
+const lightboxRef = ref<HTMLDivElement | null>(null);
 
 const linkPopoverOpen = ref(false);
 const externalConflict = ref(false);
@@ -250,7 +253,9 @@ function isSafeImgSrc(raw: string): boolean {
   if (!trimmed) return false;
   // eslint-disable-next-line no-control-regex -- strip control chars to block obfuscated javascript:/data: URLs
   const lower = trimmed.toLowerCase().replace(/[\u0000-\u001F\s]+/g, '');
-  if (lower.startsWith('http://') || lower.startsWith('https://')) return true;
+  if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('pmbook-media://')) {
+    return true;
+  }
   return (
     lower.startsWith('data:image/png;') ||
     lower.startsWith('data:image/jpeg;') ||
@@ -258,6 +263,13 @@ function isSafeImgSrc(raw: string): boolean {
     lower.startsWith('data:image/gif;') ||
     lower.startsWith('data:image/webp;')
   );
+}
+
+const IMG_DATA_WIDTH_RE = /^(25%|35%|50%|60%|75%|85%|100%|\d{2,4}px)$/;
+const IMG_PIXEL_WIDTH_RE = /^\d{2,4}$/;
+
+function clampImgPixelWidth(value: number): number {
+  return Math.max(80, Math.min(1600, Math.round(value)));
 }
 
 function sanitizeNode(node: Node, doc: Document): Node | null {
@@ -312,6 +324,21 @@ function sanitizeNode(node: Node, doc: Document): Node | null {
     if (alt) cleanEl.setAttribute('alt', alt);
     const title = el.getAttribute('title');
     if (title) cleanEl.setAttribute('title', title);
+
+    const rawDataWidth = (el.getAttribute('data-img-width') ?? '').trim();
+    const rawWidth = (el.getAttribute('width') ?? '').trim();
+    if (IMG_DATA_WIDTH_RE.test(rawDataWidth)) {
+      if (rawDataWidth.endsWith('px')) {
+        const clamped = clampImgPixelWidth(Number.parseInt(rawDataWidth, 10));
+        cleanEl.setAttribute('data-img-width', `${clamped}px`);
+        cleanEl.setAttribute('width', String(clamped));
+      } else {
+        cleanEl.setAttribute('data-img-width', rawDataWidth);
+      }
+    } else if (IMG_PIXEL_WIDTH_RE.test(rawWidth)) {
+      const clamped = clampImgPixelWidth(Number.parseInt(rawWidth, 10));
+      cleanEl.setAttribute('width', String(clamped));
+    }
   } else if (tag === 'td' || tag === 'th') {
     const colspan = el.getAttribute('colspan');
     const rowspan = el.getAttribute('rowspan');
@@ -462,6 +489,223 @@ function snapshotMeetingText(entry: ReportSnapshotEntry): string {
 }
 
 // --------------------------------------------------------------------------
+// Image Selection, Resize Toolbar, Drag Handle & Lightbox Preview
+// --------------------------------------------------------------------------
+const IMG_WIDTH_PRESETS = [
+  { label: '小 (35%)', value: '35%' },
+  { label: '适中 (60%)', value: '60%' },
+  { label: '大 (85%)', value: '85%' },
+  { label: '撑满 (100%)', value: '100%' },
+  { label: '默认适屏', value: '' },
+] as const;
+
+const selectedImgEl = ref<HTMLImageElement | null>(null);
+const selectedImgState = ref<{
+  dataWidth: string;
+  pixelWidth: number | null;
+  top: number;
+  left: number;
+} | null>(null);
+const lightboxImage = ref<{ src: string; alt: string } | null>(null);
+let activeDragCleanup: (() => void) | null = null;
+
+const imgToolbarStyle = computed(() => {
+  if (!selectedImgState.value) return {};
+  return {
+    top: `${selectedImgState.value.top}px`,
+    left: `${selectedImgState.value.left}px`,
+  };
+});
+
+function computeImgToolbarCoords(img: HTMLImageElement): { top: number; left: number } {
+  const wrap = canvasWrapRef.value;
+  if (!wrap) return { top: 8, left: 12 };
+  const wrapRect = wrap.getBoundingClientRect();
+  const imgRect = img.getBoundingClientRect();
+  const wrapWidth = wrapRect.width > 0 ? wrapRect.width : 640;
+  const rawTop = imgRect.top - wrapRect.top - 42;
+  const top = rawTop >= 8 ? rawTop : Math.max(8, Math.min(imgRect.bottom - wrapRect.top + 8, Math.max(8, (wrapRect.height || 400) - 44)));
+  const left = Math.max(12, Math.min(imgRect.left - wrapRect.left, Math.max(12, wrapWidth - 460)));
+  return { top: Math.round(top), left: Math.round(left) };
+}
+
+function syncSelectedImgState(): void {
+  const img = selectedImgEl.value;
+  if (!img || !canvasRef.value?.contains(img)) {
+    selectedImgState.value = null;
+    selectedImgEl.value = null;
+    return;
+  }
+  const dataWidth = (img.getAttribute('data-img-width') ?? '').trim();
+  const widthAttr = Number.parseInt(img.getAttribute('width') ?? '', 10);
+  const pixelWidth = Number.isFinite(widthAttr) && widthAttr > 0 ? widthAttr : null;
+  const coords = computeImgToolbarCoords(img);
+  selectedImgState.value = {
+    dataWidth,
+    pixelWidth,
+    top: coords.top,
+    left: coords.left,
+  };
+}
+
+function clearSelectedImage(): void {
+  cleanupImageDrag();
+  if (canvasRef.value) {
+    for (const el of Array.from(canvasRef.value.querySelectorAll('img[data-img-selected]'))) {
+      el.removeAttribute('data-img-selected');
+    }
+  }
+  if (selectedImgEl.value) {
+    selectedImgEl.value.removeAttribute('data-img-selected');
+  }
+  selectedImgEl.value = null;
+  selectedImgState.value = null;
+}
+
+function selectCanvasImage(img: HTMLImageElement): void {
+  if (!canvasRef.value?.contains(img)) return;
+  if (selectedImgEl.value && selectedImgEl.value !== img) {
+    selectedImgEl.value.removeAttribute('data-img-selected');
+  }
+  for (const el of Array.from(canvasRef.value.querySelectorAll('img[data-img-selected]'))) {
+    if (el !== img) el.removeAttribute('data-img-selected');
+  }
+  img.setAttribute('data-img-selected', 'true');
+  selectedImgEl.value = img;
+  syncSelectedImgState();
+}
+
+function applyImageWidthPreset(presetValue: string): void {
+  const img = selectedImgEl.value;
+  if (!img || !canvasRef.value?.contains(img)) {
+    clearSelectedImage();
+    return;
+  }
+  if (!presetValue) {
+    img.removeAttribute('data-img-width');
+    img.removeAttribute('width');
+  } else if (presetValue.endsWith('%')) {
+    img.setAttribute('data-img-width', presetValue);
+    img.removeAttribute('width');
+  } else if (presetValue.endsWith('px')) {
+    const px = clampImgPixelWidth(Number.parseInt(presetValue, 10));
+    img.setAttribute('data-img-width', `${px}px`);
+    img.setAttribute('width', String(px));
+  }
+  syncSelectedImgState();
+  saveCanvasContent();
+}
+
+function cleanupImageDrag(): void {
+  if (activeDragCleanup) {
+    activeDragCleanup();
+    activeDragCleanup = null;
+  }
+}
+
+function startImageDrag(e: PointerEvent | MouseEvent): void {
+  const img = selectedImgEl.value;
+  if (!img || !canvasRef.value?.contains(img) || activeDragCleanup) return;
+  const startX = e.clientX;
+  const rect = img.getBoundingClientRect();
+  const rawWidth = (img.getAttribute('width') ?? '').trim();
+  const rawDataWidth = (img.getAttribute('data-img-width') ?? '').trim();
+  const pxAttr = IMG_PIXEL_WIDTH_RE.test(rawWidth)
+    ? Number.parseInt(rawWidth, 10)
+    : rawDataWidth.endsWith('px')
+      ? Number.parseInt(rawDataWidth, 10)
+      : Number.NaN;
+  const pctMatch = /^(\d+)%$/.exec(rawDataWidth);
+  const wrapWidth = canvasWrapRef.value?.getBoundingClientRect().width || 600;
+  const startWidth = rect.width > 0
+    ? rect.width
+    : Number.isFinite(pxAttr) && pxAttr > 0
+      ? pxAttr
+      : pctMatch
+        ? Math.round((wrapWidth * Number.parseInt(pctMatch[1], 10)) / 100)
+        : img.naturalWidth > 0
+          ? Math.min(img.naturalWidth, 520)
+          : 360;
+
+  const onMove = (ev: PointerEvent | MouseEvent): void => {
+    const nextWidth = Math.max(120, Math.min(1200, Math.round(startWidth + (ev.clientX - startX))));
+    img.setAttribute('data-img-width', `${nextWidth}px`);
+    img.setAttribute('width', String(nextWidth));
+    syncSelectedImgState();
+  };
+
+  const onEnd = (): void => {
+    cleanupImageDrag();
+    syncSelectedImgState();
+    saveCanvasContent();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('pointerup', onEnd);
+  window.addEventListener('mouseup', onEnd);
+  activeDragCleanup = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    window.removeEventListener('mouseup', onEnd);
+  };
+}
+
+function openImageLightbox(img: HTMLImageElement): void {
+  const src = (img.getAttribute('src') ?? img.src ?? '').trim();
+  if (!src || !isSafeImgSrc(src)) return;
+  const alt = (img.getAttribute('alt') ?? '').trim() || '图片预览';
+  lightboxImage.value = { src, alt };
+  void nextTick(() => {
+    lightboxRef.value?.focus();
+  });
+}
+
+function openSelectedLightbox(): void {
+  if (selectedImgEl.value) openImageLightbox(selectedImgEl.value);
+}
+
+function closeLightbox(): void {
+  lightboxImage.value = null;
+}
+
+function handleCanvasClick(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null;
+  if (target && target.tagName === 'IMG') {
+    selectCanvasImage(target as HTMLImageElement);
+  } else {
+    clearSelectedImage();
+  }
+}
+
+function handleCanvasDblClick(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null;
+  if (target && target.tagName === 'IMG') {
+    openImageLightbox(target as HTMLImageElement);
+  }
+}
+
+function handleCanvasScroll(): void {
+  if (selectedImgEl.value) syncSelectedImgState();
+}
+
+function handleDocumentMouseDown(e: MouseEvent): void {
+  if (!selectedImgEl.value) return;
+  const target = e.target as Node | null;
+  if (target && canvasWrapRef.value?.contains(target)) return;
+  clearSelectedImage();
+}
+
+function handleWindowKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && lightboxImage.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeLightbox();
+  }
+}
+
+// --------------------------------------------------------------------------
 // Editor Synchronization
 // --------------------------------------------------------------------------
 async function loadActiveNoteIntoEditor(note: FreeNote | null): Promise<void> {
@@ -471,6 +715,8 @@ async function loadActiveNoteIntoEditor(note: FreeNote | null): Promise<void> {
   linkPopoverOpen.value = false;
   linkUrlDraft.value = '';
   savedSelectionRange = null;
+  clearSelectedImage();
+  closeLightbox();
 
   if (!note) {
     titleDraft.value = '';
@@ -532,7 +778,8 @@ watch(
     if (document.activeElement !== tagsInputRef.value) tagsDraft.value = joinedTags;
     plainTextLength.value = htmlToPlainText(safeHtml).length;
     lastSavedLabel.value = `更新于 ${displayNoteTime(note.updatedAt)}`;
-    if (canvasRef.value && document.activeElement !== canvasRef.value && canvasRef.value.innerHTML !== safeHtml) {
+    if (canvasRef.value && document.activeElement !== canvasRef.value && sanitizeRichHtml(canvasRef.value.innerHTML) !== safeHtml) {
+      clearSelectedImage();
       canvasRef.value.innerHTML = safeHtml;
     }
   },
@@ -571,11 +818,19 @@ watch(
 );
 
 onMounted(() => {
+  document.addEventListener('mousedown', handleDocumentMouseDown);
+  window.addEventListener('keydown', handleWindowKeydown);
   if (!activeNoteId.value && filteredNotes.value[0]) {
     activeNoteId.value = filteredNotes.value[0].id;
   } else if (activeNote.value) {
     void loadActiveNoteIntoEditor(activeNote.value);
   }
+});
+
+onBeforeUnmount(() => {
+  cleanupImageDrag();
+  document.removeEventListener('mousedown', handleDocumentMouseDown);
+  window.removeEventListener('keydown', handleWindowKeydown);
 });
 
 // --------------------------------------------------------------------------
@@ -705,9 +960,84 @@ function saveCanvasContent(): void {
 }
 
 function handleCanvasInput(): void {
+  if (selectedImgEl.value && !canvasRef.value?.contains(selectedImgEl.value)) {
+    clearSelectedImage();
+  } else if (selectedImgEl.value) {
+    syncSelectedImgState();
+  }
   saveCanvasContent();
   updateSelectionExcerpt();
   updateRichMention();
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('无法读取粘贴的图片数据'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('读取粘贴图片失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function insertRichFragmentAtCaret(html: string, preferredRange: Range | null = null): void {
+  if (!canvasRef.value) return;
+  const sel = window.getSelection();
+  if (sel && preferredRange && canvasRef.value.contains(preferredRange.commonAncestorContainer)) {
+    sel.removeAllRanges();
+    sel.addRange(preferredRange);
+  }
+  const canUseExec =
+    typeof document.execCommand === 'function' &&
+    Boolean(sel && sel.rangeCount > 0 && canvasRef.value.contains(sel.getRangeAt(0).commonAncestorContainer));
+  if (canUseExec && document.execCommand('insertHTML', false, html)) {
+    return;
+  }
+  insertHtmlAtSelectionFallback(html, preferredRange);
+}
+
+async function pasteImageFiles(files: File[], originNoteId: string | undefined, preferredRange: Range | null): Promise<void> {
+  if (!canvasRef.value || files.length === 0) return;
+  const proj = activeNote.value?.projectId ? store.getProject(activeNote.value.projectId) : undefined;
+  const rootPath = proj?.rootPath?.trim() || '';
+  const savePastedImageFn = typeof window.desktop?.savePastedImage === 'function' ? window.desktop.savePastedImage : null;
+
+  const imgTags: string[] = [];
+  for (const file of files) {
+    const dataUrl = await readFileAsDataUrl(file).catch(() => '');
+    if (!dataUrl) continue;
+    if (originNoteId && activeNote.value?.id !== originNoteId) return;
+
+    let src = dataUrl;
+    let alt = '粘贴图片';
+    if (rootPath && savePastedImageFn) {
+      try {
+        const saved = await savePastedImageFn(
+          rootPath,
+          '04 工作记录/自由笔记插图',
+          dataUrl,
+          file.name || 'note-paste.png'
+        );
+        if (saved?.absolutePath) {
+          src = `pmbook-media://local?path=${encodeURIComponent(saved.absolutePath)}`;
+          alt = saved.name?.trim() || file.name?.trim() || 'note-paste.png';
+        }
+      } catch {
+        src = dataUrl;
+        alt = '粘贴图片';
+      }
+    }
+
+    if (originNoteId && activeNote.value?.id !== originNoteId) return;
+    if (!isSafeImgSrc(src)) continue;
+    imgTags.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" />`);
+  }
+
+  if (imgTags.length === 0 || !canvasRef.value) return;
+  insertRichFragmentAtCaret(imgTags.join(''), preferredRange);
+  handleCanvasInput();
 }
 
 function handlePaste(e: ClipboardEvent): void {
@@ -715,14 +1045,31 @@ function handlePaste(e: ClipboardEvent): void {
   const html = e.clipboardData?.getData('text/html') ?? '';
   const plain = e.clipboardData?.getData('text/plain') ?? '';
 
+  const itemImageFiles = Array.from(e.clipboardData?.items ?? [])
+    .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => Boolean(file));
+  const imageFiles = itemImageFiles.length > 0
+    ? itemImageFiles
+    : Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
+
+  const hasRichNonImageText = Boolean(html.trim() && htmlToPlainText(html).trim());
+  if (imageFiles.length > 0 && !hasRichNonImageText) {
+    e.preventDefault();
+    const sel = window.getSelection();
+    const preferredRange =
+      sel && sel.rangeCount > 0 && canvasRef.value.contains(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.getRangeAt(0).cloneRange()
+        : null;
+    void pasteImageFiles(imageFiles, activeNote.value?.id, preferredRange);
+    return;
+  }
+
   if (html && html.trim()) {
     e.preventDefault();
     const cleanHtml = sanitizeRichHtml(html);
     if (cleanHtml) {
-      const ok = document.execCommand('insertHTML', false, cleanHtml);
-      if (!ok) {
-        insertHtmlAtSelectionFallback(cleanHtml);
-      }
+      insertRichFragmentAtCaret(cleanHtml);
       saveCanvasContent();
       updateSelectionExcerpt();
     }
@@ -731,7 +1078,8 @@ function handlePaste(e: ClipboardEvent): void {
 
   if (plain) {
     e.preventDefault();
-    const ok = document.execCommand('insertText', false, plain);
+    const canExecText = typeof document.execCommand === 'function';
+    const ok = canExecText ? document.execCommand('insertText', false, plain) : false;
     if (!ok) {
       insertHtmlAtSelectionFallback(escapeHtml(plain).replace(/\n/g, '<br>'));
     }
@@ -740,16 +1088,41 @@ function handlePaste(e: ClipboardEvent): void {
   }
 }
 
-function insertHtmlAtSelectionFallback(html: string): void {
+function insertHtmlAtSelectionFallback(html: string, preferredRange: Range | null = null): void {
+  if (!canvasRef.value) return;
   const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0 || !canvasRef.value) return;
-  const range = sel.getRangeAt(0);
-  if (!canvasRef.value.contains(range.commonAncestorContainer)) return;
-  range.deleteContents();
-  const frag = range.createContextualFragment(html);
-  const lastNode = frag.lastChild;
-  range.insertNode(frag);
-  if (lastNode) {
+  let range: Range | null = null;
+  if (sel && sel.rangeCount > 0 && canvasRef.value.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+    range = sel.getRangeAt(0);
+  } else if (preferredRange && canvasRef.value.contains(preferredRange.commonAncestorContainer)) {
+    range = preferredRange;
+  }
+
+  if (range) {
+    range.deleteContents();
+    const frag = range.createContextualFragment(html);
+    const lastNode = frag.lastChild;
+    range.insertNode(frag);
+    if (lastNode && sel) {
+      const nextRange = document.createRange();
+      nextRange.setStartAfter(lastNode);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+    return;
+  }
+
+  const temp = document.createElement('div');
+  temp.innerHTML = html;
+  const frag = document.createDocumentFragment();
+  let lastNode: Node | null = null;
+  while (temp.firstChild) {
+    lastNode = temp.firstChild;
+    frag.appendChild(lastNode);
+  }
+  canvasRef.value.appendChild(frag);
+  if (lastNode && sel) {
     const nextRange = document.createRange();
     nextRange.setStartAfter(lastNode);
     nextRange.collapse(true);
@@ -1386,20 +1759,71 @@ function handleSendToAi(): void {
           </div>
 
           <!-- Rich Paste & Long-Form Editable Canvas -->
-          <div
-            ref="canvasRef"
-            contenteditable="true"
-            class="note-rich-canvas"
-            :data-placeholder="props.reports ? '开始自由书写报告，或从网页、飞书、Word 等复制粘贴。' : '开始自由书写，或直接从网页 / 飞书 / Word / Notion 复制粘贴（完整保留标题、粗体、列表、表格、链接与代码块）…\n\n提示：划选任意片段后点击右上角「转为需求」即可直接转入需求与任务。'"
-            @input="handleCanvasInput"
-            @paste="handlePaste"
-            @keydown="handleRichMentionKeydown"
-            @compositionstart="richMentionComposing = true"
-            @compositionend="richMentionComposing = false; updateRichMention()"
-            @blur="richMention = null"
-            @mouseup="updateSelectionExcerpt"
-            @keyup="updateSelectionExcerpt(); updateRichMention()"
-          />
+          <div ref="canvasWrapRef" class="note-canvas-wrap">
+            <div
+              ref="canvasRef"
+              contenteditable="true"
+              class="note-rich-canvas"
+              :data-placeholder="props.reports ? '开始自由书写报告，或从网页、飞书、Word 等复制粘贴。' : '开始自由书写，或直接从网页 / 飞书 / Word / Notion 复制粘贴（完整保留标题、粗体、列表、表格、链接与代码块）…\n\n提示：划选任意片段后点击右上角「转为需求」即可直接转入需求与任务。'"
+              @input="handleCanvasInput"
+              @paste="handlePaste"
+              @click="handleCanvasClick"
+              @dblclick="handleCanvasDblClick"
+              @scroll="handleCanvasScroll"
+              @keydown="handleRichMentionKeydown"
+              @compositionstart="richMentionComposing = true"
+              @compositionend="richMentionComposing = false; updateRichMention()"
+              @blur="richMention = null"
+              @mouseup="updateSelectionExcerpt"
+              @keyup="updateSelectionExcerpt(); updateRichMention()"
+            />
+
+            <div
+              v-if="selectedImgState"
+              class="note-img-toolbar"
+              contenteditable="false"
+              role="toolbar"
+              aria-label="图片尺寸与预览工具栏"
+              :style="imgToolbarStyle"
+              @mousedown.stop
+              @click.stop
+            >
+              <button
+                v-for="preset in IMG_WIDTH_PRESETS"
+                :key="preset.label"
+                type="button"
+                class="note-img-tool-btn"
+                :class="{ active: selectedImgState.dataWidth === preset.value }"
+                @click="applyImageWidthPreset(preset.value)"
+              >
+                {{ preset.label }}
+              </button>
+              <span v-if="selectedImgState.dataWidth" class="note-img-width-badge tabular">
+                {{ selectedImgState.dataWidth }}
+              </span>
+              <span class="note-img-toolbar-sep" />
+              <button
+                type="button"
+                class="note-img-drag-handle"
+                title="按住左右拖拽调整图片宽度"
+                aria-label="拖拽调宽"
+                @pointerdown.prevent="startImageDrag"
+                @mousedown.prevent="startImageDrag"
+              >
+                ↘ 拖拽调宽
+              </button>
+              <button
+                type="button"
+                class="note-img-tool-btn"
+                title="放大查看原图"
+                aria-label="放大查看"
+                @click="openSelectedLightbox"
+              >
+                <ZoomIn :size="13" />
+                <span>放大查看</span>
+              </button>
+            </div>
+          </div>
           <div v-if="richMention && (richMentionOptions.length || richMention.query.trim())" class="note-mention-menu" role="listbox"
             :style="{ left: `${richMention.left}px`, top: `${richMention.top}px` }" aria-label="选择提及人员">
             <button v-for="(person, index) in richMentionOptions" :key="person.id" type="button" role="option"
@@ -1429,6 +1853,37 @@ function handleSendToAi(): void {
           </button>
         </div>
       </section>
+    </div>
+
+    <!-- Image Lightbox Preview Modal -->
+    <div
+      v-if="lightboxImage"
+      ref="lightboxRef"
+      class="note-lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="图片放大预览"
+      tabindex="-1"
+      @click.self="closeLightbox"
+      @keydown.esc.stop.prevent="closeLightbox"
+    >
+      <div class="note-lightbox-dialog">
+        <div class="note-lightbox-header">
+          <span class="note-lightbox-title">{{ lightboxImage.alt }}</span>
+          <button
+            type="button"
+            class="row-icon-btn note-lightbox-close"
+            title="关闭预览 (Esc)"
+            aria-label="关闭预览"
+            @click="closeLightbox"
+          >
+            <X :size="16" />
+          </button>
+        </div>
+        <div class="note-lightbox-body">
+          <img :src="lightboxImage.src" :alt="lightboxImage.alt" class="note-lightbox-img" />
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -1784,6 +2239,15 @@ function handleSendToAi(): void {
 }
 
 /* Rich Contenteditable Canvas & :deep() Rules for Dynamic HTML */
+.note-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .note-rich-canvas {
   flex: 1;
   overflow-y: auto;
@@ -1867,8 +2331,189 @@ function handleSendToAi(): void {
 }
 
 .note-rich-canvas :deep(img) {
-  max-width: 100%;
+  display: inline-block;
+  vertical-align: middle;
+  margin: 6px 0;
   border-radius: var(--radius-sm);
+  cursor: zoom-in;
+  transition: box-shadow 0.15s ease;
+}
+
+.note-rich-canvas :deep(img:not([data-img-width])) {
+  max-width: min(520px, 100%);
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.note-rich-canvas :deep(img[data-img-width]) {
+  max-width: 100%;
+  height: auto;
+}
+
+.note-rich-canvas :deep(img[data-img-width="25%"]) {
+  width: 25%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="35%"]) {
+  width: 35%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="50%"]) {
+  width: 50%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="60%"]) {
+  width: 60%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="75%"]) {
+  width: 75%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="85%"]) {
+  width: 85%;
+}
+
+.note-rich-canvas :deep(img[data-img-width="100%"]) {
+  width: 100%;
+}
+
+.note-rich-canvas :deep(img[data-img-selected="true"]) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+/* Floating Image Resize & Preview Toolbar */
+.note-img-toolbar {
+  position: absolute;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  flex-wrap: wrap;
+  max-width: calc(100% - 24px);
+}
+
+.note-img-tool-btn,
+.note-img-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.note-img-tool-btn:hover,
+.note-img-drag-handle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.note-img-tool-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.note-img-drag-handle {
+  cursor: ew-resize;
+  border-color: var(--border-hairline);
+  background: var(--bg-surface-2);
+}
+
+.note-img-width-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 4px;
+}
+
+.note-img-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-hairline);
+  margin: 0 2px;
+}
+
+/* Lightbox Modal */
+.note-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.72);
+  outline: none;
+}
+
+.note-lightbox-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: min(92vw, 1280px);
+  max-height: 90vh;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+
+.note-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+}
+
+.note-lightbox-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-lightbox-close {
+  flex-shrink: 0;
+}
+
+.note-lightbox-body {
+  padding: 16px;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-shell);
+}
+
+.note-lightbox-img {
+  max-width: 100%;
+  max-height: calc(90vh - 90px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
 }
 
 .note-rich-canvas :deep(.pm-mention) {

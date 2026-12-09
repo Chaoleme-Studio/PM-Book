@@ -374,7 +374,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             绑定项目根目录
           </div>
           <div class="signal-sub">
-            <span>一键初始化标准目录并映射 17 项验收资料</span>
+            <span>一键初始化项目标准目录并扫描本地资料</span>
           </div>
         </div>
 

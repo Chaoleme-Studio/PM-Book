@@ -26,7 +26,16 @@ import { PM_STATUSES } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
 import { findContractAndModule, flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft } from '@/utils/drafts';
-import { isQuickCreateDraftBook, QUICK_CREATE_BOOK_KEY, remapQuickCreateDraftBook } from '@/utils/quickCreateDraftBook';
+import {
+  DEFAULT_QUICK_CREATE_PREFS,
+  isQuickCreateDraftBook,
+  isQuickCreatePrefsBook,
+  QUICK_CREATE_BOOK_KEY,
+  QUICK_CREATE_PREFS_KEY,
+  remapQuickCreateDraftBook,
+  remapQuickCreatePrefsBook,
+  type QuickCreatePrefs,
+} from '@/utils/quickCreateDraftBook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { isValidCalendarDate, meetingOccurrences } from '@/utils/meetingSchedule';
 import { recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
@@ -99,9 +108,9 @@ const mentionStatusFilter = ref<MentionStatusFilterKey>('pending');
 
 // Unified quick-create bar state
 const newItemTitle = ref('');
-const newItemType = ref<CreateTypeValue>('任务');
+const newItemType = ref<CreateTypeValue>('需求');
 const newItemModuleId = ref<string>('');
-const newItemScope = ref<ContractScope>('out');
+const newItemScope = ref<ContractScope>('in');
 const newItemOwnerId = ref<string>('U-ME');
 const newItemDueDate = ref<string>('');
 const newMeetingDate = ref<string>(today.value);
@@ -146,8 +155,31 @@ function readQuickCreateBook(fallback: Record<string, QuickCreateDraft[]> = {}):
   const stored = loadFormDraft<unknown>(QUICK_CREATE_BOOK_KEY);
   return isQuickCreateDraftBook(stored) ? stored as Record<string, QuickCreateDraft[]> : fallback;
 }
+function prefsProjectKey(projectId: string): string {
+  return projectId || '__ALL__';
+}
+function readQuickCreatePrefsBook(
+  fallback: Record<string, QuickCreatePrefs> = {},
+): Record<string, QuickCreatePrefs> {
+  const stored = loadFormDraft<unknown>(QUICK_CREATE_PREFS_KEY);
+  return isQuickCreatePrefsBook(stored) ? stored : fallback;
+}
+function isAvailableModuleId(modId: string): boolean {
+  if (!modId) return false;
+  const pid = store.activeTab.projectId;
+  const targetContracts = pid
+    ? store.contracts.filter((c) => c.projectId === pid)
+    : store.contracts.filter((c) => {
+        const proj = store.getProject(c.projectId);
+        return !proj || !proj.archived;
+      });
+  return findContractAndModule(targetContracts, undefined, modId).module !== null;
+}
 const quickCreateBook = ref<Record<string, QuickCreateDraft[]>>(
   readQuickCreateBook(),
+);
+const quickCreatePrefsBook = ref<Record<string, QuickCreatePrefs>>(
+  readQuickCreatePrefsBook(),
 );
 const activeQuickCreateDraftId = ref('');
 const availableQuickCreateDrafts = computed(() => quickCreateBook.value[store.activeTab.projectId ?? ''] ?? []);
@@ -162,6 +194,15 @@ function quickCreateForm(): QuickCreateForm {
   };
 }
 
+function currentQuickCreatePrefs(): QuickCreatePrefs {
+  return {
+    type: newItemType.value,
+    moduleId: newItemModuleId.value,
+    scope: newItemScope.value,
+    ownerId: newItemOwnerId.value || 'U-ME',
+  };
+}
+
 function persistQuickCreateBook(): void {
   if (Object.values(quickCreateBook.value).some((entries) => entries.length)) {
     saveFormDraft(QUICK_CREATE_BOOK_KEY, quickCreateBook.value);
@@ -170,11 +211,23 @@ function persistQuickCreateBook(): void {
   }
 }
 
+function writeQuickCreatePrefs(): void {
+  if (quickCreateRestoring || getActiveDraftNamespace() !== quickCreateNamespace ||
+      (store.activeTab.projectId ?? '') !== quickCreateProject) return;
+  const key = prefsProjectKey(quickCreateProject);
+  const next = currentQuickCreatePrefs();
+  const prev = quickCreatePrefsBook.value[key];
+  if (prev && prev.type === next.type && prev.moduleId === next.moduleId &&
+      prev.scope === next.scope && prev.ownerId === next.ownerId) return;
+  quickCreatePrefsBook.value = { ...quickCreatePrefsBook.value, [key]: next };
+  saveFormDraft(QUICK_CREATE_PREFS_KEY, quickCreatePrefsBook.value);
+}
+
 function writeQuickCreateDraft(): void {
   if (quickCreateRestoring || getActiveDraftNamespace() !== quickCreateNamespace ||
       (store.activeTab.projectId ?? '') !== quickCreateProject) return;
   const form = quickCreateForm();
-  const dirty = Boolean(form.title.trim() || form.moduleId || form.dueDate || form.type !== '任务' ||
+  const dirty = Boolean(form.title.trim() || form.dueDate ||
     form.meetingTime || form.meetingSummary.trim() || form.meetingFrequency || form.meetingUntil ||
     form.meetingDate !== today.value || form.meetingProjectId !== quickCreateProject);
   if (dirty || quickCreatePending.value) {
@@ -196,18 +249,26 @@ function writeQuickCreateDraft(): void {
   }
 }
 
-function restoreQuickCreateDraft(preferredId = ''): void {
+function restoreQuickCreateDraft(preferredId = '', options: { validateModule?: boolean } = {}): void {
   quickCreateRestoring = true;
   try {
     const entries = quickCreateBook.value[quickCreateProject] ?? [];
     const saved = entries.find((entry) => entry.id === preferredId) ?? entries[0];
     activeQuickCreateDraftId.value = saved?.id ?? '';
     const form = saved?.form;
+    const prefs = quickCreatePrefsBook.value[prefsProjectKey(quickCreateProject)] ?? DEFAULT_QUICK_CREATE_PREFS;
+    const candidateType = form?.type ?? prefs.type;
     newItemTitle.value = typeof form?.title === 'string' ? form.title : '';
-    newItemType.value = form?.type === '会议' || form?.type === '需求' ? form.type : '任务';
-    newItemModuleId.value = typeof form?.moduleId === 'string' ? form.moduleId : '';
-    newItemScope.value = form?.scope === 'in' ? 'in' : 'out';
-    newItemOwnerId.value = typeof form?.ownerId === 'string' ? form.ownerId : 'U-ME';
+    newItemType.value = candidateType === '任务' || candidateType === '会议' ? candidateType : '需求';
+    const candidateModuleId = typeof form?.moduleId === 'string' ? form.moduleId : prefs.moduleId;
+    const shouldValidateModule = options.validateModule !== false && store.projects.length > 0;
+    newItemModuleId.value = candidateModuleId && (!shouldValidateModule || isAvailableModuleId(candidateModuleId))
+      ? candidateModuleId
+      : '';
+    const candidateScope = form?.scope ?? prefs.scope;
+    newItemScope.value = candidateScope === 'out' ? 'out' : 'in';
+    const candidateOwnerId = typeof form?.ownerId === 'string' ? form.ownerId : prefs.ownerId;
+    newItemOwnerId.value = candidateOwnerId || 'U-ME';
     newItemDueDate.value = typeof form?.dueDate === 'string' ? form.dueDate : '';
     newMeetingDate.value = typeof form?.meetingDate === 'string' ? form.meetingDate : today.value;
     newMeetingTime.value = typeof form?.meetingTime === 'string' ? form.meetingTime : '';
@@ -229,6 +290,7 @@ function switchQuickCreateDraftContext(): void {
   if (namespace === quickCreateNamespace && project === quickCreateProject) return;
   if (namespace !== quickCreateNamespace) {
     quickCreateBook.value = readQuickCreateBook();
+    quickCreatePrefsBook.value = readQuickCreatePrefsBook();
   }
   quickCreateNamespace = namespace;
   quickCreateProject = project;
@@ -241,6 +303,16 @@ function selectQuickCreateDraft(event: Event): void {
 }
 
 restoreQuickCreateDraft();
+watch(newItemModuleId, (modId) => {
+  if (quickCreateRestoring) return;
+  if (!modId) {
+    newItemScope.value = 'out';
+    return;
+  }
+  const { module } = findContractAndModule(store.contracts, undefined, modId);
+  newItemScope.value = module ? module.scope : 'in';
+}, { flush: 'sync' });
+watch([newItemType, newItemModuleId, newItemScope, newItemOwnerId], writeQuickCreatePrefs, { flush: 'sync' });
 watch([
   newItemTitle, newItemType, newItemModuleId, newItemScope, newItemOwnerId, newItemDueDate,
   newMeetingDate, newMeetingTime, newMeetingSummary, newMeetingProjectId, newMeetingFrequency, newMeetingUntil,
@@ -252,8 +324,12 @@ watch(() => store.workspaceTransitionLabel, (label, previous) => {
 const stopProjectRemapListener = store.onQuickCreateIdRemap((remaps) => {
   const currentId = activeQuickCreateDraftId.value;
   quickCreateBook.value = readQuickCreateBook(remapQuickCreateDraftBook(quickCreateBook.value, remaps));
+  quickCreatePrefsBook.value = remapQuickCreatePrefsBook(readQuickCreatePrefsBook(quickCreatePrefsBook.value), remaps);
+  if (Object.keys(quickCreatePrefsBook.value).length > 0) {
+    saveFormDraft(QUICK_CREATE_PREFS_KEY, quickCreatePrefsBook.value);
+  }
   quickCreateProject = remaps.projects?.[quickCreateProject] ?? quickCreateProject;
-  restoreQuickCreateDraft(currentId);
+  restoreQuickCreateDraft(currentId, { validateModule: false });
 });
 onBeforeUnmount(() => { quickCreateViewAlive = false; stopProjectRemapListener(); });
 
@@ -414,14 +490,22 @@ const availableContractGroups = computed<ContractModuleGroup[]>(() => {
     });
 });
 
-watch(newItemModuleId, (modId) => {
-  if (!modId) {
-    newItemScope.value = 'out';
-    return;
-  }
-  const { module } = findContractAndModule(store.contracts, undefined, modId);
-  newItemScope.value = module ? module.scope : 'in';
-});
+watch(
+  () => availableContractGroups.value.map((g) => g.options.map((o) => o.id).join(',')).join('|'),
+  () => {
+    if (store.projects.length === 0 || !newItemModuleId.value) return;
+    if (isAvailableModuleId(newItemModuleId.value)) return;
+    quickCreateRestoring = true;
+    try {
+      newItemModuleId.value = '';
+    } finally {
+      quickCreateRestoring = false;
+    }
+    writeQuickCreatePrefs();
+    writeQuickCreateDraft();
+  },
+  { flush: 'sync' },
+);
 
 watch(
   () => store.activeTab.projectId,
@@ -1129,6 +1213,7 @@ function submitQuickCreate(): void {
   if (pending) quickCreatePending.value = null;
   const title = newItemTitle.value.trim();
   if (!title) return;
+  writeQuickCreatePrefs();
   const submitted = quickCreateForm();
   const token = quickCreateToken();
   if (newItemType.value === '会议') {

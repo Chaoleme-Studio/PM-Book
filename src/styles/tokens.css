@@ -62,7 +62,7 @@
   /* App Shell Chrome Dimensions */
   --titlebar-h: 42px;
   --rail-w: 224px;
-  --inspector-w: 480px;
+  --inspector-w: 410px;
 }
 
 [data-theme="dark"] {

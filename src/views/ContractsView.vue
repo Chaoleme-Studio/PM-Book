@@ -126,7 +126,7 @@ const editContractAmountStr = ref<string | number>('');
 const editContractSignDate = ref('');
 
 // Contract detail sub-tab state
-const contractDetailTab = ref<ContractDetailTab>('all');
+const contractDetailTab = ref<ContractDetailTab>('modules');
 
 // Contract Functional Module Tree state
 const collapsedModuleIds = ref<Set<string>>(new Set());

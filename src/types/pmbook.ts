@@ -253,6 +253,13 @@ export interface MeetingMediaFile {
   size?: string;
 }
 
+export interface MeetingChapter {
+  id: string;
+  title: string;
+  timestamp?: string;
+  summary: string;
+}
+
 export interface Meeting {
   id: string;
   /** Stable identity for optional, repeatably supplemented sample data. */
@@ -281,6 +288,7 @@ export interface Meeting {
   mediaFiles: MeetingMediaFile[];
   transcriptSnippet: string;
   notesHtml: string[];
+  chapters?: MeetingChapter[];
   candidates: MeetingCandidate[];
 }
 
