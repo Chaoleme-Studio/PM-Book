@@ -6,6 +6,7 @@ import { getWeekRange, isDateInWeek } from '@/utils/week';
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { workItemStatusLabel, workItemTypeLabel } from '@/utils/workItemDisplay';
 import type { ReportSnapshotEntry, WorkItem, Worklog } from '@/types/pmbook';
 
 type TabMode = 'weekly' | 'monthly';
@@ -169,7 +170,7 @@ const periodTouchedItems = computed(() => {
       const bucket = rollup.byItemId.get(id);
       return {
         item,
-        typeLabel: item.type === '需求' ? '需求' : '任务',
+        typeLabel: workItemTypeLabel(item),
         directHours: bucket?.directHours ?? 0,
         cumulativeHours: bucket?.cumulativeHours ?? 0,
       };
@@ -190,6 +191,10 @@ function meetingLabel(log: Pick<Worklog, 'meetingId' | 'meetingTitle' | 'meeting
 }
 
 function formatDueDateHint(item: WorkItem): string {
+  if (item.recurrence) {
+    const frequency = item.recurrence.frequency === 'weekly' ? '每周' : '每月';
+    return `${frequency}${item.recurrence.until ? ` · 至 ${item.recurrence.until}` : ''}`;
+  }
   if (!item.dueDate) return '未设截止';
   const overdue =
     item.status !== '已完成' && item.status !== '已终止' && item.dueDate.slice(0, 10) < today.value;
@@ -208,7 +213,7 @@ const currentBlockedItems = computed(() => {
   const uid = personFilter.value;
   return store.workItems.filter((w) => {
     if (pid && w.projectId !== pid && !(w.relatedProjectIds ?? []).includes(pid)) return false;
-    if (w.status !== '已阻塞' && w.status !== '待反馈') return false;
+    if (w.recurrence || (w.status !== '已阻塞' && w.status !== '待反馈')) return false;
     if (!uid) return true;
     return (
       w.ownerId === uid ||
@@ -306,8 +311,9 @@ const markdownDraft = computed<string>(() => {
         row.cumulativeHours > row.directHours
           ? ` / 含下级 ${row.cumulativeHours.toFixed(1)}h`
           : '';
+      const statusHint = w.recurrence ? '' : `${workItemStatusLabel(w)} · `;
       lines.push(
-        `- [${row.typeLabel} · ${w.id}] ${w.title}（${w.status} · ${dueHint} · 本级 ${row.directHours.toFixed(1)}h${cumNote}）`
+        `- [${row.typeLabel} · ${w.id}] ${w.title}（${statusHint}${dueHint} · 本级 ${row.directHours.toFixed(1)}h${cumNote}）`
       );
     }
     lines.push('');
@@ -322,9 +328,9 @@ const markdownDraft = computed<string>(() => {
       const linked = wl.itemId ? workItemById.value.get(wl.itemId) : undefined;
       const itemTag = wl.itemId
         ? linked
-          ? ` [${linked.type === '需求' ? '需求' : '任务'}·${wl.itemId}]`
+          ? ` [${workItemTypeLabel(linked)}·${wl.itemId}]`
           : ` [${wl.itemId}]`
-        : '';
+        : wl.itemTitle ? ` [已删除事项·${wl.itemTitle}]` : '';
       const meetingTag = hasMeetingInfo(wl) ? ` [会议·${meetingLabel(wl)}]` : '';
       const catTag = wl.workCategory ? ` [${wl.workCategory}]` : '';
       const typeLabel = entryTypeLabel(wl.entryType);
@@ -402,7 +408,7 @@ function downloadCsv(
     const eType = entryTypeLabel(e.entryType);
     const meeting = hasMeetingInfo(e) ? resolveMeetingWorklog(e, store.meetings) : null;
     const meetingDate = meeting ? (meeting.date ? `${meeting.dateLabel} ${meeting.date}` : meeting.dateLabel) : '';
-    return [e.date, personName, pName, e.itemId || '', meeting?.title || '', meetingDate, e.meetingOccurrenceDate || '', cat, eType, hrs, days, e.note].map(esc).join(',');
+    return [e.date, personName, pName, e.itemId || e.itemTitle || '', meeting?.title || '', meetingDate, e.meetingOccurrenceDate || '', cat, eType, hrs, days, e.note].map(esc).join(',');
   });
   const csv = `\uFEFF${[header.map(esc).join(','), ...rows].join('\r\n')}`;
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -439,6 +445,7 @@ function saveReport(): void {
       projectId: log.projectId,
       projectName: log.projectId ? store.getProject(log.projectId)?.name ?? log.projectId : '跨项目日常',
       itemId: log.itemId,
+      ...(log.itemTitle ? { itemTitle: log.itemTitle } : {}),
       hours: log.hours,
       ...(log.workCategory ? { workCategory: log.workCategory } : {}),
       ...(log.entryType ? { entryType: log.entryType } : {}),

@@ -30,8 +30,9 @@ const runtime = path.join(root, 'node_modules', 'electron', 'dist');
 const dist = path.join(build, 'dist');
 const distElectron = path.join(build, 'dist-electron');
 const cli = path.join(root, 'scripts', 'pmbook-cli.mjs');
+const deletionHelper = path.join(root, 'scripts', 'work-item-deletion.cjs');
 const icon = path.join(root, 'public', 'branding', 'app.icns');
-for (const required of [runtime, path.join(dist, 'index.html'), path.join(distElectron, 'main.js'), cli]) {
+for (const required of [runtime, path.join(dist, 'index.html'), path.join(distElectron, 'main.js'), cli, deletionHelper]) {
   if (!fs.existsSync(required)) throw new Error(`打包文件缺失: ${required}。请先运行 pnpm run build。`);
 }
 if (platform === 'darwin' && !fs.existsSync(icon)) throw new Error(`缺少 macOS 图标: ${icon}`);
@@ -91,6 +92,7 @@ try {
   fs.cpSync(dist, path.join(appDir, 'build', 'dist'), { recursive: true });
   fs.cpSync(distElectron, path.join(appDir, 'build', 'dist-electron'), { recursive: true });
   fs.copyFileSync(cli, path.join(appDir, 'scripts', 'pmbook-cli.mjs'));
+  fs.copyFileSync(deletionHelper, path.join(appDir, 'scripts', 'work-item-deletion.cjs'));
   fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({
     name: metadata.name,
     productName: metadata.productName,

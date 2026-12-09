@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
+import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
+import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
 import {
   AlertTriangle,
   BarChart3,
@@ -11,7 +13,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Pin,
   Plus,
+  Repeat,
   RotateCcw,
   Users,
   X,
@@ -19,12 +23,18 @@ import {
 import { PM_STATUSES } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
 import { findContractAndModule, flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
+import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { isQuickCreateDraftBook, QUICK_CREATE_BOOK_KEY, remapQuickCreateDraftBook } from '@/utils/quickCreateDraftBook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isValidCalendarDate, meetingOccurrences } from '@/utils/meetingSchedule';
+import { recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
+import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@/utils/recurringTasks';
 import { classifyTodoTimeBucket, isStrictYmdStr } from '@/utils/v2Migration';
 import { getWeekRange } from '@/utils/week';
 import type {
   CanonicalWorkItemType,
   ContractScope,
+  Meeting,
   MentionTodo,
   Person,
   SavedItemView,
@@ -36,7 +46,8 @@ import type {
 
 type ViewMode = 'items' | 'mentions';
 type StatusFilterKey = 'active' | 'waiting' | 'stale' | 'confirm' | 'paused' | 'terminated' | 'done' | 'all';
-type TypeFilterValue = '全部' | CanonicalWorkItemType;
+type TypeFilterValue = '全部' | CanonicalWorkItemType | '会议';
+type CreateTypeValue = CanonicalWorkItemType | '会议';
 type TimeFilterKey = 'all' | 'today' | 'this_week' | 'overdue' | 'unscheduled' | 'custom';
 type ScopeFilterKey = 'all' | 'in' | 'out' | 'unassigned';
 type MentionStatusFilterKey = 'pending' | 'done' | 'all';
@@ -60,12 +71,15 @@ const collapsedIds = ref<Set<string>>(new Set());
 const seenParentIds = new Set<string>();
 const parentIds = computed(() => new Set(store.workItems.map((item) => item.parentId).filter((id): id is string => Boolean(id))));
 const childProgress = computed(() => {
-  const result = new Map<string, { total: number; done: number }>();
+  const result = new Map<string, { total: number; done: number; recurring: number }>();
   for (const item of store.workItems) {
     if (!item.parentId) continue;
-    const count = result.get(item.parentId) ?? { total: 0, done: 0 };
-    count.total += 1;
-    if (item.status === '已完成') count.done += 1;
+    const count = result.get(item.parentId) ?? { total: 0, done: 0, recurring: 0 };
+    if (item.recurrence) count.recurring += 1;
+    else {
+      count.total += 1;
+      if (item.status === '已完成') count.done += 1;
+    }
     result.set(item.parentId, count);
   }
   return result;
@@ -83,11 +97,163 @@ const mentionStatusFilter = ref<MentionStatusFilterKey>('pending');
 
 // Unified quick-create bar state
 const newItemTitle = ref('');
-const newItemType = ref<CanonicalWorkItemType>('任务');
+const newItemType = ref<CreateTypeValue>('任务');
 const newItemModuleId = ref<string>('');
 const newItemScope = ref<ContractScope>('out');
 const newItemOwnerId = ref<string>('U-ME');
 const newItemDueDate = ref<string>('');
+const newMeetingDate = ref<string>(today.value);
+const newMeetingTime = ref<string>('');
+const newMeetingSummary = ref<string>('');
+const newMeetingProjectId = ref<string>(store.activeTab.projectId ?? '');
+const newMeetingFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
+const newMeetingUntil = ref<string>('');
+const recurringTaskModalOpen = ref(false);
+const recurringGroupOpen = ref(false);
+
+interface QuickCreateForm {
+  contextProjectId: string;
+  title: string;
+  type: CreateTypeValue;
+  moduleId: string;
+  scope: ContractScope;
+  ownerId: string;
+  dueDate: string;
+  meetingDate: string;
+  meetingTime: string;
+  meetingSummary: string;
+  meetingProjectId: string;
+  meetingFrequency: '' | 'daily' | 'weekly' | 'monthly';
+  meetingUntil: string;
+}
+interface PendingQuickCreate {
+  token: string;
+  kind: 'meeting' | 'item';
+  submitted: QuickCreateForm;
+}
+interface QuickCreateDraft { id: string; form: QuickCreateForm; pending?: PendingQuickCreate }
+type QuickCreatedRecord = (Meeting | WorkItem) & { __itemsQuickCreateToken?: string };
+
+const quickCreateSaving = ref(false);
+const quickCreatePending = ref<PendingQuickCreate | null>(null);
+let quickCreateViewAlive = true;
+let quickCreateRestoring = false;
+let quickCreateNamespace = getActiveDraftNamespace();
+let quickCreateProject = store.activeTab.projectId ?? '';
+function readQuickCreateBook(fallback: Record<string, QuickCreateDraft[]> = {}): Record<string, QuickCreateDraft[]> {
+  const stored = loadFormDraft<unknown>(QUICK_CREATE_BOOK_KEY);
+  return isQuickCreateDraftBook(stored) ? stored as Record<string, QuickCreateDraft[]> : fallback;
+}
+const quickCreateBook = ref<Record<string, QuickCreateDraft[]>>(
+  readQuickCreateBook(),
+);
+const activeQuickCreateDraftId = ref('');
+const availableQuickCreateDrafts = computed(() => quickCreateBook.value[store.activeTab.projectId ?? ''] ?? []);
+
+function quickCreateForm(): QuickCreateForm {
+  return {
+    contextProjectId: quickCreateProject,
+    title: newItemTitle.value, type: newItemType.value, moduleId: newItemModuleId.value,
+    scope: newItemScope.value, ownerId: newItemOwnerId.value, dueDate: newItemDueDate.value,
+    meetingDate: newMeetingDate.value, meetingTime: newMeetingTime.value, meetingSummary: newMeetingSummary.value,
+    meetingProjectId: newMeetingProjectId.value, meetingFrequency: newMeetingFrequency.value, meetingUntil: newMeetingUntil.value,
+  };
+}
+
+function persistQuickCreateBook(): void {
+  if (Object.values(quickCreateBook.value).some((entries) => entries.length)) {
+    saveFormDraft(QUICK_CREATE_BOOK_KEY, quickCreateBook.value);
+  } else {
+    clearFormDraft(QUICK_CREATE_BOOK_KEY);
+  }
+}
+
+function writeQuickCreateDraft(): void {
+  if (quickCreateRestoring || getActiveDraftNamespace() !== quickCreateNamespace ||
+      (store.activeTab.projectId ?? '') !== quickCreateProject) return;
+  const form = quickCreateForm();
+  const dirty = Boolean(form.title.trim() || form.moduleId || form.dueDate || form.type !== '任务' ||
+    form.meetingTime || form.meetingSummary.trim() || form.meetingFrequency || form.meetingUntil ||
+    form.meetingDate !== today.value || form.meetingProjectId !== quickCreateProject);
+  if (dirty || quickCreatePending.value) {
+    if (!activeQuickCreateDraftId.value) activeQuickCreateDraftId.value = quickCreateToken();
+    const entries = [...(quickCreateBook.value[quickCreateProject] ?? [])];
+    const draft: QuickCreateDraft = {
+      id: activeQuickCreateDraftId.value,
+      form, ...(quickCreatePending.value ? { pending: quickCreatePending.value } : {}),
+    };
+    const index = entries.findIndex((entry) => entry.id === draft.id);
+    if (index < 0) entries.push(draft); else entries[index] = draft;
+    quickCreateBook.value = { ...quickCreateBook.value, [quickCreateProject]: entries };
+    persistQuickCreateBook();
+  } else if (activeQuickCreateDraftId.value) {
+    const entries = (quickCreateBook.value[quickCreateProject] ?? []).filter((entry) => entry.id !== activeQuickCreateDraftId.value);
+    quickCreateBook.value = { ...quickCreateBook.value, [quickCreateProject]: entries };
+    activeQuickCreateDraftId.value = '';
+    persistQuickCreateBook();
+  }
+}
+
+function restoreQuickCreateDraft(preferredId = ''): void {
+  quickCreateRestoring = true;
+  try {
+    const entries = quickCreateBook.value[quickCreateProject] ?? [];
+    const saved = entries.find((entry) => entry.id === preferredId) ?? entries[0];
+    activeQuickCreateDraftId.value = saved?.id ?? '';
+    const form = saved?.form;
+    newItemTitle.value = typeof form?.title === 'string' ? form.title : '';
+    newItemType.value = form?.type === '会议' || form?.type === '需求' ? form.type : '任务';
+    newItemModuleId.value = typeof form?.moduleId === 'string' ? form.moduleId : '';
+    newItemScope.value = form?.scope === 'in' ? 'in' : 'out';
+    newItemOwnerId.value = typeof form?.ownerId === 'string' ? form.ownerId : 'U-ME';
+    newItemDueDate.value = typeof form?.dueDate === 'string' ? form.dueDate : '';
+    newMeetingDate.value = typeof form?.meetingDate === 'string' ? form.meetingDate : today.value;
+    newMeetingTime.value = typeof form?.meetingTime === 'string' ? form.meetingTime : '';
+    newMeetingSummary.value = typeof form?.meetingSummary === 'string' ? form.meetingSummary : '';
+    newMeetingProjectId.value = typeof form?.meetingProjectId === 'string' ? form.meetingProjectId : quickCreateProject;
+    newMeetingFrequency.value = form?.meetingFrequency === 'daily' || form?.meetingFrequency === 'weekly' || form?.meetingFrequency === 'monthly'
+      ? form.meetingFrequency : '';
+    newMeetingUntil.value = typeof form?.meetingUntil === 'string' ? form.meetingUntil : '';
+    quickCreatePending.value = saved?.pending?.token && saved.pending.submitted &&
+      (saved.pending.kind === 'meeting' || saved.pending.kind === 'item') ? saved.pending : null;
+  } finally {
+    quickCreateRestoring = false;
+  }
+}
+
+function switchQuickCreateDraftContext(): void {
+  const namespace = getActiveDraftNamespace();
+  const project = store.activeTab.projectId ?? '';
+  if (namespace === quickCreateNamespace && project === quickCreateProject) return;
+  if (namespace !== quickCreateNamespace) {
+    quickCreateBook.value = readQuickCreateBook();
+  }
+  quickCreateNamespace = namespace;
+  quickCreateProject = project;
+  restoreQuickCreateDraft();
+}
+
+function selectQuickCreateDraft(event: Event): void {
+  const selected = (event.target as HTMLSelectElement).value;
+  restoreQuickCreateDraft(selected);
+}
+
+restoreQuickCreateDraft();
+watch([
+  newItemTitle, newItemType, newItemModuleId, newItemScope, newItemOwnerId, newItemDueDate,
+  newMeetingDate, newMeetingTime, newMeetingSummary, newMeetingProjectId, newMeetingFrequency, newMeetingUntil,
+  quickCreatePending,
+], writeQuickCreateDraft, { flush: 'sync' });
+watch(() => store.workspaceTransitionLabel, (label, previous) => {
+  if (!label && previous) switchQuickCreateDraftContext();
+});
+const stopProjectRemapListener = store.onQuickCreateIdRemap((remaps) => {
+  const currentId = activeQuickCreateDraftId.value;
+  quickCreateBook.value = readQuickCreateBook(remapQuickCreateDraftBook(quickCreateBook.value, remaps));
+  quickCreateProject = remaps.projects?.[quickCreateProject] ?? quickCreateProject;
+  restoreQuickCreateDraft(currentId);
+});
+onBeforeUnmount(() => { quickCreateViewAlive = false; stopProjectRemapListener(); });
 
 // Inline child creation state under any '需求' row
 const inlineParentId = ref<string | null>(null);
@@ -104,7 +270,7 @@ const savedViews = computed<SavedItemView[]>(() => store.workspaceConfig.savedIt
 function applySavedView(v: SavedItemView): void {
   viewMode.value = v.viewMode === 'mentions' ? 'mentions' : 'items';
   if (v.status) statusFilter.value = v.status as StatusFilterKey;
-  if (v.type === '全部' || v.type === '需求' || v.type === '任务') {
+  if (v.type === '全部' || v.type === '需求' || v.type === '任务' || v.type === '会议') {
     typeFilter.value = v.type;
   } else {
     typeFilter.value = '全部';
@@ -187,12 +353,13 @@ const showBatchWorklogDrawer = ref(false);
 const batchPersonId = ref<string>('U-ME');
 const batchProjectId = ref<string>(store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
 const batchItemId = ref<string>('');
+const batchOccurrenceDate = ref('');
 const batchHoursInput = ref<string | number>('');
 const batchNote = ref<string>('');
 const batchSyncProgress = ref<boolean>(true);
 
-const typeOptions: TypeFilterValue[] = ['全部', '需求', '任务'];
-const createTypeOptions: CanonicalWorkItemType[] = ['任务', '需求'];
+const typeOptions: TypeFilterValue[] = ['全部', '需求', '任务', '会议'];
+const createTypeOptions: CreateTypeValue[] = ['任务', '需求', '会议'];
 
 const scopedProj = computed(() => store.scopedProject);
 const selectedItemId = computed(() => (store.inspector?.type === 'item' ? store.inspector.id : null));
@@ -256,16 +423,8 @@ watch(newItemModuleId, (modId) => {
 
 watch(
   () => store.activeTab.projectId,
-  () => {
-    if (!newItemModuleId.value) return;
-    const stillValid = availableContractGroups.value.some((g) =>
-      g.options.some((o) => o.id === newItemModuleId.value)
-    );
-    if (!stillValid) {
-      newItemModuleId.value = '';
-      newItemScope.value = 'out';
-    }
-  }
+  () => switchQuickCreateDraftContext(),
+  { flush: 'sync' }
 );
 
 // Scoped @mention todos for current project or workspace
@@ -363,12 +522,19 @@ const batchSelectableItems = computed<WorkItem[]>(() => {
   );
 });
 
+const batchSelectedItem = computed(() => store.workItems.find((w) => w.id === batchItemId.value) ?? null);
+
+watch(batchItemId, () => { batchOccurrenceDate.value = ''; });
+
 const batchActiveSelectableItems = computed<WorkItem[]>(() =>
-  batchSelectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+  batchSelectableItems.value.filter(isActiveItem)
 );
 
 const batchClosedSelectableItems = computed<WorkItem[]>(() =>
-  batchSelectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+  batchSelectableItems.value.filter((w) => !w.recurrence && !isActiveItem(w))
+);
+const batchEndedRecurringItems = computed<WorkItem[]>(() =>
+  batchSelectableItems.value.filter((w) => w.recurrence && !isActiveItem(w))
 );
 
 watch(batchProjectId, () => {
@@ -408,6 +574,10 @@ function submitBatchWorklog(): void {
   const selectedItem = batchItemId.value
     ? store.workItems.find((w) => w.id === batchItemId.value) ?? null
     : null;
+  if (selectedItem?.recurrence && !batchOccurrenceDate.value) {
+    store.pushToast('请选择周期任务的具体期次', 'warn');
+    return;
+  }
   const effectiveProjId = batchProjectId.value || selectedItem?.projectId || '';
   const targetItemId = selectedItem?.id ?? '';
   const added = store.addWorklog(
@@ -417,7 +587,8 @@ function submitBatchWorklog(): void {
     cleanNote,
     today.value,
     batchPersonId.value || 'U-ME',
-    batchSyncProgress.value
+    batchSyncProgress.value,
+    selectedItem?.recurrence ? { recurringOccurrenceDate: batchOccurrenceDate.value } : undefined
   );
   if (!added) return;
   batchNote.value = '';
@@ -429,10 +600,12 @@ function pillTone(tone: SemanticTone): string {
 }
 
 function isActiveItem(w: WorkItem): boolean {
+  if (w.recurrence) return !isRecurringTaskEnded(w.recurrence, today.value);
   return w.status !== '已完成' && w.status !== '已终止';
 }
 
 function getStaleDays(w: WorkItem): number | null {
+  if (w.recurrence) return null;
   return store.getItemStaleDays(w, today.value);
 }
 
@@ -477,9 +650,32 @@ const weekBounds = computed(() => {
   return { start: wr.start, end: wr.end };
 });
 
+function hasRecurringOccurrence(w: WorkItem, from: string, to: string): boolean {
+  if (!w.recurrence || !isValidCalendarDate(from) || !isValidCalendarDate(to)) return false;
+  const first = from > w.recurrence.startDate ? from : w.recurrence.startDate;
+  if (first > to) return false;
+  // Weekly and monthly rules always have their next occurrence within 35 days.
+  // Bound custom queries, including ranges spanning many years, to that window.
+  const firstTime = Date.parse(`${first}T00:00:00Z`);
+  const lastTime = Math.min(Date.parse(`${to}T00:00:00Z`), firstTime + 35 * 86400000);
+  const last = new Date(lastTime).toISOString().slice(0, 10);
+  return getRecurringTaskOccurrences(w.recurrence, first, last).length > 0;
+}
+
 function matchesTimeFilter(w: WorkItem, key: TimeFilterKey): boolean {
   if (key === 'all') return true;
   const t = today.value;
+  if (w.recurrence) {
+    if (key === 'today') return hasRecurringOccurrence(w, t, t);
+    if (key === 'this_week') return hasRecurringOccurrence(w, weekBounds.value.start, weekBounds.value.end);
+    if (key === 'custom') {
+      const rawS = customStart.value || `${t.slice(0, 7)}-01`;
+      const rawE = customEnd.value || t;
+      const [s, e] = rawS <= rawE ? [rawS, rawE] : [rawE, rawS];
+      return hasRecurringOccurrence(w, s, e);
+    }
+    return false;
+  }
   const bucket = classifyTodoTimeBucket(w.dueDate, w.status, t, weekBounds.value.start, weekBounds.value.end);
 
   if (key === 'today') return bucket === 'today';
@@ -502,12 +698,18 @@ const personScopedItems = computed<WorkItem[]>(() =>
 );
 
 const timeFilterOptions = computed<Array<{ key: TimeFilterKey; label: string }>>(() => {
-  const base = personScopedItems.value;
-  const countFor = (k: TimeFilterKey) => base.filter((w) => matchesTimeFilter(w, k)).length;
+  const base = personScopedItems.value.filter((item) => itemMatchesContext(item));
+  const meetings = store.meetings.filter((meeting) =>
+    !meeting.seriesId && meetingMatchesContext(meeting) &&
+    (statusFilter.value === 'all' || isActiveMeeting(meeting))
+  );
+  const countFor = (key: TimeFilterKey) =>
+    base.filter((item) => matchesTimeFilter(item, key)).length +
+    meetings.filter((meeting) => meetingMatchesTimeFilter(meeting, key)).length;
   return [
     { key: 'all', label: '全部时间' },
-    { key: 'today', label: `今日待办 (${countFor('today')})` },
-    { key: 'this_week', label: `本周待办 (${countFor('this_week')})` },
+    { key: 'today', label: `今日 (${countFor('today')})` },
+    { key: 'this_week', label: `本周 (${countFor('this_week')})` },
     { key: 'overdue', label: `已超期 (${countFor('overdue')})` },
     { key: 'unscheduled', label: `未安排时间 (${countFor('unscheduled')})` },
     { key: 'custom', label: '自定义区间' },
@@ -519,12 +721,16 @@ const personAndTimeScopedItems = computed<WorkItem[]>(() =>
 );
 
 const filterTabs = computed<Array<{ key: StatusFilterKey; label: string }>>(() => {
-  const src = personAndTimeScopedItems.value;
+  const src = personAndTimeScopedItems.value.filter((item) => itemMatchesContext(item, true));
+  const meetingBase = store.meetings.filter((meeting) =>
+    !meeting.seriesId && meetingMatchesContext(meeting, true) && meetingMatchesTimeFilter(meeting)
+  );
+  const activeMeetingCount = meetingBase.filter(isActiveMeeting).length;
   return [
-    { key: 'active', label: `进行与活跃 (${src.filter(isActiveItem).length})` },
+    { key: 'active', label: `进行与活跃 (${src.filter(isActiveItem).length + activeMeetingCount})` },
     {
       key: 'waiting',
-      label: `等待反馈 (${src.filter((w) => isActiveItem(w) && (w.status === '待反馈' || Boolean(w.waitingOn))).length})`,
+      label: `等待反馈 (${src.filter((w) => !w.recurrence && isActiveItem(w) && (w.status === '待反馈' || Boolean(w.waitingOn))).length})`,
     },
     {
       key: 'stale',
@@ -532,12 +738,12 @@ const filterTabs = computed<Array<{ key: StatusFilterKey; label: string }>>(() =
     },
     {
       key: 'confirm',
-      label: `待确认 (${src.filter((w) => w.status === '待确认' || w.status === '待梳理').length})`,
+      label: `待确认 (${src.filter((w) => !w.recurrence && (w.status === '待确认' || w.status === '待梳理')).length})`,
     },
-    { key: 'paused', label: `已搁置 (${src.filter((w) => w.status === '已搁置').length})` },
-    { key: 'terminated', label: `已终止 (${src.filter((w) => w.status === '已终止').length})` },
-    { key: 'done', label: `已完成 (${src.filter((w) => w.status === '已完成').length})` },
-    { key: 'all', label: `全部 (${src.length})` },
+    { key: 'paused', label: `已搁置 (${src.filter((w) => !w.recurrence && w.status === '已搁置').length})` },
+    { key: 'terminated', label: `已终止 (${src.filter((w) => !w.recurrence && w.status === '已终止').length})` },
+    { key: 'done', label: `已完成 (${src.filter((w) => !w.recurrence && w.status === '已完成').length})` },
+    { key: 'all', label: `全部 (${src.length + meetingBase.length})` },
   ];
 });
 
@@ -559,39 +765,133 @@ function getItemModuleInfo(w: WorkItem): {
   };
 }
 
-const filteredItems = computed<WorkItem[]>(() => {
+function itemMatchesContext(w: WorkItem, ignoreStatus = false): boolean {
   const q = searchQuery.value.trim().toLowerCase();
   const f = statusFilter.value;
-  return personAndTimeScopedItems.value.filter((w) => {
+  if (!ignoreStatus) {
     if (f === 'active' && !isActiveItem(w)) return false;
+    if (w.recurrence && f !== 'active' && f !== 'all') return false;
     if (f === 'waiting' && !(isActiveItem(w) && (w.status === '待反馈' || Boolean(w.waitingOn)))) return false;
     if (f === 'stale' && !(isActiveItem(w) && (getStaleDays(w) ?? 0) >= 14)) return false;
     if (f === 'confirm' && w.status !== '待确认' && w.status !== '待梳理') return false;
     if (f === 'paused' && w.status !== '已搁置') return false;
     if (f === 'terminated' && w.status !== '已终止') return false;
     if (f === 'done' && w.status !== '已完成') return false;
+  }
+  if (typeFilter.value !== '全部' && w.type !== typeFilter.value) return false;
+  if (riskOnly.value && !w.riskFlag) return false;
 
-    if (typeFilter.value !== '全部' && w.type !== typeFilter.value) return false;
-    if (riskOnly.value && !w.riskFlag) return false;
+  if (scopeFilter.value !== 'all') {
+    const modInfo = getItemModuleInfo(w);
+    if (scopeFilter.value === 'in' && modInfo.contractScope !== 'in') return false;
+    if (scopeFilter.value === 'out' && modInfo.contractScope !== 'out') return false;
+    if (scopeFilter.value === 'unassigned' && modInfo.hasModule) return false;
+  }
 
-    if (scopeFilter.value !== 'all') {
-      const modInfo = getItemModuleInfo(w);
-      if (scopeFilter.value === 'in' && modInfo.contractScope !== 'in') return false;
-      if (scopeFilter.value === 'out' && modInfo.contractScope !== 'out') return false;
-      if (scopeFilter.value === 'unassigned' && modInfo.hasModule) return false;
-    }
+  if (q) {
+    const modInfo = getItemModuleInfo(w);
+    const assigneesText = (w.assignments ?? [])
+      .map((a) => `${store.getPerson(a.personId).name} ${a.task}`)
+      .join(' ');
+    const haystack = `${w.id} ${w.title} ${w.summary} ${w.waitingOn ?? ''} ${w.nextAction ?? ''} ${modInfo.modulePath} ${store.getPerson(w.ownerId).name} ${assigneesText}`.toLowerCase();
+    if (!haystack.includes(q)) return false;
+  }
+  return true;
+}
 
-    if (q) {
-      const modInfo = getItemModuleInfo(w);
-      const assigneesText = (w.assignments ?? [])
-        .map((a) => `${store.getPerson(a.personId).name} ${a.task}`)
-        .join(' ');
-      const haystack = `${w.id} ${w.title} ${w.summary} ${w.waitingOn ?? ''} ${w.nextAction ?? ''} ${modInfo.modulePath} ${store.getPerson(w.ownerId).name} ${assigneesText}`.toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
-    return true;
-  });
-});
+const filteredItems = computed<WorkItem[]>(() =>
+  personAndTimeScopedItems.value.filter((item) => itemMatchesContext(item))
+);
+
+// Recurring tasks and meeting series are displayed together, without changing
+// either object's identity or repeating an unbounded number of occurrences.
+const recurringItems = computed(() => filteredItems.value.filter((item) => Boolean(item.recurrence)));
+
+function addCalendarDays(ymd: string, days: number): string {
+  const date = new Date(`${ymd}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return ymd;
+  date.setUTCDate(date.getUTCDate() + days);
+  if (date.getUTCFullYear() > 9999) return '9999-12-31';
+  return date.toISOString().slice(0, 10);
+}
+
+function meetingMatchesContext(meeting: Meeting, ignoreStatus = false): boolean {
+  if (typeFilter.value !== '全部' && typeFilter.value !== '会议') return false;
+  if (scopeFilter.value !== 'all' || riskOnly.value) return false;
+  if (!ignoreStatus && statusFilter.value !== 'active' && statusFilter.value !== 'all') return false;
+  const projectId = store.activeTab.projectId;
+  if (projectId && meeting.projectId !== projectId && !(meeting.relatedProjectIds ?? []).includes(projectId)) return false;
+  if (personFilter.value !== 'ALL' && !(meeting.attendees ?? []).includes(personFilter.value)) return false;
+  const query = searchQuery.value.trim().toLowerCase();
+  if (query) {
+    const people = (meeting.attendees ?? []).map((id) => store.getPerson(id).name).join(' ');
+    const haystack = `${meeting.id} ${meeting.title} ${meeting.summary ?? ''} ${store.getProject(meeting.projectId)?.name ?? ''} ${people}`.toLowerCase();
+    if (!haystack.includes(query)) return false;
+  }
+  return true;
+}
+
+function isActiveMeeting(meeting: Meeting): boolean {
+  return meeting.recurrence
+    ? !meeting.cancelledSeries && (!meeting.recurrence.until || meeting.recurrence.until >= today.value)
+    : meeting.date.slice(0, 10) >= today.value;
+}
+
+function meetingMatchesTimeFilter(meeting: Meeting, key: TimeFilterKey = timeFilter.value): boolean {
+  if (key === 'all') return true;
+  if (key === 'overdue' || key === 'unscheduled') return false;
+  let start = today.value;
+  let end = today.value;
+  if (key === 'this_week') {
+    start = weekBounds.value.start;
+    end = weekBounds.value.end;
+  } else if (key === 'custom') {
+    const first = customStart.value || `${today.value.slice(0, 7)}-01`;
+    const last = customEnd.value || today.value;
+    [start, end] = first <= last ? [first, last] : [last, first];
+  }
+  if (!isValidCalendarDate(start) || !isValidCalendarDate(end)) return false;
+  if (meeting.recurrence) return meetingOccurrences(meeting, start, end).length > 0;
+  const date = meeting.date.slice(0, 10);
+  return date >= start && date <= end;
+}
+
+function nextMeetingOccurrence(meeting: Meeting): { key: string; date: string } | null {
+  if (!meeting.recurrence || meeting.cancelledSeries) return null;
+  const first = meeting.date.slice(0, 10);
+  const start = first > today.value ? first : today.value;
+  if (!isValidCalendarDate(start)) return null;
+  // Each supported rule repeats at least monthly. The bounded window also
+  // includes moved occurrences, without expanding the whole series.
+  return meetingOccurrences(meeting, start, addCalendarDays(start, 366))[0] ?? null;
+}
+
+function nextTaskOccurrence(item: WorkItem): string {
+  if (!item.recurrence) return '';
+  const start = item.recurrence.startDate > today.value ? item.recurrence.startDate : today.value;
+  if (!isValidCalendarDate(start)) return '';
+  return getRecurringTaskOccurrences(item.recurrence, start, addCalendarDays(start, 35))[0] ?? '';
+}
+
+const recurringMeetings = computed(() => store.meetings
+  .filter((meeting) => Boolean(meeting.recurrence) && !meeting.seriesId && meetingMatchesContext(meeting))
+  .filter((meeting) => statusFilter.value === 'all' || isActiveMeeting(meeting))
+  .filter((meeting) => meetingMatchesTimeFilter(meeting))
+  .map((meeting) => ({ meeting, next: nextMeetingOccurrence(meeting) }))
+  .sort((a, b) => (a.next?.date ?? '9999-12-31').localeCompare(b.next?.date ?? '9999-12-31') || a.meeting.title.localeCompare(b.meeting.title)));
+
+const singleMeetings = computed(() => store.meetings
+  .filter((meeting) => !meeting.recurrence && !meeting.seriesId && meetingMatchesContext(meeting))
+  .filter((meeting) => statusFilter.value === 'all' || isActiveMeeting(meeting))
+  .filter((meeting) => meetingMatchesTimeFilter(meeting))
+  .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)));
+
+const recurringGroupCount = computed(() => recurringItems.value.length + recurringMeetings.value.length);
+
+function openRecurringMeeting(meeting: Meeting, next: { key: string; date: string } | null): void {
+  if (next) store.openMeetingOccurrence(meeting.id, next.key, next.date);
+  else store.openMeeting(meeting.id);
+}
 
 // Pending @mention count per WorkItem ID
 const pendingMentionCountByItem = computed<Map<string, number>>(() => {
@@ -631,19 +931,42 @@ interface DisplayItemRow {
 }
 
 const displayedRows = computed<DisplayItemRow[]>(() => {
-  const items = filteredItems.value;
+  const items = filteredItems.value.filter((item) => !item.recurrence);
+  const pinned = items.filter((item) => item.pinned);
+  const rest = items.filter((item) => !item.pinned);
+  const pinnedIds = new Set(pinned.map((item) => item.id));
+  const pinnedRows: DisplayItemRow[] = pinned.map((item) => ({
+    item,
+    depth: 0,
+    hasChildren: !isFlatSearchMode.value && rest.some((child) => child.parentId === item.id),
+    childCount: rest.filter((child) => child.parentId === item.id).length,
+    ancestorBreadcrumb: item.parentId ? getAncestorChain(item) : [],
+  }));
   if (isFlatSearchMode.value) {
-    return items.map((item) => ({
+    return [...pinnedRows, ...rest.map((item) => ({
       item,
       depth: 0,
       hasChildren: false,
       childCount: 0,
       ancestorBreadcrumb: item.parentId ? getAncestorChain(item) : [],
-    }));
+    }))];
   }
-  const visibleIds = new Set(items.map((w) => w.id));
-  const flat = flattenHierarchyTree(items, (w) => w.title, collapsedIds.value);
-  return flat.map(({ node, depth, hasChildren, childCount }) => {
+  // A pinned node is displayed separately above the remaining forest. Keep
+  // its collapse state for unpinned descendants, while independently pinned
+  // descendants remain visible and control their own subtree.
+  const visibleRest = rest.filter((item) => {
+    let ancestorId = item.parentId ?? null;
+    const seen = new Set<string>();
+    while (ancestorId && !seen.has(ancestorId)) {
+      seen.add(ancestorId);
+      if (pinnedIds.has(ancestorId)) return !collapsedIds.value.has(ancestorId);
+      ancestorId = workItemById.value.get(ancestorId)?.parentId ?? null;
+    }
+    return true;
+  });
+  const visibleIds = new Set(visibleRest.map((w) => w.id));
+  const flat = flattenHierarchyTree(visibleRest, (w) => w.title, collapsedIds.value);
+  return [...pinnedRows, ...flat.map(({ node, depth, hasChildren, childCount }) => {
     const parentMissing = Boolean(node.parentId && !visibleIds.has(node.parentId));
     return {
       item: node,
@@ -652,7 +975,7 @@ const displayedRows = computed<DisplayItemRow[]>(() => {
       childCount,
       ancestorBreadcrumb: parentMissing ? getAncestorChain(node) : [],
     };
-  });
+  })];
 });
 
 function toggleCollapse(itemId: string): void {
@@ -674,6 +997,16 @@ function getCoworkerSummary(w: WorkItem): string {
   if (names.length === 0) return '';
   if (names.length <= 2) return `分工/协作：${names.join('、')}`;
   return `分工/协作：${names.slice(0, 2).join('、')} 等${names.length}人`;
+}
+
+function latestRecurringCompletion(w: WorkItem): string {
+  const sorted = [...(w.recurringCompletions ?? [])].sort((a, b) => recurringCompletionTimestamp(b.completedAt) - recurringCompletionTimestamp(a.completedAt));
+  return sorted[0] ? recurringCompletionParts(sorted[0].completedAt).date : '';
+}
+
+function onRecurringCreated(itemId: string): void {
+  recurringTaskModalOpen.value = false;
+  store.openInspector('item', itemId);
 }
 
 function getSelectedPersonAssignment(w: WorkItem): WorkItemAssignment | null {
@@ -722,14 +1055,117 @@ const defaultProjectPlaceholder = computed(() => {
   return '跨项目/未绑定';
 });
 
+function quickCreateToken(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function pendingQuickCreateExists(pending: PendingQuickCreate): boolean {
+  const records: Array<Meeting | WorkItem> = pending.kind === 'meeting' ? store.meetings : store.workItems;
+  return records.some((record) => (record as QuickCreatedRecord).__itemsQuickCreateToken === pending.token);
+}
+
+async function finishQuickCreate(pending: PendingQuickCreate, namespace: string, draftId: string): Promise<void> {
+  quickCreateSaving.value = true;
+  try {
+    const saved = await store.flushPendingPersistence();
+    if (!saved) {
+      store.pushToast('保存未成功，快建内容已保留；请检查存储后重试', 'error');
+      return;
+    }
+    if (!quickCreateViewAlive || getActiveDraftNamespace() !== namespace || quickCreateNamespace !== namespace ||
+        activeQuickCreateDraftId.value !== draftId ||
+        quickCreatePending.value?.token !== pending.token) return;
+    if (JSON.stringify(quickCreateForm()) !== JSON.stringify(quickCreatePending.value.submitted)) {
+      quickCreatePending.value = null;
+      store.pushToast('上一条已保存，继续编辑的快建内容已保留', 'info');
+      return;
+    }
+    quickCreateRestoring = true;
+    try {
+      const entries = (quickCreateBook.value[quickCreateProject] ?? []).filter((entry) => entry.id !== draftId);
+      quickCreateBook.value = { ...quickCreateBook.value, [quickCreateProject]: entries };
+      activeQuickCreateDraftId.value = '';
+      persistQuickCreateBook();
+      quickCreatePending.value = null;
+      newItemTitle.value = '';
+      if (pending.kind === 'meeting') {
+        newMeetingDate.value = today.value;
+        newMeetingTime.value = '';
+        newMeetingSummary.value = '';
+        newMeetingFrequency.value = '';
+        newMeetingUntil.value = '';
+      } else {
+        newItemDueDate.value = '';
+      }
+    } finally {
+      quickCreateRestoring = false;
+    }
+  } catch {
+    store.pushToast('保存未成功，快建内容已保留；请检查存储后重试', 'error');
+  } finally {
+    quickCreateSaving.value = false;
+  }
+}
+
 function submitQuickCreate(): void {
+  if (quickCreateSaving.value) return;
+  switchQuickCreateDraftContext();
+  const namespace = quickCreateNamespace;
+  const pending = quickCreatePending.value;
+  if (pending && pendingQuickCreateExists(pending)) {
+    void finishQuickCreate(pending, namespace, activeQuickCreateDraftId.value);
+    return;
+  }
+  if (store.workspaceReadBlocked || store.workspaceTransitionLabel) {
+    store.pushToast('当前工作区暂不可写，快建内容已保留', 'warn');
+    return;
+  }
+  // If the previous attempt never reached SQLite and the application was
+  // restarted, its draft is still available and a new submission is safe.
+  if (pending) quickCreatePending.value = null;
   const title = newItemTitle.value.trim();
   if (!title) return;
+  const submitted = quickCreateForm();
+  const token = quickCreateToken();
+  if (newItemType.value === '会议') {
+    if (!isValidCalendarDate(newMeetingDate.value)) {
+      store.pushToast('请选择有效的会议日期', 'warn');
+      return;
+    }
+    if (newMeetingUntil.value && (!isValidCalendarDate(newMeetingUntil.value) || newMeetingUntil.value < newMeetingDate.value)) {
+      store.pushToast('会议重复结束日期不能早于会议日期', 'warn');
+      return;
+    }
+    const date = newMeetingTime.value ? `${newMeetingDate.value} ${newMeetingTime.value}` : newMeetingDate.value;
+    const attendees = Array.from(new Set(['U-ME', newItemOwnerId.value].filter(Boolean)));
+    const created = store.createMeeting({
+      title,
+      projectId: newMeetingProjectId.value,
+      date,
+      summary: newMeetingSummary.value.trim(),
+      attendees,
+      ...(newMeetingFrequency.value ? {
+        recurrence: {
+          frequency: newMeetingFrequency.value,
+          ...(newMeetingUntil.value ? { until: newMeetingUntil.value } : {}),
+        },
+      } : {}),
+    });
+    if (!created) return;
+    // Record the token synchronously before the first persistence await, so
+    // retries can identify this meeting even if its visible ID was remapped.
+    (created as QuickCreatedRecord).__itemsQuickCreateToken = token;
+    quickCreatePending.value = { token, kind: 'meeting', submitted };
+    void finishQuickCreate(quickCreatePending.value, namespace, activeQuickCreateDraftId.value);
+    return;
+  }
   const modLookup = newItemModuleId.value
     ? findContractAndModule(store.contracts, undefined, newItemModuleId.value)
     : { contract: null, module: null };
 
-  store.createWorkItem({
+  const created = store.createWorkItem({
     title,
     type: newItemType.value,
     projectId: store.activeTab.projectId ?? (modLookup.contract?.projectId || undefined),
@@ -743,8 +1179,10 @@ function submitQuickCreate(): void {
     dueDate: newItemDueDate.value || '',
     summary: '',
   });
-  newItemTitle.value = '';
-  newItemDueDate.value = '';
+  if (!created) return;
+  (created as QuickCreatedRecord).__itemsQuickCreateToken = token;
+  quickCreatePending.value = { token, kind: 'item', submitted };
+  void finishQuickCreate(quickCreatePending.value, namespace, activeQuickCreateDraftId.value);
 }
 
 function openInlineChildCreate(parent: WorkItem): void {
@@ -1059,7 +1497,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             "
           >
             <Calendar :size="13" style="color: var(--accent)" />
-            <span>待办时间：</span>
+            <span>时间范围：</span>
           </span>
           <div class="seg-group">
             <button
@@ -1249,7 +1687,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             <option value="">请选择需求或任务</option>
             <optgroup v-if="batchActiveSelectableItems.length > 0" label="活跃需求与任务">
               <option v-for="w in batchActiveSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.title.slice(0, 20) }}
+                {{ w.id }} · {{ w.recurrence ? '[周期任务] ' : '' }}{{ w.title.slice(0, 20) }}
+              </option>
+            </optgroup>
+            <optgroup v-if="batchEndedRecurringItems.length > 0" label="周期已结束（可补录历史工时）">
+              <option v-for="w in batchEndedRecurringItems" :key="w.id" :value="w.id">
+                {{ w.id }} · [周期任务] {{ w.title.slice(0, 20) }}
               </option>
             </optgroup>
             <optgroup
@@ -1261,6 +1704,14 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
               </option>
             </optgroup>
           </select>
+
+          <RecurringOccurrenceInput
+            v-if="batchSelectedItem?.recurrence"
+            v-model="batchOccurrenceDate"
+            :item="batchSelectedItem"
+            :anchor-date="today"
+            label="任务期次"
+          />
 
           <div style="display: inline-flex; align-items: center; gap: 4px">
             <input
@@ -1288,7 +1739,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           <button
             type="submit"
             class="btn-primary"
-            :disabled="!batchNote.trim() || !batchItemId"
+            :disabled="!batchNote.trim() || !batchItemId || Boolean(batchSelectedItem?.recurrence && !batchOccurrenceDate)"
           >
             {{ String(batchHoursInput ?? '').trim() ? '记入今日工时' : '保存今日推进' }}
           </button>
@@ -1315,6 +1766,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           <option v-for="t in createTypeOptions" :key="t" :value="t">{{ t }}</option>
         </select>
         <select
+          v-if="newItemType !== '会议'"
           v-model="newItemModuleId"
           class="mini-select"
           style="height: 26px; font-size: 11.5px; max-width: 220px"
@@ -1333,6 +1785,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           </optgroup>
         </select>
         <select
+          v-if="newItemType !== '会议'"
           v-model="newItemScope"
           class="mini-select"
           style="height: 26px; font-size: 11.5px"
@@ -1346,12 +1799,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           v-model="newItemOwnerId"
           class="mini-select"
           style="height: 26px; font-size: 11.5px; max-width: 136px"
-          aria-label="新建事项负责人"
-          title="优先选择内部人员，外部人员亦可作为引用责任人"
+          :aria-label="newItemType === '会议' ? '会议参会人' : '新建事项负责人'"
+          :title="newItemType === '会议' ? '自己与所选人员将加入参会人' : '优先选择内部人员，外部人员亦可作为引用责任人'"
         >
           <optgroup label="内部人员">
             <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
-              负责人：{{ p.name.split(' ')[0] }}
+              {{ newItemType === '会议' ? '参会人' : '负责人' }}：{{ p.name.split(' ')[0] }}
             </option>
           </optgroup>
           <optgroup v-if="externalActivePeople.length > 0" label="外部 / 甲方人员">
@@ -1361,6 +1814,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           </optgroup>
         </select>
         <input
+          v-if="newItemType !== '会议'"
           v-model="newItemDueDate"
           type="date"
           class="mini-input mono tabular"
@@ -1368,23 +1822,43 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           aria-label="截止日期（可选，默认留空）"
           title="截止日期（可选，留空仍可正常创建并进入未安排时间待办）"
         />
-        <MentionEditor
-          v-model="newItemTitle"
-          compact
-          rows="1"
-          class="inline-add-input"
-          style="min-width: 220px"
-          :placeholder="`在「${defaultProjectPlaceholder}」输入标题（支持 @人名 加入参与人；复杂工作或专项直接建「需求」），Enter 创建…`"
-          @keydown.enter.prevent="submitQuickCreate"
-        />
+        <template v-else>
+          <select v-model="newMeetingProjectId" class="mini-select" aria-label="会议归属项目" style="height: 26px; max-width: 150px">
+            <option value="">未归属项目</option>
+            <option v-for="project in store.activeProjects" :key="project.id" :value="project.id">{{ project.name }}</option>
+          </select>
+          <input v-model="newMeetingDate" type="date" class="mini-input mono" aria-label="会议日期" style="height: 26px; width: 130px" />
+          <input v-model="newMeetingTime" type="time" class="mini-input mono" aria-label="会议时间（可选）" style="height: 26px; width: 100px" />
+          <select v-model="newMeetingFrequency" class="mini-select" aria-label="会议重复频率" style="height: 26px">
+            <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
+          </select>
+          <input v-if="newMeetingFrequency" v-model="newMeetingUntil" type="date" class="mini-input mono" aria-label="会议重复结束日期（可选）" :min="newMeetingDate" style="height: 26px; width: 130px" />
+          <input v-model="newMeetingSummary" class="mini-input" aria-label="会议摘要（可选）" placeholder="会议摘要（可选）" style="height: 26px; min-width: 160px; flex: 1" />
+        </template>
+        <div style="flex: 1 1 220px; min-width: 220px">
+          <MentionEditor
+            v-model="newItemTitle"
+            compact
+            rows="1"
+            class="inline-add-input"
+            :placeholder="newItemType === '会议' ? '输入会议主题，Enter 创建…' : `在「${defaultProjectPlaceholder}」输入标题（支持 @人名 加入参与人；复杂工作或专项直接建「需求」），Enter 创建…`"
+            @keydown.enter.prevent="submitQuickCreate"
+          />
+        </div>
+        <select v-if="availableQuickCreateDrafts.length > 1" :value="activeQuickCreateDraftId" class="mini-select" aria-label="选择未提交草稿" @change="selectQuickCreateDraft">
+          <option v-for="(draft, index) in availableQuickCreateDrafts" :key="draft.id" :value="draft.id">{{ draft.form.title || `草稿 ${index + 1}` }}</option>
+        </select>
         <button
           type="button"
           class="btn-primary"
           style="height: 26px; font-size: 11.5px; padding: 0 10px"
-          :disabled="!newItemTitle.trim()"
+          :disabled="quickCreateSaving || (!newItemTitle.trim() && !quickCreatePending)"
           @click="submitQuickCreate"
         >
-          创建
+          {{ quickCreateSaving ? '保存中…' : '创建' }}
+        </button>
+        <button type="button" class="btn-secondary" style="height: 26px; font-size: 11.5px" @click="recurringTaskModalOpen = true">
+          <Repeat :size="12" /> 新建周期任务
         </button>
       </div>
 
@@ -1395,21 +1869,83 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
               <th style="width: 78px; white-space: nowrap">编号</th>
               <th class="cell-wrap">需求 / 任务名称与模块关联</th>
               <th style="white-space: nowrap">类型</th>
-              <th style="white-space: nowrap; min-width: 108px">状态</th>
+              <th style="white-space: nowrap; min-width: 108px">状态 / 周期</th>
               <th style="white-space: nowrap">负责人 / 分工</th>
-              <th style="white-space: nowrap">截止时间</th>
+              <th style="white-space: nowrap">截止时间 / 频率</th>
               <th style="white-space: nowrap">停滞天数</th>
               <th style="white-space: nowrap">投入工时</th>
             </tr>
           </thead>
           <tbody>
-            <template v-if="displayedRows.length">
+            <tr v-if="recurringGroupCount" class="recurring-group-heading">
+              <td colspan="8">
+                <button
+                  type="button"
+                  class="text-btn"
+                  :aria-expanded="recurringGroupOpen"
+                  aria-label="周期事项"
+                  @click="recurringGroupOpen = !recurringGroupOpen"
+                >
+                  <ChevronDown v-if="recurringGroupOpen" :size="13" />
+                  <ChevronRight v-else :size="13" />
+                  <Repeat :size="13" /> 周期事项（{{ recurringGroupCount }}）
+                </button>
+              </td>
+            </tr>
+            <template v-if="recurringGroupOpen">
+              <tr
+                v-for="item in recurringItems"
+                :key="`recurring-item-${item.id}`"
+                class="recurring-group-row"
+                @click="store.openInspector('item', item.id)"
+              >
+                <td class="mono">{{ item.id }}</td>
+                <td class="cell-wrap">
+                  <strong><MentionText :text="item.titleMentionText || item.title" /></strong>
+                  <div v-if="store.getProject(item.projectId)" style="font-size: 10.5px; color: var(--text-muted)">{{ store.getProject(item.projectId)?.name }}</div>
+                </td>
+                <td><span class="pill accent pill-square">周期任务</span></td>
+                <td style="font-size: 11.5px">{{ latestRecurringCompletion(item) ? `最近完成 ${latestRecurringCompletion(item)}` : '暂无完成记录' }}</td>
+                <td>{{ store.getPerson(item.ownerId).name.split(' ')[0] }}</td>
+                <td class="mono" style="font-size: 11.5px">
+                  {{ item.recurrence?.frequency === 'weekly' ? '每周' : '每月' }} · {{ nextTaskOccurrence(item) || '已结束' }}
+                </td>
+                <td>—</td>
+                <td class="mono">{{ getItemHoursDisplay(item.id).primaryText }}</td>
+              </tr>
+              <tr
+                v-for="entry in recurringMeetings"
+                :key="`recurring-meeting-${entry.meeting.id}`"
+                class="recurring-group-row"
+                @click="openRecurringMeeting(entry.meeting, entry.next)"
+              >
+                <td class="mono">{{ entry.meeting.id }}</td>
+                <td class="cell-wrap">
+                  <strong>{{ entry.meeting.title }}</strong>
+                  <div v-if="entry.meeting.summary" style="font-size: 10.5px; color: var(--text-muted)">{{ entry.meeting.summary }}</div>
+                </td>
+                <td><span class="pill violet pill-square">周期会议</span></td>
+                <td style="font-size: 11.5px">{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</td>
+                <td>{{ (entry.meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
+                <td class="mono" style="font-size: 11.5px">{{ entry.next ? `下次 ${entry.next.date}` : '暂无后续安排' }}</td>
+                <td>—</td><td>—</td>
+              </tr>
+            </template>
+            <template v-if="displayedRows.length || singleMeetings.length">
               <template v-for="row in displayedRows" :key="row.item.id">
                 <tr
                   :class="{ selected: selectedItemId === row.item.id, 'hierarchy-parent': row.hasChildren, 'hierarchy-child': row.depth > 0 }"
                   @click="store.openInspector('item', row.item.id)"
                 >
                   <td class="mono" style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap">
+                    <button
+                      type="button"
+                      class="icon-btn item-pin"
+                      :class="{ 'is-pinned': row.item.pinned }"
+                      :aria-label="`${row.item.pinned ? '取消置顶' : '置顶'} ${row.item.id}`"
+                      :title="row.item.pinned ? '取消置顶' : '置顶'"
+                      @click.stop="store.togglePinWorkItem(row.item.id)"
+                    ><Pin :size="13" :fill="row.item.pinned ? 'currentColor' : 'none'" /></button>
                     {{ row.item.id }}
                   </td>
                   <td class="cell-wrap">
@@ -1448,11 +1984,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                         <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 3px">
                           <span style="font-weight: 600"><MentionText :text="row.item.titleMentionText || row.item.title" /></span>
                           <span
-                            v-if="row.hasChildren"
+                            v-if="childProgress.get(row.item.id)"
                             class="pill slate pill-square tabular"
                             style="font-size: 10px; padding: 0 5px"
                           >
-                            子项 {{ childProgress.get(row.item.id)?.done ?? 0 }}/{{ childProgress.get(row.item.id)?.total ?? row.childCount }} 完成
+                            子项 {{ (childProgress.get(row.item.id)?.total ?? 0) + (childProgress.get(row.item.id)?.recurring ?? 0) }}
+                            <template v-if="childProgress.get(row.item.id)?.total"> · 普通项 {{ childProgress.get(row.item.id)?.done }}/{{ childProgress.get(row.item.id)?.total }} 完成</template>
                           </span>
                           <button
                             v-if="row.item.type === '需求'"
@@ -1465,7 +2002,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                             + 子项
                           </button>
                           <button
-                            v-else
+                            v-else-if="!row.item.recurrence"
                             type="button"
                             class="text-btn"
                             style="font-size: 11px; color: var(--text-muted)"
@@ -1538,11 +2075,15 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       class="pill pill-square"
                       :class="row.item.type === '需求' ? 'violet' : 'slate'"
                     >
-                      {{ row.item.type }}
+                      {{ row.item.recurrence ? '周期任务' : row.item.type }}
                     </span>
                   </td>
                   <td style="white-space: nowrap; min-width: 108px" @click.stop>
+                    <div v-if="row.item.recurrence" style="font-size: 11.5px; color: var(--text-muted)">
+                      {{ latestRecurringCompletion(row.item) ? `最近完成 ${latestRecurringCompletion(row.item)}` : '暂无完成记录' }}
+                    </div>
                     <select
+                      v-else
                       class="inline-status-select pill"
                       :class="pillTone(store.getStatusMeta(row.item.status).tone)"
                       style="white-space: nowrap"
@@ -1567,7 +2108,12 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                     </div>
                   </td>
                   <td class="tabular mono" style="font-size: 11.5px; white-space: nowrap">
+                    <div v-if="row.item.recurrence">
+                      {{ row.item.recurrence.frequency === 'weekly' ? '每周' : '每月' }} · 从 {{ row.item.recurrence.startDate }} 开始
+                      <div v-if="row.item.recurrence.until" style="font-size: 10.5px; color: var(--text-muted)">截止 {{ row.item.recurrence.until }}</div>
+                    </div>
                     <div
+                      v-else
                       :style="{
                         color:
                           getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).tone === 'danger'
@@ -1587,7 +2133,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                       {{ getDueDateDisplay(row.item.dueDate, isActiveItem(row.item)).text }}
                     </div>
                     <div
-                      v-if="isStrictYmdStr(row.item.nextFollowUpAt)"
+                      v-if="!row.item.recurrence && isStrictYmdStr(row.item.nextFollowUpAt)"
                       style="font-size: 10.5px; color: var(--text-muted)"
                     >
                       跟进 {{ row.item.nextFollowUpAt.slice(0, 10) }}
@@ -1669,16 +2215,18 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                         style="height: 25px; width: 128px; font-size: 11.5px"
                         aria-label="子项截止日期（可选）"
                       />
-                      <MentionEditor
-                        v-model="inlineChildTitle"
-                        compact
-                        rows="1"
-                        class="mini-input"
-                        style="flex: 1; min-width: 210px; height: 25px; font-size: 12px"
-                        :placeholder="`输入「${row.item.title}」的下级子项标题（自动继承项目、合同与功能模块，支持 @人名）...`"
-                        @keydown.enter.prevent="submitInlineChildCreate(row.item)"
-                        @keydown.esc.prevent="inlineParentId = null"
-                      />
+                      <div style="flex: 1 1 210px; min-width: 210px">
+                        <MentionEditor
+                          v-model="inlineChildTitle"
+                          compact
+                          rows="1"
+                          class="mini-input"
+                          style="height: 25px; min-height: 25px; padding-top: 2px; padding-bottom: 2px; font-size: 12px"
+                          :placeholder="`输入「${row.item.title}」的下级子项标题（自动继承项目、合同与功能模块，支持 @人名）...`"
+                          @keydown.enter.prevent="submitInlineChildCreate(row.item)"
+                          @keydown.esc.prevent="inlineParentId = null"
+                        />
+                      </div>
                       <button
                         type="button"
                         class="btn-primary"
@@ -1700,10 +2248,30 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                   </td>
                 </tr>
               </template>
+              <tr
+                v-for="meeting in singleMeetings"
+                :key="`meeting-${meeting.id}`"
+                class="single-meeting-row"
+                @click="store.openMeeting(meeting.id)"
+              >
+                <td class="mono">{{ meeting.id }}</td>
+                <td class="cell-wrap">
+                  <strong>{{ meeting.title }}</strong>
+                  <div v-if="meeting.summary" style="font-size: 10.5px; color: var(--text-muted)">{{ meeting.summary }}</div>
+                  <span v-if="store.getProject(meeting.projectId)" class="pill slate pill-square">{{ store.getProject(meeting.projectId)?.name }}</span>
+                </td>
+                <td><span class="pill violet pill-square">会议</span></td>
+                <td style="font-size: 11.5px">
+                  {{ !(meeting.candidates ?? []).length ? '暂无行动项' : `${(meeting.candidates ?? []).filter(store.isMeetingCandidateUnresolved).length} 项未关闭` }}
+                </td>
+                <td>{{ (meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
+                <td class="mono" style="font-size: 11.5px">{{ meeting.date }}</td>
+                <td>—</td><td>—</td>
+              </tr>
             </template>
-            <tr v-else>
+            <tr v-else-if="!recurringGroupCount">
               <td colspan="8" style="text-align: center; padding: 28px; color: var(--text-muted)">
-                当前筛选条件下暂无需求或任务
+                当前筛选条件下暂无需求、任务或会议
               </td>
             </tr>
           </tbody>
@@ -1859,10 +2427,19 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
         </table>
       </div>
     </div>
+    <RecurringTaskModal
+      v-if="recurringTaskModalOpen"
+      :default-project-id="store.activeTab.projectId ?? undefined"
+      @close="recurringTaskModalOpen = false"
+      @created="onRecurringCreated"
+    />
   </div>
 </template>
 
 <style scoped>
 .hierarchy-parent:not(.selected) { background: var(--bg-surface-2); }
 .hierarchy-child:not(.selected) td:first-child { border-left: 2px solid var(--border-hairline); }
+.item-pin { width: 19px; height: 19px; vertical-align: middle; color: var(--text-muted); opacity: .45; }
+.item-pin.is-pinned { opacity: 1; color: var(--accent); }
+.item-pin:hover, .item-pin:focus-visible { opacity: 1; }
 </style>

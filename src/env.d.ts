@@ -1,4 +1,4 @@
-import type { BackupInfo } from '../electron/db';
+import type { BackupInfo, DeleteWorkItemRequest, DeleteWorkItemResult } from '../electron/db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
@@ -47,6 +47,7 @@ declare global {
         idRemaps?: Record<string, Record<string, string>>;
         data?: unknown;
       }>;
+      deleteWorkItem(request: DeleteWorkItemRequest): Promise<DeleteWorkItemResult>;
       resetWorkspace(options?: {
         sampleMode?: boolean;
         emptyWorkspace?: unknown;

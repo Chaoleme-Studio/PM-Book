@@ -17,6 +17,8 @@ interface CachedDraftEntry {
 
 const desktopDraftCache = new Map<string, CachedDraftEntry>();
 const locallyTouchedDraftKeys = new Set<string>();
+interface DraftDiskBarrier { run(): Promise<boolean> }
+const draftDiskBarriers = new Map<string, DraftDiskBarrier>();
 let desktopDraftsHydrated = false;
 let hydrationInFlight: Promise<void> | null = null;
 let activeDraftNamespace = 'prod';
@@ -135,27 +137,90 @@ function safeWriteLocalDraftEnvelope(scopedKey: string, envelope: DraftEnvelope)
   }
 }
 
-function safeSaveDesktopDraft(scopedKey: string, payload: unknown, updatedAtMs: number): void {
+function dispatchDesktopDraftSave(scopedKey: string, payload: unknown, updatedAtMs: number): Promise<boolean> {
   try {
     if (typeof window !== 'undefined' && window.desktop?.saveDraftFile) {
-      void Promise.resolve(window.desktop.saveDraftFile(scopedKey, payload, updatedAtMs)).catch(() => {
-        // Best-effort disk draft persistence
-      });
+      return Promise.resolve(window.desktop.saveDraftFile(scopedKey, payload, updatedAtMs))
+        .then((result) => result.ok && !result.skippedStale).catch(() => false);
     }
   } catch {
-    // Best-effort disk draft persistence
+    return Promise.resolve(false);
   }
+  return Promise.resolve(true);
 }
 
-function safeClearDesktopDraft(scopedKey: string, updatedAtMs: number): void {
+function dispatchDesktopDraftClear(scopedKey: string, updatedAtMs: number): Promise<boolean> {
   try {
     if (typeof window !== 'undefined' && window.desktop?.clearDraftFile) {
-      void Promise.resolve(window.desktop.clearDraftFile(scopedKey, updatedAtMs)).catch(() => {
-        // Best-effort disk draft tombstone persistence
-      });
+      return Promise.resolve(window.desktop.clearDraftFile(scopedKey, updatedAtMs))
+        .then((result) => result.ok).catch(() => false);
     }
   } catch {
-    // Best-effort disk draft tombstone persistence
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(true);
+}
+
+function safeSaveDesktopDraft(scopedKey: string, payload: unknown, updatedAtMs: number): Promise<boolean> {
+  const barrier = draftDiskBarriers.get(scopedKey);
+  return barrier ? barrier.run().then((ok) => {
+    if (!ok) return false;
+    if (draftDiskBarriers.get(scopedKey) === barrier) draftDiskBarriers.delete(scopedKey);
+    return dispatchDesktopDraftSave(scopedKey, payload, updatedAtMs).then((saved) => {
+      if (saved) retryPendingDraftBarriers();
+      return saved;
+    });
+  })
+    : dispatchDesktopDraftSave(scopedKey, payload, updatedAtMs).then((saved) => {
+      if (saved) retryPendingDraftBarriers();
+      return saved;
+    });
+}
+
+function safeClearDesktopDraft(scopedKey: string, updatedAtMs: number): Promise<boolean> {
+  const barrier = draftDiskBarriers.get(scopedKey);
+  return barrier ? barrier.run().then((ok) => {
+    if (!ok) return false;
+    if (draftDiskBarriers.get(scopedKey) === barrier) draftDiskBarriers.delete(scopedKey);
+    return dispatchDesktopDraftClear(scopedKey, updatedAtMs).then((cleared) => {
+      if (cleared) retryPendingDraftBarriers();
+      return cleared;
+    });
+  })
+    : dispatchDesktopDraftClear(scopedKey, updatedAtMs).then((cleared) => {
+      if (cleared) retryPendingDraftBarriers();
+      return cleared;
+    });
+}
+
+function createDraftDiskBarrier(dependencies: DraftDiskBarrier[], action: () => Promise<boolean>): DraftDiskBarrier {
+  let succeeded = false;
+  let inFlight: Promise<boolean> | null = null;
+  return {
+    run() {
+      if (succeeded) return Promise.resolve(true);
+      if (inFlight) return inFlight;
+      inFlight = Promise.all(dependencies.map((dependency) => dependency.run()))
+        .then((results) => results.every(Boolean) ? action() : false)
+        .catch(() => false)
+        .then((ok) => { succeeded = ok; inFlight = null; return ok; });
+      return inFlight;
+    },
+  };
+}
+
+function setDraftDiskBarrier(scopedKey: string, barrier: DraftDiskBarrier): void {
+  draftDiskBarriers.set(scopedKey, barrier);
+  void barrier.run().then((ok) => {
+    if (ok && draftDiskBarriers.get(scopedKey) === barrier) draftDiskBarriers.delete(scopedKey);
+  });
+}
+
+function retryPendingDraftBarriers(): void {
+  for (const [key, barrier] of draftDiskBarriers) {
+    void barrier.run().then((ok) => {
+      if (ok && draftDiskBarriers.get(key) === barrier) draftDiskBarriers.delete(key);
+    });
   }
 }
 
@@ -201,10 +266,10 @@ export async function hydrateDraftsFromDesktop(options?: { force?: boolean }): P
             desktopDraftCache.set(key, localEntry);
             if (localEntry.deleted) {
               if (!diskEntry.deleted || localEntry.updatedAtMs > diskEntry.updatedAtMs) {
-                safeClearDesktopDraft(key, localEntry.updatedAtMs);
+                void safeClearDesktopDraft(key, localEntry.updatedAtMs);
               }
             } else if (localEntry.updatedAtMs > diskEntry.updatedAtMs) {
-              safeSaveDesktopDraft(key, localEntry.payload, localEntry.updatedAtMs);
+              void safeSaveDesktopDraft(key, localEntry.payload, localEntry.updatedAtMs);
             }
           } else {
             desktopDraftCache.set(key, diskEntry);
@@ -237,6 +302,7 @@ export function isDesktopDraftsHydrated(): boolean {
 export function resetDraftCacheForTests(): void {
   desktopDraftCache.clear();
   locallyTouchedDraftKeys.clear();
+  draftDiskBarriers.clear();
   desktopDraftsHydrated = false;
   hydrationInFlight = null;
   activeDraftNamespace = 'prod';
@@ -279,9 +345,7 @@ export function loadFormDraft<T>(draftKey: string): T | null {
   return null;
 }
 
-export function saveFormDraft<T>(draftKey: string, payload: T): void {
-  const scopedKey = toScopedDraftKey(draftKey);
-  if (!scopedKey) return;
+function stageScopedDraft<T>(scopedKey: string, payload: T): { payload: T; versionMs: number } {
   const versionMs = nextDraftVersionMs();
   const clonedPayload = cloneDraftPayload(payload);
   const envelope: DraftEnvelope = {
@@ -297,11 +361,20 @@ export function saveFormDraft<T>(draftKey: string, payload: T): void {
     payload: clonedPayload,
   });
   safeWriteLocalDraftEnvelope(scopedKey, envelope);
-  safeSaveDesktopDraft(scopedKey, clonedPayload, versionMs);
+  return { payload: clonedPayload, versionMs };
 }
 
-function writeDraftTombstone(scopedKey: string, versionMs: number): void {
-  if (!scopedKey) return;
+function writeScopedDraft<T>(scopedKey: string, payload: T): Promise<boolean> {
+  if (!scopedKey) return Promise.resolve(false);
+  const staged = stageScopedDraft(scopedKey, payload);
+  return safeSaveDesktopDraft(scopedKey, staged.payload, staged.versionMs);
+}
+
+export function saveFormDraft<T>(draftKey: string, payload: T): void {
+  void writeScopedDraft(toScopedDraftKey(draftKey), payload);
+}
+
+function stageDraftTombstone(scopedKey: string, versionMs: number): void {
   const tombstoneEnvelope: DraftEnvelope = {
     __pmbookDraftEnvelope: 1,
     updatedAtMs: versionMs,
@@ -315,20 +388,176 @@ function writeDraftTombstone(scopedKey: string, versionMs: number): void {
     payload: null,
   });
   safeWriteLocalDraftEnvelope(scopedKey, tombstoneEnvelope);
-  safeClearDesktopDraft(scopedKey, versionMs);
+}
+
+function writeDraftTombstone(scopedKey: string, versionMs: number): Promise<boolean> {
+  if (!scopedKey) return Promise.resolve(false);
+  stageDraftTombstone(scopedKey, versionMs);
+  return safeClearDesktopDraft(scopedKey, versionMs);
 }
 
 export function clearFormDraft(draftKey: string): void {
   const primaryScopedKey = toScopedDraftKey(draftKey);
   if (!primaryScopedKey) return;
   const versionMs = nextDraftVersionMs();
-  writeDraftTombstone(primaryScopedKey, versionMs);
+  void writeDraftTombstone(primaryScopedKey, versionMs);
   if (legacyFallbackDraftNamespace && legacyFallbackDraftNamespace !== activeDraftNamespace) {
     const fallbackScopedKey = toScopedDraftKeyForNs(legacyFallbackDraftNamespace, draftKey);
     if (fallbackScopedKey && fallbackScopedKey !== primaryScopedKey) {
-      writeDraftTombstone(fallbackScopedKey, versionMs);
+      void writeDraftTombstone(fallbackScopedKey, versionMs);
     }
   }
+}
+
+export interface ItemDraftRecovery {
+  id: string;
+  kind: 'progress' | 'recurring' | 'meeting-notes' | 'meeting-transcript' | 'meeting-metadata' | 'recovery';
+  originalItemId: string;
+  payload: unknown;
+}
+
+interface DraftRemapOptions {
+  kinds: Readonly<Record<string, Exclude<ItemDraftRecovery['kind'], 'recovery'>>>;
+  recoveryPrefix: string;
+  fileRemaps?: Record<string, string>;
+}
+
+/** Snapshot every source and destination before moving any draft. */
+function remapEntityFormDrafts(remaps: Record<string, string> | undefined, options: DraftRemapOptions): {
+  conflicts: number;
+  diskPersisted: Promise<boolean>;
+} {
+  const pairs = Object.entries(remaps ?? {}).filter(([from, to]) => from && typeof to === 'string' && to && from !== to);
+  if (!pairs.length) return { conflicts: 0, diskPersisted: Promise.resolve(true) };
+  const prefixes = [...Object.keys(options.kinds), options.recoveryPrefix];
+  const snapshots = new Map<string, CachedDraftEntry | null>();
+  const scoped = (key: string): string => toScopedDraftKey(key);
+  const snapshot = (key: string): CachedDraftEntry | null => {
+    const scopedKey = scoped(key);
+    if (!snapshots.has(scopedKey)) {
+      let entry = resolveWinnerForScopedKey(scopedKey);
+      // Match loadFormDraft: a present primary tombstone suppresses fallback,
+      // but an old workspace draft may still live only in the legacy namespace.
+      if (!entry && legacyFallbackDraftNamespace && legacyFallbackDraftNamespace !== activeDraftNamespace) {
+        entry = resolveWinnerForScopedKey(toScopedDraftKeyForNs(legacyFallbackDraftNamespace, key));
+      }
+      if (entry) lastDraftVersionMs = Math.max(lastDraftVersionMs, entry.updatedAtMs);
+      snapshots.set(scopedKey, entry && !entry.deleted ? entry : null);
+    }
+    return snapshots.get(scopedKey) ?? null;
+  };
+  for (const [from, to] of pairs) for (const prefix of prefixes) {
+    snapshot(`${prefix}${from}`);
+    snapshot(`${prefix}${to}`);
+  }
+
+  const sourceKeys = new Set<string>();
+  const moves = prefixes.flatMap((prefix) => pairs.flatMap(([from, to]) => {
+    const source = `${prefix}${from}`;
+    const entry = snapshot(source);
+    if (!entry) return [];
+    sourceKeys.add(source);
+    return [{ prefix, from, to, source, target: `${prefix}${to}`, payload: cloneDraftPayload(entry.payload) }];
+  }));
+  if (!moves.length) return { conflicts: 0, diskPersisted: Promise.resolve(true) };
+  const recoveryById = new Map<string, ItemDraftRecovery[]>();
+  const recoveriesFor = (id: string): ItemDraftRecovery[] => {
+    if (!recoveryById.has(id)) {
+      const key = `${options.recoveryPrefix}${id}`;
+      const existing = sourceKeys.has(key) ? null : snapshot(key)?.payload;
+      recoveryById.set(id, Array.isArray(existing) ? cloneDraftPayload(existing) as ItemDraftRecovery[] : []);
+    }
+    return recoveryById.get(id)!;
+  };
+  for (const move of moves.filter((entry) => entry.prefix === options.recoveryPrefix)) {
+    const list = recoveriesFor(move.to);
+    if (Array.isArray(move.payload)) list.push(...move.payload as ItemDraftRecovery[]);
+    else list.push({ id: `draft-${nextDraftVersionMs()}`, kind: 'recovery', originalItemId: move.from, payload: move.payload });
+  }
+
+  let conflicts = 0;
+  const destinations = new Map<string, unknown>();
+  const archive = (id: string, kind: ItemDraftRecovery['kind'], originalItemId: string, payload: unknown): void => {
+    conflicts += 1;
+    recoveriesFor(id).push({ id: `draft-${nextDraftVersionMs()}`, kind, originalItemId, payload: cloneDraftPayload(payload) });
+  };
+  for (const move of moves.filter((entry) => entry.prefix !== options.recoveryPrefix)) {
+    const kind = options.kinds[move.prefix];
+    if (destinations.has(move.target)) {
+      archive(move.to, kind, move.from, move.payload);
+      continue;
+    }
+    const prior = sourceKeys.has(move.target) ? null : snapshot(move.target);
+    if (prior) archive(move.to, kind, move.to, prior.payload);
+    let payload = move.payload;
+    if (move.prefix === 'item-progress:' && options.fileRemaps && payload && typeof payload === 'object') {
+      const progress = payload as Record<string, unknown>;
+      if (Array.isArray(progress.attachmentIds)) {
+        payload = { ...progress, attachmentIds: progress.attachmentIds.map((id) => typeof id === 'string' ? (options.fileRemaps?.[id] ?? id) : id) };
+      }
+    }
+    destinations.set(move.target, payload);
+  }
+
+  const recoveryWrites: DraftDiskBarrier[] = [];
+  const targetKeys = new Set(destinations.keys());
+  for (const [id, entries] of recoveryById) {
+    const key = `${options.recoveryPrefix}${id}`;
+    targetKeys.add(key);
+    const scopedKey = scoped(key);
+    const previous = draftDiskBarriers.get(scopedKey);
+    const staged = stageScopedDraft(scopedKey, entries);
+    const pending = createDraftDiskBarrier(previous ? [previous] : [],
+      () => dispatchDesktopDraftSave(scopedKey, staged.payload, staged.versionMs));
+    setDraftDiskBarrier(scopedKey, pending);
+    recoveryWrites.push(pending);
+  }
+  const destinationWrites: DraftDiskBarrier[] = [];
+  for (const [key, payload] of destinations) {
+    const scopedKey = scoped(key);
+    const previous = draftDiskBarriers.get(scopedKey);
+    const staged = stageScopedDraft(scopedKey, payload);
+    const pending = createDraftDiskBarrier([...recoveryWrites, ...(previous ? [previous] : [])],
+      () => dispatchDesktopDraftSave(scopedKey, staged.payload, staged.versionMs));
+    setDraftDiskBarrier(scopedKey, pending);
+    destinationWrites.push(pending);
+  }
+  const tombstones: DraftDiskBarrier[] = [];
+  for (const key of sourceKeys) {
+    if (targetKeys.has(key)) continue;
+    const scopedKey = scoped(key);
+    const previous = draftDiskBarriers.get(scopedKey);
+    const versionMs = nextDraftVersionMs();
+    stageDraftTombstone(scopedKey, versionMs);
+    const pending = createDraftDiskBarrier([...recoveryWrites, ...destinationWrites, ...(previous ? [previous] : [])],
+      () => dispatchDesktopDraftClear(scopedKey, versionMs));
+    setDraftDiskBarrier(scopedKey, pending);
+    tombstones.push(pending);
+  }
+  return { conflicts, diskPersisted: Promise.all([...recoveryWrites, ...destinationWrites, ...tombstones].map((entry) => entry.run())).then((values) => values.every(Boolean)) };
+}
+
+/** Move item drafts before remapping the visible item after a concurrent merge. */
+export function remapItemFormDrafts(remaps: Record<string, string> | undefined, fileRemaps?: Record<string, string>): {
+  conflicts: number;
+  diskPersisted: Promise<boolean>;
+} {
+  return remapEntityFormDrafts(remaps, {
+    kinds: { 'item-progress:': 'progress', 'item-recurring-editor:': 'recurring' },
+    recoveryPrefix: 'item-draft-recovery:',
+    fileRemaps,
+  });
+}
+
+/** Move each meeting's minutes and transcript drafts together with its new ID. */
+export function remapMeetingFormDrafts(remaps: Record<string, string> | undefined): {
+  conflicts: number;
+  diskPersisted: Promise<boolean>;
+} {
+  return remapEntityFormDrafts(remaps, {
+    kinds: { 'meeting-notes:': 'meeting-notes', 'meeting-transcript:': 'meeting-transcript', 'meeting-metadata:': 'meeting-metadata' },
+    recoveryPrefix: 'meeting-draft-recovery:',
+  });
 }
 
 /**

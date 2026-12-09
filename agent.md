@@ -21,8 +21,8 @@
 ```text
 PmBook/
 ├── agent.md                  # 本工程规范（最高约束）
-├── icon.jpg                  # 原始图标源图
 ├── public/
+│   ├── icon.jpg              # 原始图标源图（兼容历史根目录 icon.jpg）
 │   └── branding/             # 静态运行时图标资产（由 scripts/generate-icons.mjs 生成）
 │       ├── icon-source.png   # 居中裁剪的正方形高清源图
 │       ├── app.png           # 512×512 应用窗口图标
@@ -31,7 +31,7 @@ PmBook/
 │       ├── tray-macos.png    # macOS 顶部状态栏图标 (18×18)
 │       └── tray-macos@2x.png # macOS Retina 状态栏图标 (36×36)
 ├── scripts/                  # 所有工程、启动、打包与 CLI 脚本统一收拢于此
-│   ├── generate-icons.mjs    # 从 icon.jpg 生成全平台正方形与托盘图标
+│   ├── generate-icons.mjs    # 从 public/icon.jpg 生成全平台正方形与托盘图标
 │   ├── dev.mjs               # Vite 热更新 + Electron 代码监听与重启
 │   ├── pack.cjs              # Electron 应用打包脚本（输出到 build/release/）
 │   └── pmbook-cli.mjs        # 同源本地 CLI 工具
@@ -77,7 +77,7 @@ PmBook/
 ## 5. 常用开发命令
 
 ```bash
-pnpm run icons       # 从 icon.jpg 重新生成 public/branding/ 全套图标
+pnpm run icons       # 从 public/icon.jpg 重新生成 public/branding/ 全套图标（兼容历史根目录 icon.jpg）
 pnpm run dev         # 启动支持前端热更新和主进程重启的开发客户端
 pnpm run dev:web     # 浏览器快速预览前端
 pnpm run build       # 全量类型检查 + 输出到 build/dist 与 build/dist-electron

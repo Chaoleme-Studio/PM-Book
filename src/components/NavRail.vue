@@ -24,6 +24,7 @@ import {
   Users,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import type { RouteKey } from '@/types/pmbook';
 
 const store = usePmBookStore();
@@ -46,7 +47,7 @@ const globalAttentionCount = computed(() => store.getAttentionItems(null).length
 const scopedActiveCount = computed(() =>
   store
     .getScopedItems(store.activeTab.projectId)
-    .filter((w) => w.status !== '已完成' && w.status !== '已终止').length
+    .filter((w) => isActiveWorkItem(w, store.currentDate)).length
 );
 
 const archivedProjectIds = computed(() => new Set(store.archivedProjects.map((p) => p.id)));
@@ -281,13 +282,13 @@ const navGroups = computed<NavGroupDef[]>(() => [
       <div class="nav-group-label">
         <span>常用聚焦项目</span>
         <span class="tabular" style="color: var(--text-muted)">
-          {{ store.pinnedProjects.length }} / {{ store.activeProjects.length }}
+          {{ store.recommendedProjects.length }} / {{ store.activeProjects.length }}
         </span>
       </div>
       <div class="pinned-list">
-        <template v-if="store.pinnedProjects.length > 0">
+        <template v-if="store.recommendedProjects.length > 0">
           <button
-            v-for="proj in store.pinnedProjects"
+            v-for="proj in store.recommendedProjects"
             :key="proj.id"
             type="button"
             class="pinned-proj-btn"

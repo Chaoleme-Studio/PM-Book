@@ -55,6 +55,7 @@ import type {
   PriorityLevel,
   Project,
   ProjectRole,
+  RecurringTaskRule,
   ReportSnapshot,
   RiskItem,
   RiskKind,
@@ -89,8 +90,11 @@ import {
   type HierarchyRollupResult,
   type ParsedModuleDraft,
 } from '@/utils/hierarchyRollup';
-import { hydrateDraftsFromDesktop, setActiveDraftNamespace } from '@/utils/drafts';
+import { clearFormDraft, getActiveDraftNamespace, hydrateDraftsFromDesktop, loadFormDraft, remapItemFormDrafts, remapMeetingFormDrafts, saveFormDraft, setActiveDraftNamespace } from '@/utils/drafts';
 import { createTemporaryMentionPerson, mentionName, splitMentionText, temporaryMentionsInText } from '@/utils/mentions';
+import { splitQuickCapture } from '@/utils/quickCapture';
+import { normalizeProjectUsage, recommendProjects, recordProjectUsage, type ProjectUsage } from '@/utils/projectUsage';
+import { isQuickCreateDraftBook, QUICK_CREATE_BOOK_KEY, remapQuickCreateDraftBook } from '@/utils/quickCreateDraftBook';
 import {
   extractMentionedPersonIds,
   migrateLegacyMentionParticipants,
@@ -100,7 +104,8 @@ import {
 } from '@/utils/v2Migration';
 import { rebaseInFlightAfterMerge } from '@/utils/rebaseInFlight';
 import { reportKindLabels, reportTextToHtml, type ReportKind } from '@/utils/reports';
-import { isValidCalendarDate, meetingOccurrences, meetingWorklogDate } from '@/utils/meetingSchedule';
+import { isValidCalendarDate, meetingCalendarOccurrences, meetingOccurrences, meetingWorklogDate } from '@/utils/meetingSchedule';
+import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@/utils/recurringTasks';
 import type { BackupInfo } from '../../electron/db';
 import type { BatchRelocateResult, RelocationCandidate, ScannedDiskFile } from '../../electron/filesystem';
 
@@ -132,11 +137,12 @@ export function daysBetween(dateStr: string, refStr: string = todayStr()): numbe
 export function getWorkItemStaleDays(
   item: Pick<
     WorkItem,
-    'lastMovedAt' | 'nonWorklogMovedAt' | 'statusUpdatedAt' | 'completedAt' | 'activities' | 'assignments'
+    'lastMovedAt' | 'nonWorklogMovedAt' | 'statusUpdatedAt' | 'completedAt' | 'activities' | 'assignments' | 'recurrence'
   >,
   refStr: string = todayStr(),
   worklogById?: ReadonlyMap<string, Pick<Worklog, 'entryType' | 'date'>>
 ): number | null {
+  if (item.recurrence) return null;
   return getEffectiveStaleDays(item, refStr, worklogById);
 }
 
@@ -193,6 +199,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
   const risks = ref<RiskItem[]>([]);
   const mentionTodos = ref<MentionTodo[]>(initial.mentionTodos ?? []);
   const workspaceConfig = ref<WorkspaceConfig>(createDefaultWorkspaceConfig());
+  const projectUsage = ref<ProjectUsage>({});
+  let projectUsageNamespace = '';
   const confirmDialog = ref<ConfirmDialogState | null>(null);
 
   const hoursPerDay = ref<number>(8);
@@ -224,6 +232,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   const terminatingItemId = ref<string | null>(null);
 
   const selectedMeetingId = ref<string>('');
+  const meetingOccurrencePreview = ref<{ seriesId: string; occurrenceDate: string; displayedDate: string; workspaceUid: string } | null>(null);
   const selectedNoteId = ref<string>('');
   const selectedContractId = ref<string>('');
   const storagePath = ref<string>(
@@ -263,6 +272,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   function getItemStaleDays(item: WorkItem, asOfDate: string = currentDate.value): number | null {
+    if (item.recurrence) return null;
     return getEffectiveStaleDays(item, asOfDate, worklogById.value);
   }
 
@@ -339,6 +349,20 @@ export const usePmBookStore = defineStore('pmbook', () => {
   ): void {
     const { primaryNs, legacyFallbackNamespace } = computeDraftNs(sampleMode, wsUid, rotated);
     setActiveDraftNamespace(primaryNs, { legacyFallbackNamespace });
+    syncProjectUsageNamespace();
+  }
+
+  function projectUsageDraftKey(): string {
+    // Include the primary namespace in the key as well, so a legacy draft
+    // fallback can never import another workspace's recommendations.
+    return `project-usage:${getActiveDraftNamespace()}`;
+  }
+
+  function syncProjectUsageNamespace(force = false): void {
+    const next = getActiveDraftNamespace();
+    if (!force && projectUsageNamespace === next) return;
+    projectUsageNamespace = next;
+    projectUsage.value = normalizeProjectUsage(loadFormDraft(projectUsageDraftKey()), todayStr());
   }
 
   function ensureWorkspaceWritable(): boolean {
@@ -488,6 +512,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     } else {
       workspaceConfig.value = createDefaultWorkspaceConfig();
     }
+    syncProjectUsageNamespace(true);
     if (typeof data.hoursPerDay === 'number' && data.hoursPerDay > 0) hoursPerDay.value = data.hoursPerDay;
     for (const p of projects.value) {
       if (worklogs.value.some((wl) => wl.projectId === p.id)) {
@@ -496,7 +521,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
     }
     if (data.idSequences && typeof data.idSequences === 'object') idSequences.value = { ...data.idSequences };
     if (data.theme === 'light' || data.theme === 'dark') theme.value = data.theme;
-    if (Array.isArray(data.tabs) && data.tabs.length > 0) tabs.value = data.tabs;
+    if (Array.isArray(data.tabs) && data.tabs.length > 0) {
+      const usedTabIds = new Set<string>();
+      tabs.value = data.tabs.map((tab) => {
+        const base = tab.id || 'T-restored';
+        let id = base;
+        let suffix = 1;
+        while (usedTabIds.has(id)) id = `${base}-${suffix++}`;
+        usedTabIds.add(id);
+        return id === tab.id ? tab : { ...tab, id };
+      });
+    }
     for (const tab of tabs.value) {
       if (tab.route === 'items') {
         refreshTabLabel(tab);
@@ -517,7 +552,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
         .map((c) => {
           const cliVal =
             c.cliValue !== undefined
-              ? `（CLI原值：${String(typeof c.cliValue === 'string' ? c.cliValue : JSON.stringify(c.cliValue)).slice(0, 36)}）`
+              ? `（CLI 值：${String(typeof c.cliValue === 'string' ? c.cliValue : JSON.stringify(c.cliValue)).slice(0, 36)}）`
               : '';
           return `${c.id}.${c.field}${cliVal}`;
         })
@@ -528,7 +563,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       toasts.value.push({
         id: toastId,
         level: 'warn',
-        message: `检测到 ${conflictList.length} 处同字段并发冲突：${sample}${conflictList.length > 2 ? ' 等' : ''}。已保留桌面端修改，完整 CLI 原值已写入通知历史`,
+        message: `检测到 ${conflictList.length} 处并发冲突：${sample}${conflictList.length > 2 ? ' 等' : ''}。已记录双方版本，请检查合并结果`,
       });
       setTimeout(() => {
         toasts.value = toasts.value.filter((t) => t.id !== toastId);
@@ -538,8 +573,52 @@ export const usePmBookStore = defineStore('pmbook', () => {
     }
   }
 
+  const quickCreateRemapListeners = new Set<(remaps: Record<string, Record<string, string>>) => void>();
+
+  function onQuickCreateIdRemap(listener: (remaps: Record<string, Record<string, string>>) => void): () => void {
+    quickCreateRemapListeners.add(listener);
+    return () => quickCreateRemapListeners.delete(listener);
+  }
+
+  // Migrate even if the list view was unmounted while a save was pending.
+  // Run before replacing workspace data, so a synchronous tab watcher cannot
+  // mistake an ID remap for navigation to another project.
+  function beforeQuickCreateIdRemap(remaps: Record<string, Record<string, string>> | undefined): void {
+    if (!remaps || !['projects', 'contractModules', 'people'].some((key) => Object.keys(remaps[key] ?? {}).length)) return;
+    try {
+      const book = loadFormDraft<unknown>(QUICK_CREATE_BOOK_KEY);
+      if (book !== null) {
+        if (!isQuickCreateDraftBook(book)) throw new Error('invalid quick-create draft book');
+        saveFormDraft(QUICK_CREATE_BOOK_KEY, remapQuickCreateDraftBook(book, remaps));
+      }
+    } catch {
+      // SQLite already committed; leave the original draft intact and report
+      // the recoverable draft issue without misreporting the database save.
+      pushToast('编号调整时无法迁移快建草稿，原草稿已保留，请检查后重试', 'warn');
+    }
+    for (const listener of quickCreateRemapListeners) {
+      try { listener(remaps); } catch {
+        pushToast('编号调整时无法刷新快建草稿，请重新打开需求与任务', 'warn');
+      }
+    }
+  }
+
   function applyUiSelectionRemaps(remaps: Record<string, Record<string, string>> | undefined): void {
     if (!remaps) return;
+    const draftMove = remapItemFormDrafts(remaps.workItems, remaps.files);
+    if (draftMove.conflicts) {
+      pushToast(`事项编号调整时发现 ${draftMove.conflicts} 份已有草稿，已保留在对应事项详情中供查看`, 'warn');
+    }
+    void draftMove.diskPersisted.then((ok) => {
+      if (!ok) pushToast('草稿编号调整未能全部写入磁盘，原草稿仍保留，请检查存储权限', 'error');
+    });
+    const meetingDraftMove = remapMeetingFormDrafts(remaps.meetings);
+    if (meetingDraftMove.conflicts) {
+      pushToast(`会议编号调整时发现 ${meetingDraftMove.conflicts} 份已有草稿，已保留在对应会议详情中供查看`, 'warn');
+    }
+    void meetingDraftMove.diskPersisted.then((ok) => {
+      if (!ok) pushToast('会议草稿编号调整未能全部写入磁盘，原草稿仍保留，请检查存储权限', 'error');
+    });
     if (inspector.value) {
       const col =
         inspector.value.type === 'item'
@@ -558,6 +637,9 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (selectedMeetingId.value && remaps.meetings?.[selectedMeetingId.value]) {
       selectedMeetingId.value = remaps.meetings[selectedMeetingId.value];
     }
+    if (meetingOccurrencePreview.value && remaps.meetings?.[meetingOccurrencePreview.value.seriesId]) {
+      meetingOccurrencePreview.value = { ...meetingOccurrencePreview.value, seriesId: remaps.meetings[meetingOccurrencePreview.value.seriesId] };
+    }
     if (selectedNoteId.value && remaps.notes?.[selectedNoteId.value]) {
       selectedNoteId.value = remaps.notes[selectedNoteId.value];
     }
@@ -569,6 +651,26 @@ export const usePmBookStore = defineStore('pmbook', () => {
         if (tab.projectId && remaps.projects[tab.projectId]) {
           tab.projectId = remaps.projects[tab.projectId];
         }
+      }
+      syncProjectUsageNamespace();
+      const usage = { ...projectUsage.value };
+      const moved = Object.entries(remaps.projects).flatMap(([from, to]) =>
+        from !== to && usage[from] ? [{ from, to, entry: usage[from] }] : []
+      );
+      for (const { from } of moved) delete usage[from];
+      for (const { to, entry } of moved) {
+        const current = usage[to];
+        if (!current) {
+          usage[to] = entry;
+          continue;
+        }
+        const days = { ...current.days };
+        for (const [day, count] of Object.entries(entry.days)) days[day] = (days[day] ?? 0) + count;
+        usage[to] = { days, lastUsedAt: current.lastUsedAt > entry.lastUsedAt ? current.lastUsedAt : entry.lastUsedAt };
+      }
+      if (moved.length) {
+        projectUsage.value = usage;
+        saveFormDraft(projectUsageDraftKey(), usage);
       }
     }
   }
@@ -621,6 +723,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
           const conflictList = Array.isArray(res.conflicts) ? res.conflicts : [];
 
           if (!dirtyDuringSave) {
+            beforeQuickCreateIdRemap(res.idRemaps);
             applyWorkspaceData(mergedData);
             if (resObj && typeof resObj.workspaceUid === 'string' && resObj.workspaceUid.trim()) {
               activeWorkspaceUid = resObj.workspaceUid.trim();
@@ -645,6 +748,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
               mergedData
             );
             if (liveChanged) {
+              beforeQuickCreateIdRemap(uiIdRemaps);
               applyWorkspaceData(rebasedLive);
               applyUiSelectionRemaps(uiIdRemaps);
             }
@@ -746,7 +850,6 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   function hasUnsavedLocalChanges(): boolean {
-    if (workspaceReadBlocked.value) return false;
     const snapshotDrifted =
       Boolean(lastSyncedSnapshot) && JSON.stringify(serializeWorkspace()) !== JSON.stringify(lastSyncedSnapshot);
     return (
@@ -759,8 +862,16 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   async function handleExternalWorkspaceSync(info?: { sampleMode: boolean; revision?: number; workspaceUid?: string }): Promise<void> {
+    if (info && Boolean(info.sampleMode) !== isSampleMode.value) return;
     if (workspaceTransitionLabel.value !== null) {
       pendingExternalChangeModes.add(isSampleMode.value ? 'sample' : 'prod');
+      return;
+    }
+    // A failed read can leave an edit made during that read in memory. Never
+    // start an ordinary auto-hydrate while blocked: recovery must validate the
+    // workspace identity and merge this pending edit first.
+    if (workspaceReadBlocked.value) {
+      void retrySyncOrHydrate();
       return;
     }
     // A watcher also sees our own SQLite commit. Wait for its response before
@@ -769,6 +880,10 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (info && Boolean(info.sampleMode) !== isSampleMode.value) return;
     if (workspaceTransitionLabel.value !== null) {
       pendingExternalChangeModes.add(isSampleMode.value ? 'sample' : 'prod');
+      return;
+    }
+    if (workspaceReadBlocked.value) {
+      void retrySyncOrHydrate();
       return;
     }
     if (info && info.workspaceUid && info.workspaceUid === activeWorkspaceUid &&
@@ -842,6 +957,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
         }
         saveError.value = `读取 SQLite 数据库失败：${msg}（已保留当前工作区状态，阻止覆盖原库）`;
         pushToast(saveError.value, 'error');
+        return false;
+      }
+
+      // Another refresh may have failed while this read was in flight. Its
+      // result must not bypass blocked-workspace recovery and overwrite edits.
+      if (options?.autoRefresh && workspaceReadBlocked.value) {
+        if (workspaceTransitionLabel.value === null) {
+          void retrySyncOrHydrate();
+        } else {
+          pendingExternalChangeModes.add(isSampleMode.value ? 'sample' : 'prod');
+        }
         return false;
       }
 
@@ -1057,7 +1183,11 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   async function flushUnsavedBeforeTransition(actionLabel: string): Promise<boolean> {
-    if (workspaceReadBlocked.value || !hasUnsavedLocalChanges()) return true;
+    if (!hasUnsavedLocalChanges()) return true;
+    if (workspaceReadBlocked.value) {
+      pushToast(`当前工作区存在尚未保存的修改，请先恢复读取，已中止${actionLabel}`, 'error');
+      return false;
+    }
     const snapshotDrifted =
       Boolean(lastSyncedSnapshot) && JSON.stringify(serializeWorkspace()) !== JSON.stringify(lastSyncedSnapshot);
     if (snapshotDrifted && localMutationSeq === lastSyncedMutationSeq) {
@@ -1074,7 +1204,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
   async function runWorkspaceTransition<T>(
     label: string,
     fn: () => Promise<T>,
-    fallbackValue: T
+    fallbackValue: T,
+    options?: { recoverBlockedUnsaved?: boolean }
   ): Promise<T> {
     if (workspaceTransitionLabel.value !== null) {
       pushToast(`正在${workspaceTransitionLabel.value}，请等待完成后再执行${label}`, 'warn');
@@ -1088,7 +1219,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       while (inFlightPhysicalFileOps.size > 0) {
         await Promise.allSettled([...inFlightPhysicalFileOps]);
       }
-      if (!(await flushUnsavedBeforeTransition(label))) {
+      if (!(options?.recoverBlockedUnsaved && workspaceReadBlocked.value) && !(await flushUnsavedBeforeTransition(label))) {
         return fallbackValue;
       }
       if (!workspaceReadBlocked.value && hasUnsavedLocalChanges()) {
@@ -1115,6 +1246,50 @@ export const usePmBookStore = defineStore('pmbook', () => {
   async function retrySyncOrHydrate(): Promise<boolean> {
     if (workspaceTransitionLabel.value !== null) {
       return false;
+    }
+    if (workspaceReadBlocked.value && hasUnsavedLocalChanges()) {
+      return await runWorkspaceTransition('恢复工作区', async () => {
+        const load = window.desktop?.loadWorkspace;
+        if (!load || !lastSyncedSnapshot || typeof lastSyncedRevision !== 'number' || !activeWorkspaceUid) {
+          pushToast('无法安全确认原工作区身份或基线，未保存的修改仍保留在内存中', 'error');
+          return false;
+        }
+        const mode = isSampleMode.value;
+        const uid = activeWorkspaceUid;
+        try {
+          const loaded = await load({ sampleMode: mode });
+          const details = loaded as typeof loaded & { workspaceUid?: unknown };
+          const data = loaded.data && typeof loaded.data === 'object'
+            ? loaded.data as { workspaceUid?: unknown }
+            : null;
+          const readUid = typeof data?.workspaceUid === 'string' && data.workspaceUid.trim()
+            ? data.workspaceUid.trim()
+            : typeof details.workspaceUid === 'string' ? details.workspaceUid.trim() : '';
+          if (loaded.migrationError || !data || !readUid || readUid !== uid || mode !== isSampleMode.value) {
+            throw new Error(loaded.migrationError || '数据库身份发生变化，无法将未保存编辑写入其他工作区');
+          }
+          // The transition lock prevents further edits while the existing
+          // SQLite three-way merge reconciles the saved baseline and current
+          // disk revision. Do not apply the freshly read snapshot directly.
+          if (saveInFlight) await saveInFlight;
+          workspaceReadBlocked.value = false;
+          saveError.value = '';
+          pendingResave = true;
+          const saved = await flushPendingPersistence();
+          if (!saved) {
+            workspaceReadBlocked.value = true;
+            return false;
+          }
+          pushToast('数据库读取已恢复，未保存的修改已安全合并', 'success');
+          return true;
+        } catch (err) {
+          workspaceReadBlocked.value = true;
+          const msg = err instanceof Error ? err.message : '数据库读取失败';
+          saveError.value = `恢复工作区失败：${msg}（未保存的修改仍保留在内存中）`;
+          pushToast(saveError.value, 'error');
+          return false;
+        }
+      }, false, { recoverBlockedUnsaved: true });
     }
     if (!workspaceReadBlocked.value && hasUnsavedLocalChanges()) {
       const snapshotDrifted =
@@ -1185,7 +1360,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const contract = contracts.value.find((c) => c.id === 'CT-001');
     const expectedParent = seed.workItems.find((item) => item.id === 'WI-001');
     const parent = workItems.value.find((item) => item.id === 'WI-001');
-    const requiredModules = ['MOD-001', 'MOD-001-02', 'MOD-003', 'MOD-003-01'];
+    const requiredModules = ['MOD-001', 'MOD-001-01', 'MOD-001-02', 'MOD-003', 'MOD-003-01'];
     const requiredPeople = ['U-ME', 'U-01', 'U-03', 'U-04', 'U-05'];
     const modulesMatch = requiredModules.every((id) => {
       const expected = expectedContract?.modules?.find((m) => m.id === id);
@@ -1205,9 +1380,27 @@ export const usePmBookStore = defineStore('pmbook', () => {
       return false;
     }
     let added = 0;
+    const projectsWithNewWorklogs = new Set<string>();
     for (const item of seed.workItems.filter((entry) => entry.sampleFixtureKey)) {
       if (workItems.value.some((entry) => entry.sampleFixtureKey === item.sampleFixtureKey)) continue;
-      const copy = { ...item, id: allocateId('WI', workItems.value.map((entry) => entry.id)) };
+      // An orphaned historical worklog must not accidentally become linked to
+      // a newly created fixture simply because its old item ID was reused.
+      const reservedItemIds = [...workItems.value.map((entry) => entry.id), ...worklogs.value.map((entry) => entry.itemId).filter(Boolean)];
+      const copy = { ...item, id: allocateId('WI', reservedItemIds), activities: item.activities.map((entry) => ({ ...entry })) };
+      const worklogIdMap = new Map<string, string>();
+      for (const log of seed.worklogs.filter((entry) => entry.itemId === item.id && entry.sampleFixtureKey)) {
+        // Never recreate or rewrite an existing fixture worklog: it may have
+        // been edited by the user or left as history after deleting its item.
+        if (worklogs.value.some((entry) => entry.sampleFixtureKey === log.sampleFixtureKey)) continue;
+        const id = allocateId('WL', worklogs.value.map((entry) => entry.id));
+        worklogs.value.push({ ...log, id, itemId: copy.id });
+        if (log.projectId) projectsWithNewWorklogs.add(log.projectId);
+        worklogIdMap.set(log.id, id);
+        added += 1;
+      }
+      copy.activities = copy.activities
+        .filter((entry) => !entry.worklogId || worklogIdMap.has(entry.worklogId))
+        .map((entry) => entry.worklogId ? { ...entry, worklogId: worklogIdMap.get(entry.worklogId)! } : entry);
       const itemById = new Map(workItems.value.map((entry) => [entry.id, entry]));
       itemById.set(copy.id, copy);
       copy.expectedFolderPath = computeExpectedWorkItemRelativeDir(copy, itemById, contracts.value);
@@ -1219,8 +1412,48 @@ export const usePmBookStore = defineStore('pmbook', () => {
       milestones.value.push({ ...milestone, id: allocateId('MS', milestones.value.map((entry) => entry.id)) });
       added += 1;
     }
+    // Supplement only explicitly identified sample meetings. Reserve IDs
+    // referenced by history as well as live meetings so a new fixture cannot
+    // accidentally claim an orphaned worklog or meeting source.
+    const reservedMeetingIds = new Set<string>([
+      ...meetings.value.map((meeting) => meeting.id),
+      ...worklogs.value.map((log) => log.meetingId ?? ''),
+      ...mentionTodos.value.map((todo) => todo.meetingId ?? ''),
+      ...workItems.value.flatMap((item) => (item.sources ?? []).filter((source) => source.type === '会议原文').map((source) => source.refId)),
+    ].filter(Boolean));
+    const sampleSeries = seed.meetings.find((meeting) => meeting.sampleFixtureKey === 'meeting-weekly-v1');
+    const sampleCancelled = seed.meetings.find((meeting) => meeting.sampleFixtureKey === 'meeting-weekly-cancel-v1');
+    const hasSampleSeries = meetings.value.some((meeting) => meeting.sampleFixtureKey === 'meeting-weekly-v1');
+    const hasSampleCancelled = meetings.value.some((meeting) => meeting.sampleFixtureKey === 'meeting-weekly-cancel-v1');
+    // Never rewrite a pre-existing series or attach a stale orphan to it.
+    if (sampleSeries && sampleCancelled?.occurrenceDate && !hasSampleSeries && !hasSampleCancelled) {
+      let id = allocateId('MTG', [...reservedMeetingIds]);
+      while (reservedMeetingIds.has(`${id}@${sampleCancelled.occurrenceDate}`)) {
+        reservedMeetingIds.add(id);
+        id = allocateId('MTG', [...reservedMeetingIds]);
+      }
+      const copy = JSON.parse(JSON.stringify(sampleSeries)) as Meeting;
+      copy.id = id;
+      const cancelled = JSON.parse(JSON.stringify(sampleCancelled)) as Meeting;
+      cancelled.id = `${id}@${sampleCancelled.occurrenceDate}`;
+      cancelled.seriesId = id;
+      meetings.value.push(copy, cancelled);
+      reservedMeetingIds.add(copy.id);
+      reservedMeetingIds.add(cancelled.id);
+      added += 2;
+    }
+    const sampleSingle = seed.meetings.find((meeting) => meeting.sampleFixtureKey === 'meeting-tomorrow-v1');
+    if (sampleSingle && !meetings.value.some((meeting) => meeting.sampleFixtureKey === sampleSingle.sampleFixtureKey)) {
+      const copy = JSON.parse(JSON.stringify(sampleSingle)) as Meeting;
+      copy.id = allocateId('MTG', [...reservedMeetingIds]);
+      meetings.value.push(copy);
+      added += 1;
+    }
+    // Keep the existing derived project cache in sync with the same actual
+    // hours policy used by normal worklog creation; plans are excluded.
+    for (const projectId of projectsWithNewWorklogs) syncProjectUsedDays(projectId);
     if (added) persist();
-    pushToast(added ? `已补充 ${added} 条示例排期和节点` : '示例排期与节点已存在，无需重复添加', 'success');
+    pushToast(added ? `已补充 ${added} 条示例任务、会议、工时和节点` : '示例任务、会议、工时与节点已存在，无需重复添加', 'success');
     return true;
   }
 
@@ -1436,6 +1669,9 @@ export const usePmBookStore = defineStore('pmbook', () => {
     });
   }
   const pinnedProjects = computed<Project[]>(() => projects.value.filter((p) => p.pinned && !p.archived));
+  const recommendedProjects = computed<Project[]>(() =>
+    recommendProjects(projects.value, projectUsage.value, currentDate.value)
+  );
   const allProjectRoles = computed<string[]>(() => {
     const set = new Set<string>(
       workspaceConfig.value.rolePresets.length > 0 ? workspaceConfig.value.rolePresets : DEFAULT_PROJECT_ROLES
@@ -1458,6 +1694,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!cand.targetItemId) return true;
     const linked = workItems.value.find((w) => w.id === cand.targetItemId);
     if (!linked) return true;
+    if (linked.recurrence) return !isRecurringTaskEnded(linked.recurrence, currentDate.value);
     return linked.status !== '已完成' && linked.status !== '已终止';
   }
 
@@ -1499,6 +1736,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const today = currentDate.value;
     const archivedIds = new Set(archivedProjects.value.map((p) => p.id));
     return getScopedItems(projectId).filter((w) => {
+      if (w.recurrence) return false;
       if (w.status === '已完成' || w.status === '已终止') return false;
       if (
         !projectId &&
@@ -1591,14 +1829,33 @@ export const usePmBookStore = defineStore('pmbook', () => {
     tab.color = p ? p.color : '#3B5BDB';
   }
 
+  function recordProjectSwitch(nextProjectId: string | null | undefined, previousProjectId: string | null | undefined): void {
+    if (!nextProjectId || nextProjectId === previousProjectId) return;
+    const project = getProject(nextProjectId);
+    if (!project || project.archived) return;
+    syncProjectUsageNamespace();
+    projectUsage.value = recordProjectUsage(projectUsage.value, nextProjectId, todayStr(), new Date().toISOString());
+    saveFormDraft(projectUsageDraftKey(), projectUsage.value);
+  }
+
+  function nextWorkspaceTabId(): string {
+    const base = `T-${Date.now().toString(36)}`;
+    let id = base;
+    let suffix = 1;
+    while (tabs.value.some((tab) => tab.id === id)) id = `${base}-${suffix++}`;
+    return id;
+  }
+
   function navigate(route: RouteKey, projectIdOverride?: string | null): void {
     if (!ensureWorkspaceWritable()) return;
     const tab = activeTab.value;
+    const previousProjectId = tab.projectId;
     if (tab.route !== route || (projectIdOverride !== undefined && tab.projectId !== projectIdOverride)) {
       inspector.value = null;
     }
     tab.route = route;
     if (projectIdOverride !== undefined) tab.projectId = projectIdOverride;
+    recordProjectSwitch(tab.projectId, previousProjectId);
     refreshTabLabel(tab);
     if (tab.projectId) {
       const p = getProject(tab.projectId);
@@ -1611,15 +1868,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
 
   function openInNewTab(route: RouteKey, projectId: string | null = null): void {
     if (!ensureWorkspaceWritable()) return;
+    const previousProjectId = activeTab.value.projectId;
     inspector.value = null;
     const existing = tabs.value.find((t) => t.route === route && t.projectId === projectId);
     if (existing) {
       activeTabId.value = existing.id;
+      recordProjectSwitch(existing.projectId, previousProjectId);
       persist();
       return;
     }
     const tab: WorkspaceTab = {
-      id: `T-${Date.now().toString(36)}`,
+      id: nextWorkspaceTabId(),
       route,
       projectId,
       label: '',
@@ -1628,6 +1887,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     refreshTabLabel(tab);
     tabs.value.push(tab);
     activeTabId.value = tab.id;
+    recordProjectSwitch(tab.projectId, previousProjectId);
     if (projectId) {
       const p = getProject(projectId);
       if (p?.rootPath && window.desktop?.watchProjectDir) {
@@ -1641,8 +1901,10 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ensureWorkspaceWritable()) return;
     if (!tabs.value.some((t) => t.id === tabId)) return;
     if (activeTabId.value === tabId) return;
+    const previousProjectId = activeTab.value.projectId;
     inspector.value = null;
     activeTabId.value = tabId;
+    recordProjectSwitch(activeTab.value.projectId, previousProjectId);
     persist();
   }
 
@@ -1652,10 +1914,12 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const idx = tabs.value.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     const closingActive = activeTabId.value === tabId;
+    const previousProjectId = activeTab.value.projectId;
     tabs.value.splice(idx, 1);
     if (closingActive) {
       inspector.value = null;
       activeTabId.value = tabs.value[Math.max(0, idx - 1)].id;
+      recordProjectSwitch(activeTab.value.projectId, previousProjectId);
     }
     persist();
   }
@@ -2191,7 +2455,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const core = (text: string): string => extractStrictActionCore(text);
     const candidateCore = core(cand.text);
     if (!candidateCore) return [...ids];
-    const passages = [...(mtg.notesHtml ?? []), mtg.transcriptSnippet]
+    const passages = [mtg.summary ?? '', ...(mtg.notesHtml ?? []), mtg.transcriptSnippet]
       .filter(Boolean)
       .flatMap((text) => String(text).replace(/<\/?(?:p|div|li|br|h[1-6])[^>]*>/gi, '\n')
         .replace(/<[^>]*>/g, ' ').split(/[，,；;。！？!?\n]+/));
@@ -2244,6 +2508,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     title: string;
     date?: string;
     location?: string;
+    summary?: string;
     notes?: string;
     attendees?: string[];
     recurrence?: Meeting['recurrence'];
@@ -2271,6 +2536,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       projectId: input.projectId || '',
       relatedProjectIds: [],
       title: input.title.trim(),
+      ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}),
       date: dateLabel,
       ...(input.recurrence ? { recurrence: input.recurrence } : {}),
       createdAt: nowLabel,
@@ -2283,7 +2549,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     };
     meetings.value.unshift(mtg);
     selectedMeetingId.value = id;
-    registerTemporaryMentions([mtg.title, ...mtg.notesHtml].join('\n'));
+    registerTemporaryMentions([mtg.title, mtg.summary ?? '', ...mtg.notesHtml].join('\n'));
     syncMeetingMentionsInternal(mtg);
     persist();
     pushToast(`已创建会议「${mtg.title}」`, 'success');
@@ -2292,7 +2558,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
 
   function updateMeeting(
     meetingId: string,
-    patch: Partial<Pick<Meeting, 'title' | 'date' | 'location' | 'projectId' | 'transcriptSnippet' | 'notesHtml' | 'attendees'>> & { recurrence?: Meeting['recurrence'] | null },
+    patch: Partial<Pick<Meeting, 'title' | 'date' | 'location' | 'summary' | 'projectId' | 'transcriptSnippet' | 'notesHtml' | 'attendees'>> & { recurrence?: Meeting['recurrence'] | null },
     options?: { silent?: boolean }
   ): void {
     if (!ensureWorkspaceWritable()) return;
@@ -2324,15 +2590,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (patch.title !== undefined && patch.title.trim()) mtg.title = patch.title.trim();
     if (patch.date !== undefined && patch.date.trim()) mtg.date = patch.date.trim();
     if (patch.location !== undefined) mtg.location = patch.location.trim();
+    if (patch.summary !== undefined) mtg.summary = patch.summary.trim();
     if (patch.projectId !== undefined) mtg.projectId = patch.projectId;
     if (patch.transcriptSnippet !== undefined) mtg.transcriptSnippet = patch.transcriptSnippet;
     if (patch.notesHtml !== undefined) mtg.notesHtml = patch.notesHtml;
     if (patch.attendees !== undefined && patch.attendees.length > 0) mtg.attendees = patch.attendees;
     if (patch.recurrence === null) delete mtg.recurrence;
     else if (patch.recurrence !== undefined) mtg.recurrence = patch.recurrence;
-    registerTemporaryMentions([mtg.title, ...mtg.notesHtml, mtg.transcriptSnippet].join('\n'));
+    registerTemporaryMentions([mtg.title, mtg.summary ?? '', ...mtg.notesHtml, mtg.transcriptSnippet].join('\n'));
     if (
       patch.title !== undefined ||
+      patch.summary !== undefined ||
       patch.notesHtml !== undefined ||
       patch.transcriptSnippet !== undefined ||
       patch.projectId !== undefined
@@ -2361,16 +2629,16 @@ export const usePmBookStore = defineStore('pmbook', () => {
     }
   }
 
-  function openMeetingOccurrence(seriesId: string, occurrenceDate: string, displayedDate: string): void {
-    if (!ensureWorkspaceWritable()) return;
+  function materializeMeetingOccurrence(seriesId: string, occurrenceDate: string, displayedDate: string): Meeting | null {
+    if (!ensureWorkspaceWritable()) return null;
     const series = meetings.value.find((meeting) => meeting.id === seriesId);
-    if (!series) return;
-    if (!series.recurrence) {
-      openMeeting(series.id);
-      return;
-    }
-    if (!meetingOccurrences(series, displayedDate, displayedDate).some((occurrence) => occurrence.key === occurrenceDate)) return;
+    if (!series?.recurrence) return null;
     let occurrence = meetings.value.find((meeting) => meeting.seriesId === seriesId && meeting.occurrenceDate === occurrenceDate);
+    if (occurrence && occurrence.date.slice(0, 10) !== displayedDate) {
+      pushToast('该会议场次已被修改，请刷新后重新选择', 'warn');
+      return null;
+    }
+    if (!occurrence && !meetingCalendarOccurrences(series, displayedDate, displayedDate).some((entry) => entry.key === occurrenceDate)) return null;
     if (!occurrence) {
       occurrence = {
         // A stable identity lets independent windows refer to the same occurrence.
@@ -2378,6 +2646,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
         projectId: series.projectId,
         relatedProjectIds: [...series.relatedProjectIds],
         title: series.title,
+        ...(series.summary ? { summary: series.summary } : {}),
         date: `${displayedDate}${series.date.slice(10)}`,
         createdAt: todayStr(),
         location: series.location,
@@ -2388,7 +2657,44 @@ export const usePmBookStore = defineStore('pmbook', () => {
       meetings.value.unshift(occurrence);
       persist();
     }
-    openMeeting(occurrence.id);
+    return meetings.value.find((meeting) => meeting.id === occurrence!.id) ?? null;
+  }
+
+  function openMeetingOccurrence(seriesId: string, occurrenceDate: string, displayedDate: string): void {
+    const series = meetings.value.find((meeting) => meeting.id === seriesId);
+    if (!series) return;
+    if (!series.recurrence) { openMeeting(series.id); return; }
+    const existing = meetings.value.find((meeting) => meeting.seriesId === seriesId && meeting.occurrenceDate === occurrenceDate);
+    if (existing && !existing.cancelledOccurrence) { openMeeting(existing.id); return; }
+    if (!existing && !meetingCalendarOccurrences(series, displayedDate, displayedDate).some((entry) => entry.key === occurrenceDate)) return;
+    meetingOccurrencePreview.value = { seriesId, occurrenceDate, displayedDate, workspaceUid: activeWorkspaceUid };
+  }
+
+  function actOnMeetingOccurrence(action: 'record' | 'move' | 'cancel' | 'restore', nextDate?: string): boolean {
+    const preview = meetingOccurrencePreview.value;
+    if (!preview || preview.workspaceUid !== activeWorkspaceUid || !ensureWorkspaceWritable()) return false;
+    if (action === 'move' && (!nextDate || !isValidCalendarDate(nextDate.slice(0, 10)))) return false;
+    const series = meetings.value.find((entry) => entry.id === preview.seriesId);
+    const prior = meetings.value.find((entry) => entry.seriesId === preview.seriesId && entry.occurrenceDate === preview.occurrenceDate);
+    const cancelled = Boolean(prior?.cancelledOccurrence || series?.recurrence?.exceptions?.[preview.occurrenceDate] === null);
+    if ((cancelled && action !== 'restore') || (!cancelled && action === 'restore')) return false;
+    const occurrence = materializeMeetingOccurrence(preview.seriesId, preview.occurrenceDate, preview.displayedDate);
+    if (!occurrence) return false;
+    if (action === 'cancel') deleteMeeting(occurrence.id);
+    else if (action === 'move' && nextDate) updateMeeting(occurrence.id, { date: nextDate });
+    else if (action === 'restore') {
+      if (!series?.recurrence) return false;
+      const exceptions = { ...series.recurrence.exceptions };
+      const restoredDate = occurrence.date.slice(0, 10);
+      if (restoredDate !== preview.occurrenceDate) exceptions[preview.occurrenceDate] = restoredDate;
+      else delete exceptions[preview.occurrenceDate];
+      series.recurrence = { ...series.recurrence, exceptions };
+      occurrence.cancelledOccurrence = false;
+      persist();
+    }
+    meetingOccurrencePreview.value = null;
+    if (action === 'record') openMeeting(occurrence.id);
+    return true;
   }
 
   function deleteMeeting(meetingId: string): void {
@@ -2451,7 +2757,10 @@ export const usePmBookStore = defineStore('pmbook', () => {
       projectId !== undefined
         ? projectId
         : (mtg.projectId || mtg.relatedProjectIds[0] || activeTab.value.projectId || '');
-    const candId = `MC-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+    let candId = `MC-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    while (mtg.candidates.some((c) => c.id === candId)) {
+      candId = `MC-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    }
     const mode: MeetingCandidate['mode'] = targetItemId ? 'append' : 'new';
     const itemType: CanonicalWorkItemType = extra?.itemType === '需求' ? '需求' : '任务';
     const dueDate = extra?.dueDate?.trim() || '';
@@ -3975,6 +4284,218 @@ export const usePmBookStore = defineStore('pmbook', () => {
     pushToast(proj.pinned ? `已固定「${proj.name}」到左侧聚焦` : `已取消聚焦「${proj.name}」`, 'info');
   }
 
+  function togglePinWorkItem(itemId: string): void {
+    if (!ensureWorkspaceWritable()) return;
+    const item = workItems.value.find((entry) => entry.id === itemId);
+    if (!item) return;
+    item.pinned = !item.pinned;
+    persist();
+  }
+
+  async function prepareWorkItemDeletion(itemId: string): Promise<{
+    itemId: string; title: string; sampleMode: boolean; workspaceUid: string; revision: number;
+    childCount: number; descendantCount: number; itemWorklogCount: number; subtreeWorklogCount: number;
+    fileCount: number; meetingCandidateCount: number; riskCount: number;
+  } | null> {
+    if (!ensureWorkspaceWritable()) return null;
+    const originUid = activeWorkspaceUid;
+    const originMode = isSampleMode.value;
+    if (!window.desktop?.deleteWorkItem) {
+      pushToast('删除需求或任务需要在桌面应用中执行，以确保工作区事务安全', 'warn');
+      return null;
+    }
+    const snapshotDrifted =
+      Boolean(lastSyncedSnapshot) && JSON.stringify(serializeWorkspace()) !== JSON.stringify(lastSyncedSnapshot);
+    if (snapshotDrifted && localMutationSeq === lastSyncedMutationSeq) pendingResave = true;
+    if (!(await flushPendingPersistence()) || workspaceReadBlocked.value || workspaceTransitionLabel.value ||
+        activeWorkspaceUid !== originUid || isSampleMode.value !== originMode) {
+      pushToast('当前修改尚未保存，无法准备删除', 'error');
+      return null;
+    }
+    const item = workItems.value.find((entry) => entry.id === itemId);
+    if (!item || !activeWorkspaceUid || typeof lastSyncedRevision !== 'number') {
+      pushToast('事项不存在或无法确认数据库版本，请先重新读取', 'warn');
+      return null;
+    }
+    const descendants = new Set<string>();
+    const queue = [itemId];
+    while (queue.length) {
+      const parent = queue.shift()!;
+      for (const child of workItems.value) {
+        if (child.parentId !== parent) continue;
+        if (child.id === itemId || descendants.has(child.id)) {
+          pushToast('事项层级存在循环，已阻止删除', 'error');
+          return null;
+        }
+        descendants.add(child.id);
+        queue.push(child.id);
+      }
+    }
+    const subtree = new Set([itemId, ...descendants]);
+    return {
+      itemId, title: item.title, sampleMode: isSampleMode.value, workspaceUid: activeWorkspaceUid,
+      revision: lastSyncedRevision,
+      childCount: workItems.value.filter((entry) => entry.parentId === itemId).length,
+      descendantCount: descendants.size,
+      itemWorklogCount: worklogs.value.filter((entry) => entry.itemId === itemId).length,
+      subtreeWorklogCount: worklogs.value.filter((entry) => subtree.has(entry.itemId)).length,
+      fileCount: files.value.filter((entry) => (entry.linkedItems ?? []).some((id) => subtree.has(id))).length,
+      meetingCandidateCount: meetings.value.flatMap((entry) => entry.candidates ?? []).filter((entry) => subtree.has(entry.targetItemId)).length,
+      riskCount: risks.value.filter((entry) => entry.linkedItemId && subtree.has(entry.linkedItemId)).length,
+    };
+  }
+
+  async function deleteWorkItem(
+    preview: NonNullable<Awaited<ReturnType<typeof prepareWorkItemDeletion>>>,
+    options: { deleteChildren: boolean; deleteWorklogs: boolean }
+  ): Promise<boolean> {
+    if (!window.desktop?.deleteWorkItem) return false;
+    return await runWorkspaceTransition('删除需求或任务', async () => {
+      if (activeWorkspaceUid !== preview.workspaceUid || isSampleMode.value !== preview.sampleMode ||
+          lastSyncedRevision !== preview.revision) {
+        pushToast('工作区在确认后已变化，请重新打开删除确认', 'warn');
+        return false;
+      }
+      let committed = false;
+      try {
+        const result = await window.desktop!.deleteWorkItem({
+          sampleMode: preview.sampleMode, itemId: preview.itemId, expectedWorkspaceUid: preview.workspaceUid,
+          expectedRevision: preview.revision, deleteChildren: options.deleteChildren, deleteWorklogs: options.deleteWorklogs,
+        });
+        committed = true;
+        if (result.workspaceUid !== preview.workspaceUid || result.revision !== preview.revision + 1 || !result.data || typeof result.data !== 'object') {
+          throw new Error('删除结果的工作区快照无效');
+        }
+        applyWorkspaceData(result.data as Partial<PersistedWorkspaceData>);
+        lastSyncedRevision = result.revision;
+        lastSyncedSnapshot = serializeWorkspace();
+        lastSyncedMutationSeq = localMutationSeq;
+        if (inspector.value?.type === 'item' && result.deletedItemIds.includes(inspector.value.id)) inspector.value = null;
+        for (const id of result.deletedItemIds) {
+          clearFormDraft(`item-progress:${id}`);
+          clearFormDraft(`item-recurring-editor:${id}`);
+          clearFormDraft(`item-draft-recovery:${id}`);
+        }
+        pushToast(`已删除「${preview.title}」，本地原文件已保留`, 'success');
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '未知错误';
+        if (committed) {
+          // The disk commit succeeded; never report it as rolled back or allow
+          // the old in-memory snapshot to be written over the deletion.
+          workspaceReadBlocked.value = true;
+          lastSyncedSnapshot = null;
+          lastSyncedMutationSeq = localMutationSeq;
+          saveError.value = `删除已写入数据库，但界面刷新失败：${msg}。请重试读取。`;
+          pushToast(saveError.value, 'error');
+        } else {
+          pushToast(`删除未执行：${msg}`, 'error');
+        }
+        return false;
+      }
+    }, false);
+  }
+
+  function validRecurringRule(rule: RecurringTaskRule): boolean {
+    return Boolean(rule && (rule.frequency === 'weekly' || rule.frequency === 'monthly') &&
+      isValidCalendarDate(rule.startDate) && (!rule.until || isValidCalendarDate(rule.until)) &&
+      (rule.showOnCalendar === undefined || typeof rule.showOnCalendar === 'boolean'));
+  }
+
+  /** Existing completion/worklog references preserve the identity of an old occurrence after a rule change. */
+  function isKnownRecurringOccurrence(item: WorkItem, occurrenceDate: string): boolean {
+    if (!item.recurrence || !isValidCalendarDate(occurrenceDate)) return false;
+    return getRecurringTaskOccurrences(item.recurrence, occurrenceDate, occurrenceDate).length > 0 ||
+      (item.recurringCompletions ?? []).some((entry) => entry.occurrenceDate === occurrenceDate) ||
+      worklogs.value.some((entry) => entry.itemId === item.id && entry.recurringOccurrenceDate === occurrenceDate);
+  }
+
+  function createRecurringTask(input: {
+    title: string;
+    projectId?: string;
+    ownerId?: string;
+    frequency: 'weekly' | 'monthly';
+    startDate: string;
+    until?: string;
+    showOnCalendar?: boolean;
+  }): WorkItem | null {
+    if (!ensureWorkspaceWritable()) return null;
+    const rule: RecurringTaskRule = {
+      frequency: input.frequency,
+      startDate: input.startDate,
+      ...(input.until ? { until: input.until } : {}),
+      ...(input.showOnCalendar !== undefined ? { showOnCalendar: input.showOnCalendar } : {}),
+    };
+    if (!validRecurringRule(rule) || (rule.until && rule.until < rule.startDate)) {
+      pushToast('请填写有效的周期开始日期和结束日期', 'warn');
+      return null;
+    }
+    const item = createWorkItem({
+      title: input.title,
+      type: '任务',
+      projectId: input.projectId ?? '',
+      ownerId: input.ownerId,
+      openInInspector: false,
+    });
+    if (!item) return null;
+    // Work with the reactive store instance; createWorkItem schedules its save asynchronously.
+    const storedItem = workItems.value.find((entry) => entry.id === item.id)!;
+    storedItem.recurrence = rule;
+    storedItem.recurringCompletions = [];
+    storedItem.pinned = false;
+    persist();
+    return storedItem;
+  }
+
+  function updateRecurringTask(itemId: string, patch: Partial<RecurringTaskRule>): boolean {
+    if (!ensureWorkspaceWritable()) return false;
+    const item = workItems.value.find((entry) => entry.id === itemId);
+    if (!item?.recurrence) return false;
+    const next: RecurringTaskRule = { ...item.recurrence, ...patch };
+    if (!next.until) delete next.until;
+    if (!validRecurringRule(next)) {
+      pushToast('请填写有效的周期规则和日期', 'warn');
+      return false;
+    }
+    // An end before start represents stopping a series that has not started yet.
+    item.recurrence = next;
+    persist();
+    return true;
+  }
+
+  function recordRecurringCompletion(itemId: string, occurrenceDate: string, completedAt?: string, note?: string): boolean {
+    if (!ensureWorkspaceWritable()) return false;
+    const item = workItems.value.find((entry) => entry.id === itemId);
+    if (!item || !isKnownRecurringOccurrence(item, occurrenceDate)) {
+      pushToast('所选周期日期无效', 'warn');
+      return false;
+    }
+    const actual = completedAt?.trim() || new Date().toISOString();
+    const timePart = /^(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
+    if (!isValidCalendarDate(actual.slice(0, 10)) || !timePart.test(actual.slice(10)) || !Number.isFinite(Date.parse(actual))) {
+      pushToast('请填写有效的实际完成时间', 'warn');
+      return false;
+    }
+    if (!Array.isArray(item.recurringCompletions)) item.recurringCompletions = [];
+    const existing = item.recurringCompletions.find((entry) => entry.occurrenceDate === occurrenceDate);
+    if (existing) {
+      existing.completedAt = actual;
+      if (note !== undefined) {
+        if (note.trim()) existing.note = note.trim();
+        else delete existing.note;
+      }
+    } else {
+      item.recurringCompletions.push({
+        id: `RC-${occurrenceDate}`,
+        occurrenceDate,
+        completedAt: actual,
+        ...(note?.trim() ? { note: note.trim() } : {}),
+      });
+    }
+    persist();
+    return true;
+  }
+
   function updateProjectRootPath(projectId: string, rootPath: string): void {
     if (!ensureWorkspaceWritable()) return;
     const proj = getProject(projectId);
@@ -4235,6 +4756,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ensureWorkspaceWritable()) return false;
     const item = workItems.value.find((w) => w.id === itemId);
     if (!item) return false;
+    if (item.recurrence && targetType !== '任务') return false;
     if (item.type === targetType) return true;
     if (targetType === '任务') {
       const children = getDirectChildItems(workItems.value, itemId);
@@ -5064,7 +5586,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   function updateWorkItemStatus(itemId: string, nextStatus: WorkItemStatus): void {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
-    if (!item) return;
+    if (!item || item.recurrence) return;
     if (nextStatus === '已终止') {
       terminatingItemId.value = itemId;
       return;
@@ -5094,7 +5616,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   function confirmTerminateWorkItem(itemId: string, reason: string): void {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
-    if (!item) return;
+    if (!item || item.recurrence) return;
     const today = todayStr();
     item.status = '已终止';
     item.completedAt = undefined;
@@ -5118,12 +5640,12 @@ export const usePmBookStore = defineStore('pmbook', () => {
     itemId: string,
     text: string,
     options?: { attachmentFileIds?: string[]; actor?: string; date?: string }
-  ): void {
-    if (!ensureWorkspaceWritable()) return;
+  ): boolean {
+    if (!ensureWorkspaceWritable()) return false;
     const item = workItems.value.find((w) => w.id === itemId);
     const cleanText = text.trim();
     const attachmentFileIds = (options?.attachmentFileIds ?? []).filter(Boolean);
-    if (!item || (!cleanText && attachmentFileIds.length === 0)) return;
+    if (!item || (!cleanText && attachmentFileIds.length === 0)) return false;
     const actDate = options?.date && isStrictYmd(options.date) ? options.date.trim() : todayStr();
     const actActor = options?.actor?.trim() || getPerson('U-ME').name;
     const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
@@ -5165,6 +5687,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     markNonWorklogMove(item, actDate);
     persist();
     pushToast('已追加推进记录', 'success');
+    return true;
   }
 
   function appendWorkItemProgress(itemId: string, text: string): void {
@@ -5199,8 +5722,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
     return result.trim();
   }
 
-  function addSignal(raw: string, projectId: string, mentions: string[]): void {
-    if (!ensureWorkspaceWritable()) return;
+  function addSignal(raw: string, projectId: string, mentions: string[]): SignalCapture | null {
+    if (!ensureWorkspaceWritable()) return null;
     const now = new Date();
     const stamp = `${todayStr()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const signalId = allocateId('SIG', signals.value.map((s) => s.id));
@@ -5209,7 +5732,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       ...mentions,
       ...extractMentionedPersonIds(raw, people.value.filter((p) => !p.archived)),
     ])).filter((id) => people.value.some((p) => p.id === id && !p.archived));
-    signals.value.unshift({
+    const signal: SignalCapture = {
       id: signalId,
       createdAt: stamp,
       projectId,
@@ -5217,9 +5740,105 @@ export const usePmBookStore = defineStore('pmbook', () => {
       mentions: personIds,
       sourceHint: '全局速记 (⌃Space)',
       aiSuggestion: projectId ? '已识别归属项目，可在收件箱一键转为正式事项或选择已有事项并入。' : '建议稍后归类到具体项目。',
-    });
+    };
+    signals.value.unshift(signal);
     persist();
     pushToast('已存入信息收件箱（待梳理）', 'info');
+    return signal;
+  }
+
+  /** Update an unpersisted quick-capture signal in place when retrying after a failed save. */
+  function updatePendingSignal(signalId: string, raw: string, projectId: string, mentions: string[]): SignalCapture | null {
+    if (!ensureWorkspaceWritable()) return null;
+    const sig = signals.value.find((s) => s.id === signalId);
+    if (!sig) return null;
+    registerTemporaryMentions(raw);
+    const personIds = Array.from(new Set([
+      ...mentions,
+      ...extractMentionedPersonIds(raw, people.value.filter((p) => !p.archived)),
+    ])).filter((id) => people.value.some((p) => p.id === id && !p.archived));
+    sig.raw = raw;
+    sig.projectId = projectId;
+    sig.mentions = personIds;
+    sig.aiSuggestion = projectId ? '已识别归属项目，可在收件箱一键转为正式事项或选择已有事项并入。' : '建议稍后归类到具体项目。';
+    persist();
+    return sig;
+  }
+
+  /** Update an unpersisted quick-capture work item in place when retrying after a failed save. */
+  function updatePendingQuickCaptureItem(
+    itemId: string,
+    input: {
+      title: string;
+      summary: string;
+      type: CanonicalWorkItemType;
+      projectId: string;
+      dueDate: string;
+      contractId: string;
+      contractModuleId: string;
+      contractScope?: ContractScope;
+      rawText: string;
+      sourceLabel: string;
+    }
+  ): WorkItem | null {
+    if (!ensureWorkspaceWritable()) return null;
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) return null;
+    const cleanDue = input.dueDate.trim();
+    if (cleanDue && !isValidCalendarDate(cleanDue)) {
+      pushToast('请填写有效的截止日期', 'warn');
+      return null;
+    }
+    const item = workItems.value.find((w) => w.id === itemId);
+    if (!item) return null;
+    item.participantIds = [];
+    updateWorkItem(itemId, {
+      title: cleanTitle,
+      summary: input.summary,
+      type: input.type,
+      projectId: input.projectId,
+      dueDate: cleanDue,
+      contractId: input.contractId,
+      contractModuleId: input.contractModuleId,
+      contractScope: input.contractScope ?? '',
+    });
+    if (!input.contractModuleId && !input.contractId) {
+      delete item.attributionMode;
+    }
+    if (item.sources.length > 0) {
+      item.sources[0] = { type: '手工记录', refId: '', label: input.sourceLabel, quote: input.rawText };
+    }
+    if (item.activities[0]?.kind === 'created') {
+      item.activities[0].text = `新建${item.type}。`;
+    }
+    persist();
+    return item;
+  }
+
+  /** Discard an unpersisted quick-capture record if the user switches capture mode before retry succeeds. */
+  function discardPendingQuickCapture(kind: 'signal' | 'item', id: string): boolean {
+    if (!ensureWorkspaceWritable()) return false;
+    if (kind === 'signal') {
+      const idx = signals.value.findIndex((s) => s.id === id);
+      if (idx < 0) return false;
+      signals.value.splice(idx, 1);
+      mentionTodos.value = mentionTodos.value.filter((t) => !(t.sourceKind === 'signal' && t.sourceRefId === id));
+      persist();
+      return true;
+    }
+    const idx = workItems.value.findIndex((w) => w.id === id);
+    if (idx < 0) return false;
+    const hasLinks =
+      workItems.value.some((w) => w.parentId === id) ||
+      worklogs.value.some((wl) => wl.itemId === id) ||
+      files.value.some((f) => f.linkedItems.includes(id)) ||
+      meetings.value.some((m) => (m.candidates ?? []).some((c) => c.targetItemId === id));
+    if (hasLinks) return false;
+    workItems.value.splice(idx, 1);
+    mentionTodos.value = mentionTodos.value.filter((t) => !(t.sourceKind === 'item_body' && t.sourceRefId === id));
+    if (inspector.value?.type === 'item' && inspector.value.id === id) inspector.value = null;
+    persist();
+    return true;
   }
 
   function convertSignalToWorkItem(
@@ -5240,18 +5859,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
       openInspector('item', existingItem.id);
       return existingItem;
     }
-    const sourceTitle = sig.raw.replace(/#\S+/g, '').trim() || sig.raw.trim();
-    const cleanTitle = truncateMentionTitle(sourceTitle, 48) || '收件箱事项';
+    const { title: cleanTitle, summary } = splitQuickCapture(sig.raw);
     const extractedMentions = extractMentionedPersonIds(sig.raw, people.value.filter((p) => !p.archived));
     const mergedMentions = Array.from(new Set([...(sig.mentions ?? []), ...extractedMentions])).filter(Boolean);
     const resolvedType: CanonicalWorkItemType = targetType === '需求' ? '需求' : '任务';
     const item = createWorkItem({
-      title: cleanTitle,
+      title: cleanTitle || '收件箱事项',
       type: resolvedType,
       projectId: sig.projectId || '',
       ownerId: 'U-ME',
       status: '待确认',
-      summary: sig.raw,
+      summary,
       sources: [{ type: '手工记录', refId: sig.id, label: `信息收件箱 · ${sig.createdAt}`, quote: sig.raw }],
       skipItemBodyMentions: true,
     });
@@ -5850,6 +6468,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       attachmentFileIds?: string[];
       meetingId?: string;
       meetingOccurrenceDate?: string;
+      recurringOccurrenceDate?: string;
     }
   ): Worklog {
     if (!ensureWorkspaceWritable()) return null as unknown as Worklog;
@@ -5867,6 +6486,18 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const linkedMeeting = extra?.meetingId ? meetings.value.find((meeting) => meeting.id === extra.meetingId) : undefined;
     if ((itemId && !linkedItemForProj) || (extra?.meetingId && !linkedMeeting) || Boolean(itemId) === Boolean(extra?.meetingId)) {
       pushToast('请选择一条已有需求、任务或会议作为工作记录的关联对象', 'warn');
+      return null as unknown as Worklog;
+    }
+    if (linkedMeeting?.cancelledOccurrence) {
+      pushToast('该会议场次已取消，请先恢复后再新增工时', 'warn');
+      return null as unknown as Worklog;
+    }
+    if (linkedItemForProj?.recurrence && !extra?.recurringOccurrenceDate) {
+      pushToast('请选择周期任务的具体日期', 'warn');
+      return null as unknown as Worklog;
+    }
+    if (extra?.recurringOccurrenceDate && (!linkedItemForProj || !isKnownRecurringOccurrence(linkedItemForProj, extra.recurringOccurrenceDate))) {
+      pushToast('所选周期任务日期无效', 'warn');
       return null as unknown as Worklog;
     }
     if (linkedMeeting?.recurrence && !extra?.meetingOccurrenceDate) {
@@ -5941,6 +6572,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       recorderId: 'U-ME',
       projectId: effectiveProjectId,
       itemId,
+      ...(extra?.recurringOccurrenceDate ? { recurringOccurrenceDate: extra.recurringOccurrenceDate } : {}),
       ...(linkedMeeting ? { meetingId: linkedMeeting.id, meetingTitle: linkedMeeting.title } : {}),
       ...(linkedMeeting && (extra?.meetingOccurrenceDate || linkedMeeting.occurrenceDate) ? { meetingOccurrenceDate: extra?.meetingOccurrenceDate || linkedMeeting.occurrenceDate } : {}),
       ...(linkedMeeting && meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value) ? { meetingActualDate: meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value) } : {}),
@@ -5960,6 +6592,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
       createdBy: 'U-ME',
       source: 'manual',
     };
+    // Recording a series occurrence is an explicit action, so it becomes a
+    // real meeting record regardless of which worklog entry point was used.
+    if (linkedMeeting?.recurrence && extra?.meetingOccurrenceDate && occurrenceDisplayDate &&
+        !materializeMeetingOccurrence(linkedMeeting.id, extra.meetingOccurrenceDate, occurrenceDisplayDate)) {
+      pushToast('未能登记该会议场次，工作记录未保存', 'warn');
+      return null as unknown as Worklog;
+    }
     worklogs.value.unshift(wl);
     registerTemporaryMentions(cleanNote);
     addMentionParticipants(linkedItemForProj, extractMentionedPersonIds(cleanNote, people.value));
@@ -6008,6 +6647,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
           kind: 'progress',
           text: `${hrsTag}${wl.note}`,
           worklogId: wl.id,
+          ...(wl.recurringOccurrenceDate ? { recurringOccurrenceDate: wl.recurringOccurrenceDate } : {}),
           ...(attachmentFileIds.length > 0 ? { attachmentFileIds } : {}),
           ...(mentions.length > 0 ? { mentions } : {}),
         });
@@ -6081,6 +6721,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       itemId?: string;
       meetingId?: string;
       meetingOccurrenceDate?: string;
+      recurringOccurrenceDate?: string;
       attributionMode?: WorklogAttributionMode;
       contractId?: string;
       contractModuleId?: string;
@@ -6100,9 +6741,25 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const targetChanged = nextItemId !== wl.itemId || nextMeetingId !== (wl.meetingId ?? '');
     const nextItem = workItems.value.find((item) => item.id === nextItemId);
     const nextMeeting = meetings.value.find((meeting) => meeting.id === nextMeetingId);
+    const nextRecurringOccurrence = patch.recurringOccurrenceDate !== undefined
+      ? patch.recurringOccurrenceDate || undefined
+      : targetChanged ? undefined : wl.recurringOccurrenceDate;
     if ((nextItemId && nextMeetingId) || (targetChanged && !nextItemId && !nextMeetingId && (wl.itemId || wl.meetingId)) ||
         (targetChanged && ((nextItemId && !nextItem) || (nextMeetingId && !nextMeeting)))) {
       pushToast('请选择一个有效的需求、任务或会议', 'warn');
+      return false;
+    }
+    if (nextMeeting?.cancelledOccurrence && (targetChanged || patch.meetingOccurrenceDate !== undefined)) {
+      pushToast('该会议场次已取消，请先恢复后再关联工时', 'warn');
+      return false;
+    }
+    if (nextItem?.recurrence && (targetChanged || patch.recurringOccurrenceDate !== undefined) && !nextRecurringOccurrence) {
+      pushToast('请选择周期任务的具体日期', 'warn');
+      return false;
+    }
+    if ((targetChanged || patch.recurringOccurrenceDate !== undefined) && nextRecurringOccurrence &&
+        (!nextItem || !isKnownRecurringOccurrence(nextItem, nextRecurringOccurrence))) {
+      pushToast('所选周期任务日期无效', 'warn');
       return false;
     }
     const nextProjectId = patch.projectId !== undefined ? patch.projectId : (targetChanged ? (nextItem?.projectId || nextMeeting?.projectId || '') : wl.projectId);
@@ -6132,6 +6789,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
       pushToast('请填写有效日期、工作内容，以及留空或 0 至 24 之间的工时', 'warn');
       return false;
     }
+    if (nextMeeting?.recurrence && patch.meetingOccurrenceDate) {
+      const displayDate = nextMeeting.recurrence.exceptions?.[patch.meetingOccurrenceDate] ?? patch.meetingOccurrenceDate;
+      if (!displayDate || !materializeMeetingOccurrence(nextMeeting.id, patch.meetingOccurrenceDate, displayDate)) {
+        pushToast('未能登记该会议场次，工作记录未修改', 'warn');
+        return false;
+      }
+    }
     const oldProjId = wl.projectId;
     const oldItemId = wl.itemId;
     const oldDate = wl.date;
@@ -6141,11 +6805,14 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (projectChanged || patch.projectId !== undefined) wl.projectId = nextProjectId;
     if (targetChanged) {
       wl.itemId = nextItemId;
+      delete wl.itemTitle;
+      wl.recurringOccurrenceDate = nextRecurringOccurrence;
       wl.meetingId = nextMeetingId || undefined;
       wl.meetingTitle = nextMeeting?.title;
       wl.meetingOccurrenceDate = nextMeeting?.occurrenceDate;
       wl.meetingActualDate = nextMeeting ? meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value) : undefined;
     }
+    if (patch.recurringOccurrenceDate !== undefined) wl.recurringOccurrenceDate = nextRecurringOccurrence;
     if (patch.meetingOccurrenceDate !== undefined) wl.meetingOccurrenceDate = patch.meetingOccurrenceDate || undefined;
     if (patch.meetingOccurrenceDate !== undefined && nextMeeting) wl.meetingActualDate = meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value);
     if (!wl.projectId && wl.itemId) {
@@ -6278,6 +6945,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
           linkedAct.date = wl.date;
           linkedAct.actor = syncedActor;
           linkedAct.text = syncedText;
+          if (wl.recurringOccurrenceDate) linkedAct.recurringOccurrenceDate = wl.recurringOccurrenceDate;
+          else delete linkedAct.recurringOccurrenceDate;
           const extraFileIds = (patch.attachmentFileIds ?? []).filter(Boolean);
           if (extraFileIds.length > 0) {
             const mergedIds = Array.from(new Set([...(linkedAct.attachmentFileIds ?? []), ...extraFileIds]));
@@ -6348,6 +7017,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
             kind: 'progress',
             text: syncedText,
             worklogId: wl.id,
+            ...(wl.recurringOccurrenceDate ? { recurringOccurrenceDate: wl.recurringOccurrenceDate } : {}),
             ...(combinedAttIds.length > 0 ? { attachmentFileIds: combinedAttIds } : {}),
             ...(mentions.length > 0 ? { mentions } : {}),
           });
@@ -6418,6 +7088,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       projectId: l.projectId,
       projectName: l.projectId ? getProject(l.projectId)?.name ?? l.projectId : '日常跨项目协调',
       itemId: l.itemId,
+      ...(l.itemTitle ? { itemTitle: l.itemTitle } : {}),
       hours: l.hours,
       ...(l.workCategory ? { workCategory: l.workCategory } : {}),
       ...(l.entryType ? { entryType: l.entryType } : {}),
@@ -6442,7 +7113,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       ...(entries.length
         ? entries.map((e) => {
             const hrs = e.hours !== null ? `${e.hours.toFixed(1)}h` : '待补工时';
-            const ref = e.itemId ? ` [${e.itemId}]` : '';
+            const ref = e.itemId ? ` [${e.itemId}]` : e.itemTitle ? ` [已删除事项·${e.itemTitle}]` : '';
             return `- [${e.date}] ${e.personName} · ${e.projectName}${ref}（${hrs}）：${e.note}`;
           })
         : ['- 该周期暂无已登记记录']),
@@ -6873,6 +7544,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
     if (!item) return;
+
     // Remove from any previous clause linkage
     for (const ct of contracts.value) {
       for (const cl of ct.clauses ?? []) {
@@ -7162,6 +7834,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
     if (!item) return;
+    if (item.recurrence && patch.type !== undefined && patch.type !== '任务') return;
 
     if (patch.parentId !== undefined) {
       const check = canSetWorkItemParent(workItems.value, itemId, patch.parentId);
@@ -7283,6 +7956,11 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (patch.waitingOn !== undefined) item.waitingOn = patch.waitingOn.trim() || undefined;
     if (patch.nextAction !== undefined) item.nextAction = patch.nextAction.trim() || undefined;
     if (patch.reviewAt !== undefined) item.reviewAt = patch.reviewAt.trim() || undefined;
+    // A deliberate change to the attribution replaces the frozen inheritance
+    // boundary; moving the item or editing only its scope keeps it intact.
+    if (patch.attributionMode !== undefined || patch.contractId !== undefined || patch.contractModuleId !== undefined) {
+      delete item.attributionBoundary;
+    }
     if (patch.attributionMode === 'unassigned') {
       item.attributionMode = 'unassigned';
       item.contractId = '';
@@ -7700,6 +8378,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       projectId: wl.projectId,
       projectName: wl.projectId ? getProject(wl.projectId)?.name ?? wl.projectId : '日常跨项目协调',
       itemId: wl.itemId,
+      ...(wl.itemTitle ? { itemTitle: wl.itemTitle } : {}),
       hours: wl.hours,
       ...(wl.workCategory ? { workCategory: wl.workCategory } : {}),
       ...(wl.entryType ? { entryType: wl.entryType } : {}),
@@ -7789,6 +8468,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     newProjectModalOpen,
     terminatingItemId,
     selectedMeetingId,
+    meetingOccurrencePreview,
     selectedNoteId,
     selectedContractId,
     storagePath,
@@ -7805,12 +8485,14 @@ export const usePmBookStore = defineStore('pmbook', () => {
     workspaceRollup,
     computeScopedRollup,
     pinnedProjects,
+    recommendedProjects,
     unreadNotificationCount,
     meetingLeftoverCount,
     brokenFileCount,
     hydrate,
     retrySyncOrHydrate,
     flushPendingPersistence,
+    hasUnsavedLocalChanges,
     enterSampleWorkspace,
     exitSampleWorkspace,
     supplementSampleTimeline,
@@ -7834,6 +8516,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     pushToast,
     markAllNotificationsRead,
     clearNotifications,
+    onQuickCreateIdRemap,
     navigate,
     openInNewTab,
     selectTab,
@@ -7862,6 +8545,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
     toggleWorkItemRelatedProject,
     createMeeting,
     openMeetingOccurrence,
+    materializeMeetingOccurrence,
+    actOnMeetingOccurrence,
     updateMeeting,
     addTemporaryMeetingAttendee,
     deleteMeeting,
@@ -7930,8 +8615,14 @@ export const usePmBookStore = defineStore('pmbook', () => {
     trashFileAndUnlink,
     syncProjectFilesFromDisk,
     togglePinProject,
+    togglePinWorkItem,
+    prepareWorkItemDeletion,
+    deleteWorkItem,
     updateProjectRootPath,
     createWorkItem,
+    createRecurringTask,
+    updateRecurringTask,
+    recordRecurringCompletion,
     quickCreateWorkItem,
     setWorkItemParent,
     convertWorkItemType,
@@ -7946,6 +8637,9 @@ export const usePmBookStore = defineStore('pmbook', () => {
     appendWorkItemProgress,
     toggleWorkItemAction,
     addSignal,
+    updatePendingSignal,
+    updatePendingQuickCaptureItem,
+    discardPendingQuickCapture,
     convertSignalToWorkItem,
     promoteSignalToWorkItem,
     appendSignalToExistingItem,

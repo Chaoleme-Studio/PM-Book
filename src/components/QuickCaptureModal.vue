@@ -2,11 +2,12 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { clearFormDraft, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { temporaryMentionsInText } from '@/utils/mentions';
+import { splitQuickCapture } from '@/utils/quickCapture';
 import { extractMentionedPersonIds } from '@/utils/v2Migration';
-import type { CanonicalWorkItemType, Person, Project } from '@/types/pmbook';
+import type { CanonicalWorkItemType, Meeting, Person, Project, SignalCapture, WorkItem } from '@/types/pmbook';
 
 type CaptureMode = 'signal' | CanonicalWorkItemType;
 
@@ -18,6 +19,8 @@ interface QuickCaptureDraft {
   selectedModuleId: string;
 }
 
+type TaggedQuickCaptureRecord = (SignalCapture | WorkItem | Meeting) & { __quickCaptureToken?: string };
+
 const QUICK_CAPTURE_DRAFT_KEY = 'quick-capture';
 
 const store = usePmBookStore();
@@ -28,28 +31,70 @@ const mode = ref<CaptureMode>('signal');
 const dueDate = ref<string>('');
 const selectedModuleId = ref<string>('');
 const textareaRef = ref<{ focus: () => void } | null>(null);
+const submitting = ref(false);
+let captureSession = 0;
+let captureTokenCounter = 0;
+let pendingSubmission: {
+  namespace: string;
+  token: string;
+  kind: 'signal' | 'item';
+  recordId: string;
+  draft: QuickCaptureDraft;
+  session: number;
+} | null = null;
+let captureNamespace = getActiveDraftNamespace();
+let restoringDraft = false;
+
+function nextCaptureToken(): string {
+  captureTokenCounter += 1;
+  return `qc-${Date.now()}-${captureTokenCounter}`;
+}
+
+function findPendingCaptureRecord(pending: NonNullable<typeof pendingSubmission>): SignalCapture | WorkItem | undefined {
+  if (pending.kind === 'signal') {
+    return (
+      store.signals.find((s) => (s as TaggedQuickCaptureRecord).__quickCaptureToken === pending.token) ??
+      store.signals.find((s) => s.id === pending.recordId)
+    );
+  }
+  return (
+    store.workItems.find((w) => (w as TaggedQuickCaptureRecord).__quickCaptureToken === pending.token) ??
+    store.workItems.find((w) => w.id === pending.recordId)
+  );
+}
+
+function restoreCaptureDraft(): void {
+  restoringDraft = true;
+  try {
+    const draft = loadFormDraft<QuickCaptureDraft>(QUICK_CAPTURE_DRAFT_KEY);
+    if (draft && (draft.rawText || draft.dueDate || draft.selectedModuleId)) {
+      rawText.value = draft.rawText ?? '';
+      selectedProjectId.value = draft.selectedProjectId ?? store.activeTab.projectId ?? '';
+      mode.value = draft.mode === '需求' || draft.mode === '任务' || draft.mode === 'signal' ? draft.mode : 'signal';
+      dueDate.value = draft.dueDate ?? '';
+      selectedModuleId.value = draft.selectedModuleId ?? '';
+    } else {
+      rawText.value = '';
+      selectedProjectId.value = store.activeTab.projectId ?? '';
+      mode.value = 'signal';
+      dueDate.value = '';
+      selectedModuleId.value = '';
+    }
+  } finally {
+    restoringDraft = false;
+  }
+}
 
 watch(
   () => store.quickCaptureOpen,
   async (open) => {
     if (open) {
-      const draft = loadFormDraft<QuickCaptureDraft>(QUICK_CAPTURE_DRAFT_KEY);
-      if (draft && (draft.rawText || draft.dueDate || draft.selectedModuleId)) {
-        rawText.value = draft.rawText ?? '';
-        selectedProjectId.value = draft.selectedProjectId ?? store.activeTab.projectId ?? '';
-        mode.value =
-          draft.mode === '需求' || draft.mode === '任务' || draft.mode === 'signal'
-            ? draft.mode
-            : 'signal';
-        dueDate.value = draft.dueDate ?? '';
-        selectedModuleId.value = draft.selectedModuleId ?? '';
-      } else {
-        rawText.value = '';
-        selectedProjectId.value = store.activeTab.projectId ?? '';
-        mode.value = 'signal';
-        dueDate.value = '';
-        selectedModuleId.value = '';
+      captureSession += 1;
+      captureNamespace = getActiveDraftNamespace();
+      if (pendingSubmission && (!store.hasUnsavedLocalChanges() || pendingSubmission.namespace !== captureNamespace)) {
+        pendingSubmission = null;
       }
+      restoreCaptureDraft();
       await nextTick();
       textareaRef.value?.focus();
     }
@@ -61,7 +106,7 @@ const isDirty = computed<boolean>(() =>
 );
 
 watch([rawText, selectedProjectId, mode, dueDate, selectedModuleId], () => {
-  if (!store.quickCaptureOpen) return;
+  if (!store.quickCaptureOpen || restoringDraft || captureNamespace !== getActiveDraftNamespace()) return;
   if (isDirty.value) {
     saveFormDraft<QuickCaptureDraft>(QUICK_CAPTURE_DRAFT_KEY, {
       rawText: rawText.value,
@@ -73,6 +118,15 @@ watch([rawText, selectedProjectId, mode, dueDate, selectedModuleId], () => {
   } else {
     clearFormDraft(QUICK_CAPTURE_DRAFT_KEY);
   }
+}, { flush: 'sync' });
+
+watch(() => store.workspaceTransitionLabel, (label, previous) => {
+  if (label || !previous || !store.quickCaptureOpen) return;
+  const nextNamespace = getActiveDraftNamespace();
+  if (nextNamespace === captureNamespace) return;
+  captureNamespace = nextNamespace;
+  captureSession += 1;
+  restoreCaptureDraft();
 });
 
 const detectedHashStrings = computed<string[]>(() => {
@@ -167,6 +221,7 @@ function forceClose(): void {
 }
 
 function requestClose(): void {
+  if (submitting.value) return;
   guardDirtyFormClose({
     isDirty: isDirty.value,
     openConfirmDialog: store.openConfirmDialog,
@@ -175,33 +230,120 @@ function requestClose(): void {
 }
 
 function resetAndCloseAfterSubmit(): void {
-  clearFormDraft(QUICK_CAPTURE_DRAFT_KEY);
-  rawText.value = '';
-  dueDate.value = '';
-  selectedModuleId.value = '';
-  forceClose();
+  restoringDraft = true;
+  try {
+    clearFormDraft(QUICK_CAPTURE_DRAFT_KEY);
+    rawText.value = '';
+    dueDate.value = '';
+    selectedModuleId.value = '';
+    forceClose();
+  } finally {
+    restoringDraft = false;
+  }
 }
 
-function submitToInbox(): void {
-  const text = rawText.value.trim();
-  if (!text) return;
-  const mentions = parsedMentions.value.map((p) => p.id);
-  store.addSignal(text, selectedProjectId.value, mentions);
-  resetAndCloseAfterSubmit();
+function currentDraft(): QuickCaptureDraft {
+  return {
+    rawText: rawText.value,
+    selectedProjectId: selectedProjectId.value,
+    mode: mode.value,
+    dueDate: dueDate.value,
+    selectedModuleId: selectedModuleId.value,
+  };
 }
 
-function submitDirectWorkItem(): void {
+async function finishSubmission(pending: NonNullable<typeof pendingSubmission>): Promise<void> {
+  submitting.value = true;
+  try {
+    const saved = await store.flushPendingPersistence();
+    if (!saved) {
+      store.pushToast('保存未成功，速记内容已保留；请检查存储后重试', 'error');
+      return;
+    }
+    if (pendingSubmission === pending) pendingSubmission = null;
+    if (getActiveDraftNamespace() !== pending.namespace || !store.quickCaptureOpen || captureSession !== pending.session) return;
+    if (JSON.stringify(currentDraft()) !== JSON.stringify(pending.draft)) {
+      store.pushToast('上一条速记已保存，继续编辑的内容已保留', 'info');
+      return;
+    }
+    resetAndCloseAfterSubmit();
+  } catch {
+    store.pushToast('保存未成功，速记内容已保留；请检查存储后重试', 'error');
+  } finally {
+    submitting.value = false;
+  }
+}
+
+function submitCapture(asSignal: boolean): void {
+  if (submitting.value) return;
+  const namespace = getActiveDraftNamespace();
   const text = rawText.value.trim();
+  const targetKind: 'signal' | 'item' = asSignal ? 'signal' : 'item';
+  const nextDraft = currentDraft();
+  const pending = pendingSubmission && pendingSubmission.namespace === namespace ? pendingSubmission : null;
+  const existing = pending ? findPendingCaptureRecord(pending) : undefined;
+
+  if (pending && existing) {
+    if (!text) return;
+    if (pending.kind === targetKind && JSON.stringify(nextDraft) === JSON.stringify(pending.draft)) {
+      // Exact retry of the existing unpersisted save, without creating a duplicate.
+      pending.session = captureSession;
+      void finishSubmission(pending);
+      return;
+    }
+    if (pending.kind === targetKind) {
+      let updated: SignalCapture | WorkItem | null;
+      if (asSignal) {
+        updated = store.updatePendingSignal(existing.id, text, selectedProjectId.value, parsedMentions.value.map((p) => p.id));
+      } else {
+        const { title, summary } = splitQuickCapture(text);
+        const itemType: CanonicalWorkItemType = mode.value === '需求' ? '需求' : '任务';
+        const modLookup = selectedModuleId.value
+          ? findContractAndModule(store.contracts, undefined, selectedModuleId.value)
+          : { contract: null, module: null, moduleAncestors: [] };
+        updated = store.updatePendingQuickCaptureItem(existing.id, {
+          title,
+          summary,
+          type: itemType,
+          projectId: selectedProjectId.value || modLookup.contract?.projectId || '',
+          dueDate: dueDate.value.trim(),
+          contractId: modLookup.contract?.id ?? '',
+          contractModuleId: modLookup.module?.id ?? '',
+          contractScope: modLookup.module?.scope,
+          rawText: text,
+          sourceLabel: `速记 · ${store.currentDate}`,
+        });
+      }
+      if (!updated) return;
+      pending.recordId = updated.id;
+      pending.draft = nextDraft;
+      pending.session = captureSession;
+      void finishSubmission(pending);
+      return;
+    }
+    if (!store.discardPendingQuickCapture(pending.kind, existing.id)) return;
+  }
+
+  pendingSubmission = null;
   if (!text) return;
-  const cleanTitle = text.replace(/#\S+/g, '').replace(/@\S+/g, '').trim() || text;
+  const token = nextCaptureToken();
+  if (asSignal) {
+    const created = store.addSignal(text, selectedProjectId.value, parsedMentions.value.map((p) => p.id));
+    if (!created) return;
+    (created as TaggedQuickCaptureRecord).__quickCaptureToken = token;
+    pendingSubmission = { namespace, token, kind: 'signal', recordId: created.id, draft: nextDraft, session: captureSession };
+    void finishSubmission(pendingSubmission);
+    return;
+  }
+  const { title, summary } = splitQuickCapture(text);
   const itemType: CanonicalWorkItemType = mode.value === '需求' ? '需求' : '任务';
   const ownerId = defaultDirectOwner.value.id || 'U-ME';
   const modLookup = selectedModuleId.value
     ? findContractAndModule(store.contracts, undefined, selectedModuleId.value)
     : { contract: null, module: null, moduleAncestors: [] };
 
-  store.createWorkItem({
-    title: cleanTitle,
+  const created = store.createWorkItem({
+    title,
     type: itemType,
     projectId: selectedProjectId.value || modLookup.contract?.projectId || '',
     ownerId,
@@ -209,10 +351,17 @@ function submitDirectWorkItem(): void {
     contractId: modLookup.contract?.id || undefined,
     contractModuleId: modLookup.module?.id || undefined,
     contractScope: modLookup.module?.scope,
-    summary: text,
+    summary,
+    sources: [{ type: '手工记录', refId: '', label: `速记 · ${store.currentDate}`, quote: text }],
   });
-  resetAndCloseAfterSubmit();
+  if (!created) return;
+  (created as TaggedQuickCaptureRecord).__quickCaptureToken = token;
+  pendingSubmission = { namespace, token, kind: 'item', recordId: created.id, draft: nextDraft, session: captureSession };
+  void finishSubmission(pendingSubmission);
 }
+
+function submitToInbox(): void { submitCapture(true); }
+function submitDirectWorkItem(): void { submitCapture(false); }
 
 function handleEnter(event: KeyboardEvent): void {
   if (event.metaKey || event.ctrlKey) {
@@ -249,7 +398,7 @@ function handlePrimaryClick(): void {
         <span class="qc-title">⚡ 随手记 · 先记录事实，再结构化</span>
         <span class="qc-hint">
           支持输入 <code>@姓名</code>（转为任务时加入参与人）、<code>#项目名</code> ·
-          <kbd>Enter</kbd> 入收件箱 / <kbd>⌘Enter</kbd> 直接建任务
+          <kbd>Enter</kbd> 提交 · <kbd>Shift+Enter</kbd> 换行 · 首行标题、后续为摘要
         </span>
       </div>
 
@@ -334,10 +483,10 @@ function handlePrimaryClick(): void {
           <button
             type="button"
             class="btn-primary"
-            :disabled="!rawText.trim()"
+            :disabled="submitting || !rawText.trim()"
             @click="handlePrimaryClick"
           >
-            {{ mode === 'signal' ? '存入收件箱' : `创建${mode}` }}
+            {{ submitting ? '正在保存…' : mode === 'signal' ? '存入收件箱' : `创建${mode}` }}
           </button>
         </div>
       </div>

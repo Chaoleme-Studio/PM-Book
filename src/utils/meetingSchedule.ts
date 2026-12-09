@@ -4,6 +4,8 @@ export interface MeetingOccurrence {
   /** The original date is stable even when an occurrence is moved. */
   key: string;
   date: string;
+  /** Present only for calendar display; cancelled occurrences are not valid worklog targets. */
+  cancelled?: boolean;
 }
 
 function dateNumber(value: string): number | null {
@@ -60,7 +62,7 @@ function dateString(value: number): string {
 }
 
 /** Expand only the requested window; calendar dates use UTC arithmetic to avoid DST shifts. */
-export function meetingOccurrences(meeting: Meeting, from: string, to: string): MeetingOccurrence[] {
+function expandMeetingOccurrences(meeting: Meeting, from: string, to: string, includeCancelled: boolean): MeetingOccurrence[] {
   const start = meeting.date.slice(0, 10);
   const startMs = dateNumber(start);
   const fromMs = dateNumber(from);
@@ -107,8 +109,18 @@ export function meetingOccurrences(meeting: Meeting, from: string, to: string): 
   }
   return [...originalDates].flatMap((key) => {
     const exception = rule.exceptions?.[key];
-    if (exception === null) return [];
+    if (exception === null) return includeCancelled && key >= from && key <= to ? [{ key, date: key, cancelled: true }] : [];
     const date = exception || key;
     return dateNumber(date) !== null && date >= from && date <= to ? [{ key, date }] : [];
   }).sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
+}
+
+/** Valid, non-cancelled occurrences for worklog validation and normal selection. */
+export function meetingOccurrences(meeting: Meeting, from: string, to: string): MeetingOccurrence[] {
+  return expandMeetingOccurrences(meeting, from, to, false);
+}
+
+/** Calendar-only expansion, including cancelled occurrences in grey. */
+export function meetingCalendarOccurrences(meeting: Meeting, from: string, to: string): MeetingOccurrence[] {
+  return expandMeetingOccurrences(meeting, from, to, true);
 }

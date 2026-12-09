@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 export const DB_FILENAME = 'pmbook.db';
@@ -298,6 +299,7 @@ const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }
 
 const APPENDABLE_SUBARRAY_KEYS = new Set([
   'activities',
+  'recurringCompletions',
   'sources',
   'actions',
   'assignments',
@@ -328,6 +330,11 @@ function subItemKey(field: string, item: unknown): string {
   const rec = item as Record<string, unknown>;
   if (field === 'activities' && typeof rec.worklogId === 'string' && rec.worklogId) {
     return `wl:${rec.worklogId}`;
+  }
+  // A completion belongs to an occurrence, even if another client used a
+  // different ID. Different occurrence dates must never collapse by ID.
+  if (field === 'recurringCompletions' && typeof rec.occurrenceDate === 'string' && rec.occurrenceDate) {
+    return `occ:${rec.occurrenceDate}`;
   }
   if (typeof rec.id === 'string' && rec.id) return `id:${rec.id}`;
   if (field === 'activities') {
@@ -449,6 +456,30 @@ const DERIVED_CACHE_FIELDS: Record<string, Set<string>> = {
   projects: new Set(['usedDays']),
 };
 
+function isRecurringDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+function isStoppedRecurringWindow(rule: Record<string, unknown>): boolean {
+  return isRecurringDate(rule.startDate) && isRecurringDate(rule.until) && rule.until < rule.startDate;
+}
+
+/** A finite end newly set or moved earlier is an explicit restriction on the series. */
+function isShortenedRecurringEnd(rule: Record<string, unknown>, base: Record<string, unknown>): boolean {
+  if (!isRecurringDate(rule.until)) return false;
+  if (base.until === undefined || base.until === null || base.until === '') return true;
+  return isRecurringDate(base.until) && rule.until < base.until;
+}
+
+const RECURRING_SCHEDULE_FIELDS = ['frequency', 'startDate', 'until'] as const;
+
+function recurringSchedule(rule: Record<string, unknown>): string {
+  // Missing, null and empty end dates are all equivalent to no limit.
+  return stableJson([rule.frequency, rule.startDate, rule.until || null]);
+}
+
 function mergeRecordFields(
   collectionKey: string,
   recordId: string,
@@ -475,6 +506,45 @@ function mergeRecordFields(
         mergedRule.exceptions = mergeRecordFields(collectionKey, `${recordId}.exceptions`,
           (baseRule.exceptions ?? {}) as Record<string, unknown>, (nextRule.exceptions ?? {}) as Record<string, unknown>,
           (currRule.exceptions ?? {}) as Record<string, unknown>, conflicts);
+      }
+      merged[k] = mergedRule;
+    } else if (collectionKey === 'workItems' && k === 'recurrence' && desktopChanged && cliChanged &&
+        baseObj[k] && nextObj[k] && currObj[k] &&
+        typeof baseObj[k] === 'object' && typeof nextObj[k] === 'object' && typeof currObj[k] === 'object') {
+      const baseRule = baseObj[k] as Record<string, unknown>;
+      const nextRule = nextObj[k] as Record<string, unknown>;
+      const currRule = currObj[k] as Record<string, unknown>;
+      const withoutSchedule = (rule: Record<string, unknown>) => Object.fromEntries(
+        Object.entries(rule).filter(([field]) => !(RECURRING_SCHEDULE_FIELDS as readonly string[]).includes(field))
+      );
+      const mergedRule = mergeRecordFields(collectionKey, `${recordId}.recurrence`,
+        withoutSchedule(baseRule), withoutSchedule(nextRule), withoutSchedule(currRule), conflicts);
+      const baseSchedule = recurringSchedule(baseRule);
+      const nextSchedule = recurringSchedule(nextRule);
+      const currSchedule = recurringSchedule(currRule);
+      const desktopChangedSchedule = nextSchedule !== baseSchedule;
+      const cliChangedSchedule = currSchedule !== baseSchedule;
+      let chosenRule = desktopChangedSchedule ? nextRule : currRule;
+      if (desktopChangedSchedule && cliChangedSchedule && nextSchedule !== currSchedule) {
+        // The frequency and date bounds describe one schedule. Never invent a
+        // combination neither client chose; retain both versions for recovery.
+        conflicts.push({ collection: collectionKey, id: recordId, field: 'recurrence', desktopValue: nextRule, cliValue: currRule });
+        // Preserve an explicit stop before the first occurrence. Otherwise an
+        // end newly set or shortened takes priority over a concurrent change
+        // that would extend or remove it. If both ends shorten, keep the earlier.
+        const desktopStopped = isStoppedRecurringWindow(nextRule);
+        const cliStopped = isStoppedRecurringWindow(currRule);
+        if (cliStopped && !desktopStopped) {
+          chosenRule = currRule;
+        } else if (!desktopStopped && !cliStopped) {
+          const desktopShortened = isShortenedRecurringEnd(nextRule, baseRule);
+          const cliShortened = isShortenedRecurringEnd(currRule, baseRule);
+          if (cliShortened && (!desktopShortened || String(currRule.until) < String(nextRule.until))) chosenRule = currRule;
+        }
+      }
+      for (const field of RECURRING_SCHEDULE_FIELDS) {
+        if (chosenRule[field] === undefined) delete mergedRule[field];
+        else mergedRule[field] = chosenRule[field];
       }
       merged[k] = mergedRule;
     } else if (APPENDABLE_SUBARRAY_KEYS.has(k) && desktopChanged && cliChanged) {
@@ -581,7 +651,7 @@ function remapDesktopCloneReferences(
 
   if (personMap.size > 0) {
     const fields: Record<string, string[]> = {
-      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'notesHtml', 'transcriptSnippet', 'candidates'],
+      workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'summary', 'notesHtml', 'transcriptSnippet', 'candidates'],
       notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
     };
     for (const [collection, names] of Object.entries(fields)) {
@@ -1312,6 +1382,8 @@ export function mergeWorkspacesThreeWay(
       }
       existingWlActIds.add(wlId);
       if (typeof wl.date === 'string' && wl.date) act.date = wl.date;
+      if (typeof wl.recurringOccurrenceDate === 'string' && wl.recurringOccurrenceDate) act.recurringOccurrenceDate = wl.recurringOccurrenceDate;
+      else delete act.recurringOccurrenceDate;
       const hrsTag = typeof wl.hours === 'number' && wl.hours > 0 ? `[工时 ${wl.hours}h] ` : '[工作记录] ';
       if (typeof wl.note === 'string') act.text = `${hrsTag}${wl.note}`;
       keptActs.push(act);
@@ -1339,6 +1411,7 @@ export function mergeWorkspacesThreeWay(
           ...ca,
           date: typeof wl.date === 'string' && wl.date ? wl.date : ca.date,
           text: typeof wl.note === 'string' ? `${hrsTag}${wl.note}` : ca.text,
+          recurringOccurrenceDate: typeof wl.recurringOccurrenceDate === 'string' && wl.recurringOccurrenceDate ? wl.recurringOccurrenceDate : undefined,
         });
         existingWlActIds.add(wlId);
       }
@@ -1490,7 +1563,7 @@ export function saveWorkspaceSafe(
             .map((c) => {
               const cliFull = typeof c.cliValue === 'string' ? c.cliValue : JSON.stringify(c.cliValue);
               const deskFull = typeof c.desktopValue === 'string' ? c.desktopValue : JSON.stringify(c.desktopValue);
-              return `${c.id}.${c.field}（CLI原值：${cliFull} ｜ 桌面端保留值：${deskFull}）`;
+              return `${c.id}.${c.field}（CLI 值：${cliFull} ｜ 桌面值：${deskFull}）`;
             })
             .join('；');
           notifs.unshift({
@@ -1498,7 +1571,7 @@ export function saveWorkspaceSafe(
             level: 'warn',
             timestamp: nowLocal,
             read: false,
-            message: `检测到 ${conflicts.length} 处同字段并发冲突（已保留桌面端修改，CLI 原值留痕如下）：${detailText}`,
+            message: `检测到 ${conflicts.length} 处并发冲突，已记录双方版本，请检查合并结果：${detailText}`,
           });
           finalData.notifications = notifs.slice(0, 150);
         }
@@ -1529,6 +1602,63 @@ export function saveWorkspaceSafe(
     } catch {
       // Ignore secondary ROLLBACK failure when transaction already ended
     }
+    throw error;
+  }
+}
+
+/**
+ * Deletes an item and its selected dependencies as one revision-checked
+ * transaction. Never touch the filesystem: file records and originals remain.
+ */
+export interface DeleteWorkItemRequest {
+  sampleMode?: boolean;
+  itemId: string;
+  expectedWorkspaceUid: string;
+  expectedRevision: number;
+  deleteChildren: boolean;
+  deleteWorklogs: boolean;
+}
+
+export interface DeleteWorkItemResult {
+  revision: number;
+  workspaceUid: string;
+  data: Record<string, unknown>;
+  deletedItemIds: string[];
+  deletedWorklogIds: string[];
+}
+
+export function deleteWorkItemAtomic(db: DatabaseSync, request: DeleteWorkItemRequest): DeleteWorkItemResult {
+  if (!request || typeof request.itemId !== 'string' || !request.itemId.trim() ||
+      typeof request.expectedWorkspaceUid !== 'string' || !request.expectedWorkspaceUid.trim() ||
+      !Number.isSafeInteger(request.expectedRevision) || typeof request.deleteChildren !== 'boolean' ||
+      typeof request.deleteWorklogs !== 'boolean') throw new Error('删除请求缺少有效的工作区版本或处理选项');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    assertDatabaseNotRetired(db);
+    const currentUid = (getMeta(db, 'workspace_uid') || '').trim();
+    const currentRevision = getDbRevision(db);
+    if (currentUid !== request.expectedWorkspaceUid || currentRevision !== request.expectedRevision) {
+      throw new Error('工作区在确认后已发生变化，未执行删除，请刷新后重新确认');
+    }
+    const data = readWorkspaceFromDb(db);
+    if (!data) throw new Error('工作区尚未初始化，未执行删除');
+    // The same pure transformation is used by the bundled and standalone CLI.
+    const helper = createRequire(__filename)(path.join(__dirname, '..', '..', 'scripts', 'work-item-deletion.cjs')) as {
+      deleteWorkItemFromWorkspace(data: Record<string, unknown>, itemId: string, options: { deleteChildren: boolean; deleteWorklogs: boolean }): {
+        data: Record<string, unknown>; deletedItemIds: string[]; deletedWorklogIds: string[];
+      };
+    };
+    const result = helper.deleteWorkItemFromWorkspace(data, request.itemId, request);
+    writeWorkspaceTablesInTx(db, result.data);
+    const revision = currentRevision + 1;
+    setMeta(db, 'revision', String(revision));
+    const snapshot = readWorkspaceFromDb(db);
+    if (!snapshot) throw new Error('删除后无法验证工作区快照，已回滚');
+    db.exec('COMMIT');
+    return { revision, workspaceUid: currentUid, data: snapshot,
+      deletedItemIds: result.deletedItemIds, deletedWorklogIds: result.deletedWorklogIds };
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* keep original error */ }
     throw error;
   }
 }

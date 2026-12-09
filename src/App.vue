@@ -17,6 +17,7 @@ import NewProjectModal from '@/components/NewProjectModal.vue';
 import TerminationDialog from '@/components/TerminationDialog.vue';
 import ConfirmModal from '@/components/ConfirmModal.vue';
 import ToastStack from '@/components/ToastStack.vue';
+import MeetingOccurrencePreview from '@/components/MeetingOccurrencePreview.vue';
 
 import CockpitView from '@/views/CockpitView.vue';
 import ProjectsView from '@/views/ProjectsView.vue';
@@ -226,6 +227,7 @@ onUnmounted(() => {
     <CommandPaletteModal />
     <NewProjectModal />
     <TerminationDialog />
+    <MeetingOccurrencePreview />
     <ConfirmModal />
 
     <!-- Toast Container -->

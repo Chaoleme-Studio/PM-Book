@@ -2,11 +2,14 @@
 import { computed, ref, watch } from 'vue';
 import MentionText from '@/components/MentionText.vue';
 import MentionEditor from '@/components/MentionEditor.vue';
+import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
+import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { Bell, CalendarClock, Check, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { formatLocalDate, parseLocalDate } from '@/utils/week';
 import { isPlannedWorklog } from '@/utils/itemActivity';
-import { meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
 import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import type { Meeting, MentionTodo, WorkItem, Worklog } from '@/types/pmbook';
 
@@ -14,7 +17,7 @@ type CalendarMode = 'day' | 'week' | 'month' | 'year';
 
 interface CalendarSpanEvent {
   id: string;
-  kind: 'holiday' | 'workday' | 'item' | 'due' | 'followup' | 'milestone' | 'meeting' | 'worklog';
+  kind: 'holiday' | 'workday' | 'item' | 'recurring' | 'due' | 'followup' | 'milestone' | 'meeting' | 'worklog';
   title: string;
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD (inclusive)
@@ -22,6 +25,7 @@ interface CalendarSpanEvent {
   targetType?: 'item' | 'meeting' | 'milestone' | 'worklog';
   targetId?: string;
   occurrenceDate?: string;
+  cancelled?: boolean;
   priority: number;  // lower = placed higher in week lanes
 }
 
@@ -70,11 +74,13 @@ const personFilter = ref<string>('U-ME');
 const includeInactiveOrExternal = ref<boolean>(false);
 const projectFilter = ref<string>(store.scopedProject?.id ?? '');
 const showItems = ref<boolean>(true);
+const showRecurringModal = ref(false);
 
 // Quick daily log composer
 const quickProjectId = ref<string>(store.scopedProject?.id ?? '');
 const quickItemId = ref<string>('');
 const quickMeetingId = ref<string>('');
+const quickRecurringOccurrenceDate = ref('');
 const quickHours = ref<string | number>('');
 const quickNote = ref<string>('');
 
@@ -88,6 +94,7 @@ const createDueDate = ref('');
 const createFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const createUntil = ref('');
 const createTime = ref('');
+const createSummary = ref('');
 const createParents = computed(() => store.workItems.filter((item) => item.type === '需求' && (!createProjectId.value || item.projectId === createProjectId.value || item.relatedProjectIds.includes(createProjectId.value))));
 const createModules = computed(() => store.contracts.filter((contract) => !createProjectId.value || contract.projectId === createProjectId.value).flatMap((contract) =>
   flattenHierarchyTree(contract.modules ?? [], (module) => module.name).map(({ node, depth }) => ({ id: node.id, label: `${contract.name} · ${'—'.repeat(depth)}${node.name}` }))));
@@ -106,22 +113,25 @@ function startCreate(kind: 'meeting' | '需求' | '任务'): void {
   createFrequency.value = '';
   createUntil.value = '';
   createTime.value = '';
+  createSummary.value = '';
 }
 function submitCreate(): void {
   if (!createTitle.value.trim()) return;
   if (createKind.value === 'meeting') {
-    const created = store.createMeeting({ projectId: createProjectId.value, title: createTitle.value, date: createTime.value ? `${selectedDate.value} ${createTime.value}` : selectedDate.value,
+    const created = store.createMeeting({ projectId: createProjectId.value, title: createTitle.value, date: createTime.value ? `${selectedDate.value} ${createTime.value}` : selectedDate.value, summary: createSummary.value,
       ...(createFrequency.value ? { recurrence: { frequency: createFrequency.value, ...(createUntil.value ? { until: createUntil.value } : {}) } } : {}) });
     if (!created) return;
   } else if (createKind.value === '需求' || createKind.value === '任务') {
     const contract = createModuleId.value ? findContractAndModule(store.contracts, undefined, createModuleId.value).contract : null;
     const created = store.createWorkItem({ title: createTitle.value, type: createKind.value, projectId: createProjectId.value,
       parentId: createParentId.value || null, contractId: contract?.id, contractModuleId: createModuleId.value || undefined,
-      dueDate: createDueDate.value || undefined, startDate: selectedDate.value, endDate: createEndDate.value, openInInspector: false });
+      dueDate: createDueDate.value || undefined, startDate: selectedDate.value, endDate: createEndDate.value,
+      summary: createSummary.value, openInInspector: false });
     if (!created) return;
   } else return;
   createKind.value = '';
   createTitle.value = '';
+  createSummary.value = '';
 }
 
 const selectablePeople = computed(() =>
@@ -302,6 +312,7 @@ const hoursByDate = computed<Record<string, number>>(() => {
 // Scheduled WorkItems (explicit startDate <= endDate only)
 const scheduledItems = computed<WorkItem[]>(() =>
   store.workItems.filter((w) => {
+    if (w.recurrence) return false;
     if (w.status === '已终止') return false;
     if (!matchesProject(w.projectId, w.relatedProjectIds)) return false;
     if (!matchesPersonForItem(w)) return false;
@@ -309,24 +320,49 @@ const scheduledItems = computed<WorkItem[]>(() =>
   })
 );
 
-interface CalendarMeeting { meeting: Meeting; date: string; occurrenceDate?: string }
+interface CalendarRecurringTask { item: WorkItem; date: string }
+function recurringTaskEntries(from: string, to: string, onlyOnGrid = false): CalendarRecurringTask[] {
+  return store.workItems.flatMap((item) => {
+    if (!item.recurrence || (onlyOnGrid && !item.recurrence.showOnCalendar)) return [];
+    if (!matchesProject(item.projectId, item.relatedProjectIds) || !matchesPersonForItem(item)) return [];
+    return getRecurringTaskOccurrences(item.recurrence, from, to).map((date) => ({ item, date }));
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.item.title.localeCompare(b.item.title));
+}
+const recurringWeekStart = computed(() => mondayOfWeek(selectedDate.value));
+const recurringWeekEnd = computed(() => addDays(recurringWeekStart.value, 6));
+const recurringWeekEntries = computed(() => recurringTaskEntries(recurringWeekStart.value, recurringWeekEnd.value));
+const calendarRecurringEntries = computed(() => {
+  const dt = parseLocalDate(anchorDate.value) ?? new Date();
+  if (mode.value === 'day') return recurringTaskEntries(anchorDate.value, anchorDate.value, true);
+  if (mode.value === 'week') {
+    const start = mondayOfWeek(anchorDate.value);
+    return recurringTaskEntries(start, addDays(start, 6), true);
+  }
+  if (mode.value === 'year') return recurringTaskEntries(`${dt.getFullYear()}-01-01`, `${dt.getFullYear()}-12-31`, true);
+  const first = formatLocalDate(new Date(dt.getFullYear(), dt.getMonth(), 1));
+  const last = formatLocalDate(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
+  return recurringTaskEntries(mondayOfWeek(first), addDays(mondayOfWeek(last), 6), true);
+});
+const calendarRecurringDates = computed(() => new Set(calendarRecurringEntries.value.map((entry) => entry.date)));
+
+interface CalendarMeeting { meeting: Meeting; date: string; occurrenceDate?: string; cancelled?: boolean }
 function meetingEntries(from: string, to: string): CalendarMeeting[] {
   const materialized = new Set(store.meetings.filter((meeting) => meeting.seriesId && meeting.occurrenceDate)
     .map((meeting) => `${meeting.seriesId}|${meeting.occurrenceDate}`));
   const entries: CalendarMeeting[] = [];
   for (const meeting of store.meetings) {
-    if (meeting.cancelledOccurrence || meeting.cancelledSeries) continue;
+    if (meeting.cancelledSeries) continue;
     if (!matchesProject(meeting.projectId, meeting.relatedProjectIds ?? [])) continue;
     if (personFilter.value === 'ALL'
       ? !includeInactiveOrExternal.value && meeting.attendees.length > 0 && !meeting.attendees.some((id) => visiblePersonIds.value.has(id))
       : !meeting.attendees.includes(personFilter.value)) continue;
     if (meeting.recurrence) {
-      for (const occurrence of meetingOccurrences(meeting, from, to)) {
-        if (!materialized.has(`${meeting.id}|${occurrence.key}`)) entries.push({ meeting, date: occurrence.date, occurrenceDate: occurrence.key });
+      for (const occurrence of meetingCalendarOccurrences(meeting, from, to)) {
+        if (!materialized.has(`${meeting.id}|${occurrence.key}`)) entries.push({ meeting, date: occurrence.date, occurrenceDate: occurrence.key, cancelled: occurrence.cancelled });
       }
     } else {
       const date = meeting.date.slice(0, 10);
-      if (isYmd(date) && date >= from && date <= to) entries.push({ meeting, date });
+      if (isYmd(date) && date >= from && date <= to) entries.push({ meeting, date, cancelled: Boolean(meeting.cancelledOccurrence) });
     }
   }
   return entries;
@@ -343,6 +379,8 @@ const calendarMeetings = computed(() => {
   const last = formatLocalDate(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
   return meetingEntries(mondayOfWeek(first), addDays(mondayOfWeek(last), 6));
 });
+const calendarMeetingDates = computed(() => new Set(calendarMeetings.value.filter((entry) => !entry.cancelled).map((entry) => entry.date)));
+const calendarCancelledMeetingDates = computed(() => new Set(calendarMeetings.value.filter((entry) => entry.cancelled).map((entry) => entry.date)));
 
 // Build unified CalendarSpanEvent list: Holidays + Scheduled Multi-Day WorkItems + V2 Single-Day DueDate + Follow-up Reminders + Milestones + Meetings + Daily Worklog Bars
 const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
@@ -371,6 +409,7 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
 
   // 1b. V2 single-day dueDate bars for active items without cross-day startDate+endDate span
   for (const w of store.workItems) {
+    if (w.recurrence) continue;
     if (w.status === '已终止' || w.status === '已完成') continue;
     if (!matchesProject(w.projectId, w.relatedProjectIds)) continue;
     if (!matchesPersonForItem(w)) continue;
@@ -391,6 +430,7 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
 
   // 2. Follow-up reminders (single-day bar on nextFollowUpAt, never treated as item end date)
   for (const w of store.workItems) {
+    if (w.recurrence) continue;
     if (w.status === '已终止' || w.status === '已完成') continue;
     if (!matchesProject(w.projectId, w.relatedProjectIds)) continue;
     if (!matchesPersonForItem(w)) continue;
@@ -405,6 +445,14 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
       targetType: 'item',
       targetId: w.id,
       priority: 3,
+    });
+  }
+
+  for (const { item, date } of calendarRecurringEntries.value) {
+    const proj = store.getProject(item.projectId);
+    list.push({
+      id: `REC-${item.id}-${date}`, kind: 'recurring', title: `周期 · ${item.title}`,
+      startDate: date, endDate: date, color: proj?.color, targetType: 'item', targetId: item.id, priority: 3,
     });
   }
 
@@ -433,16 +481,17 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
   }
 
   // 4. Meetings (materialized occurrences replace their generated instance)
-  for (const { meeting: m, date: d, occurrenceDate } of calendarMeetings.value) {
+  for (const { meeting: m, date: d, occurrenceDate, cancelled } of calendarMeetings.value) {
     list.push({
       id: `MTG-${m.id}-${occurrenceDate || d}`,
       kind: 'meeting',
-      title: `会议 · ${m.title}`,
+      title: `${cancelled ? '已取消 · ' : '会议 · '}${m.title}`,
       startDate: d,
       endDate: d,
       targetType: 'meeting',
       targetId: m.id,
       occurrenceDate,
+      cancelled,
       priority: 4,
     });
   }
@@ -629,6 +678,7 @@ const selectedDayDueItems = computed<WorkItem[]>(() => {
   const d = selectedDate.value;
   return store.workItems.filter(
     (w) =>
+      !w.recurrence &&
       w.status !== '已终止' &&
       w.status !== '已完成' &&
       matchesProject(w.projectId, w.relatedProjectIds) &&
@@ -668,6 +718,7 @@ const selectedDayFollowups = computed<WorkItem[]>(() => {
   const d = selectedDate.value;
   return store.workItems.filter(
     (w) =>
+      !w.recurrence &&
       w.status !== '已终止' &&
       w.status !== '已完成' &&
       matchesProject(w.projectId, w.relatedProjectIds) &&
@@ -692,6 +743,7 @@ const selectedDayHours = computed(() =>
 );
 const selectedDayPlannedHours = computed(() => selectedDayWorklogs.value.filter(isPlannedWorklog).reduce((sum, log) => sum + (log.hours ?? 0), 0));
 const selectedDayHoliday = computed(() => store.getHolidayRule(selectedDate.value));
+const selectedDayHasRecurring = computed(() => recurringWeekEntries.value.some((entry) => entry.date === selectedDate.value));
 const selectedDayEmpty = computed(
   () =>
     selectedDayItems.value.length === 0 &&
@@ -711,11 +763,11 @@ const quickSelectableItems = computed<WorkItem[]>(() => {
 });
 
 const quickActiveSelectableItems = computed<WorkItem[]>(() =>
-  quickSelectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+  quickSelectableItems.value.filter((w) => Boolean(w.recurrence) || (w.status !== '已完成' && w.status !== '已终止'))
 );
 
 const quickClosedSelectableItems = computed<WorkItem[]>(() =>
-  quickSelectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+  quickSelectableItems.value.filter((w) => !w.recurrence && (w.status === '已完成' || w.status === '已终止'))
 );
 
 watch(quickProjectId, () => {
@@ -737,6 +789,7 @@ const quickTarget = computed({
 });
 
 watch(quickItemId, (iid) => {
+  quickRecurringOccurrenceDate.value = '';
   if (iid && !quickProjectId.value) {
     const linked = store.workItems.find((w) => w.id === iid);
     if (linked?.projectId) {
@@ -745,11 +798,15 @@ watch(quickItemId, (iid) => {
   }
 });
 
+const quickRecurringItem = computed(() => store.workItems.find((item) => item.id === quickItemId.value && item.recurrence));
+
 function handleBarClick(ev: CalendarSpanEvent): void {
   if (ev.targetType === 'item' && ev.targetId) {
     store.openInspector('item', ev.targetId);
   } else if (ev.targetType === 'meeting' && ev.targetId) {
-    if (ev.occurrenceDate) store.openMeetingOccurrence(ev.targetId, ev.occurrenceDate, ev.startDate);
+    const meeting = store.meetings.find((entry) => entry.id === ev.targetId);
+    if (ev.cancelled && meeting?.seriesId && meeting.occurrenceDate) store.openMeetingOccurrence(meeting.seriesId, meeting.occurrenceDate, ev.startDate);
+    else if (ev.occurrenceDate) store.openMeetingOccurrence(ev.targetId, ev.occurrenceDate, ev.startDate);
     else store.openMeeting(ev.targetId);
   } else if (ev.targetType === 'milestone') {
     store.navigate('milestones');
@@ -778,10 +835,20 @@ function barStyle(bar: PlacedTrackBar): Record<string, string> {
     gridColumn: `${bar.startCol} / span ${bar.span}`,
     gridRow: `${bar.lane}`,
   };
-  if (bar.event.kind === 'item' && bar.event.color) {
+  if (bar.event.cancelled) {
+    style.backgroundColor = 'var(--bg-surface-2)';
+    style.color = 'var(--text-muted)';
+    style.borderColor = 'var(--border-hairline)';
+    return style;
+  }
+  if ((bar.event.kind === 'item' || bar.event.kind === 'recurring') && bar.event.color) {
     style.backgroundColor = `${bar.event.color}1F`;
     style.color = bar.event.color;
     style.borderColor = `${bar.event.color}40`;
+  } else if (bar.event.kind === 'recurring') {
+    style.backgroundColor = 'var(--accent-soft)';
+    style.color = 'var(--accent)';
+    style.borderColor = 'rgba(59, 91, 219, 0.28)';
   } else if (bar.event.kind === 'due') {
     const isOverdue = bar.event.startDate < today.value;
     style.backgroundColor = isOverdue ? 'var(--danger-soft)' : 'var(--accent-soft)';
@@ -818,6 +885,10 @@ function submitQuickLog(): void {
     store.pushToast('所选日期不是该系列的有效场次，请选择当日会议或其他关联对象', 'warn');
     return;
   }
+  if (quickRecurringItem.value && !quickRecurringOccurrenceDate.value) {
+    store.pushToast('请选择周期任务的期次', 'warn');
+    return;
+  }
   const added = store.addWorklog(
     effectiveProjId,
     quickItemId.value,
@@ -826,7 +897,10 @@ function submitQuickLog(): void {
     selectedDate.value,
     targetPersonId,
     true,
-    meeting ? { meetingId: meeting.id, ...(occurrence ? { meetingOccurrenceDate: occurrence.key } : {}) } : undefined
+    {
+      ...(meeting ? { meetingId: meeting.id, ...(occurrence ? { meetingOccurrenceDate: occurrence.key } : {}) } : {}),
+      ...(quickRecurringItem.value ? { recurringOccurrenceDate: quickRecurringOccurrenceDate.value } : {}),
+    }
   );
   if (!added) return;
   quickNote.value = '';
@@ -1120,8 +1194,8 @@ function openYearDay(ymd: string): void {
                   v-else
                   class="mini-cal-day"
                   :class="{ today: c.isToday }"
-                  :style="
-                    !c.isToday && c.hours > 0
+                  :style="{
+                    ...(!c.isToday && c.hours > 0
                       ? {
                           background:
                             c.hours > store.hoursPerDay
@@ -1137,9 +1211,11 @@ function openYearDay(ymd: string): void {
                                 : 'var(--accent)',
                           fontWeight: 600,
                         }
-                      : undefined
-                  "
-                  :title="c.hours > 0 ? `${c.date} · ${c.hours.toFixed(1)}h` : c.date"
+                      : {}),
+                    ...(calendarRecurringDates.has(c.date) ? { boxShadow: 'inset 0 -2px 0 var(--accent)' } : {}),
+                    ...(calendarMeetingDates.has(c.date) ? { outline: '1px solid var(--violet)' } : calendarCancelledMeetingDates.has(c.date) ? { outline: '1px solid var(--text-muted)' } : {}),
+                  }"
+                  :title="`${c.date}${c.hours > 0 ? ` · ${c.hours.toFixed(1)}h` : ''}${calendarRecurringDates.has(c.date) ? ' · 有周期任务' : ''}${calendarMeetingDates.has(c.date) ? ' · 有会议' : ''}${calendarCancelledMeetingDates.has(c.date) ? ' · 有已取消会议' : ''}`"
                   @click="openYearDay(c.date)"
                 >
                   {{ c.day }}
@@ -1163,6 +1239,23 @@ function openYearDay(ymd: string): void {
         style="min-width: 0"
         :style="mode === 'month' || mode === 'week' ? { marginBottom: 0 } : undefined"
       >
+        <section class="panel-body padded" aria-label="本周固定事项" style="padding: 10px 12px; border-bottom: 1px solid var(--border-hairline)">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px">
+            <div>
+              <strong style="font-size: 12px">本周固定事项</strong>
+              <span class="mono" style="margin-left: 6px; font-size: 10.5px; color: var(--text-muted)">{{ recurringWeekStart.slice(5) }} ~ {{ recurringWeekEnd.slice(5) }}</span>
+            </div>
+            <button type="button" class="text-btn" @click="showRecurringModal = true">+ 周期任务</button>
+          </div>
+          <div v-if="recurringWeekEntries.length" class="source-chip-list">
+            <button v-for="entry in recurringWeekEntries" :key="`${entry.item.id}-${entry.date}`" type="button" class="source-row" style="width: 100%; text-align: left; cursor: pointer; gap: 7px" @click="store.openInspector('item', entry.item.id)">
+              <span class="mono" style="color: var(--accent); flex-shrink: 0">{{ entry.date.slice(5) }}</span>
+              <span style="min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ entry.item.title }}</span>
+              <span v-if="entry.item.recurringCompletions?.some((completion) => completion.occurrenceDate === entry.date)" style="font-size: 10px; color: var(--text-muted); flex-shrink: 0">有完成记录</span>
+            </button>
+          </div>
+          <div v-else style="font-size: 11.5px; color: var(--text-muted)">本周没有固定事项</div>
+        </section>
         <div class="panel-head" style="flex-wrap: wrap; gap: 6px; padding: 9px 12px">
           <div class="panel-title">
             <span class="mono">{{ selectedDate }}</span>
@@ -1201,11 +1294,13 @@ function openYearDay(ymd: string): void {
               <option value="">合同功能模块：不指定</option>
               <option v-for="module in createModules" :key="module.id" :value="module.id">{{ module.label }}</option>
             </select>
+            <MentionEditor v-model="createSummary" class="mini-input" :rows="2" aria-label="事项摘要（可选）" placeholder="摘要与背景说明（可选）" />
             <label>排期结束 <input v-model="createEndDate" type="date" class="mini-input" :min="selectedDate" required /></label>
             <label>截止日期（可选） <input v-model="createDueDate" type="date" class="mini-input" /></label>
           </template>
           <template v-else>
             <label>开始时间（可选） <input v-model="createTime" type="time" class="mini-input" aria-label="会议开始时间（可选）" /></label>
+            <MentionEditor v-model="createSummary" class="mini-input" :rows="2" aria-label="会议摘要（可选）" placeholder="会前背景、议题或提醒（可选）" />
             <select v-model="createFrequency" class="mini-select" aria-label="会议重复频率">
               <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
             </select>
@@ -1250,9 +1345,9 @@ function openYearDay(ymd: string): void {
           </div>
           <select v-model="quickTarget" class="mini-select" style="width: 100%; min-width: 0" aria-label="关联事项或会议">
             <option value="">请选择需求、任务或会议</option>
-            <optgroup v-if="quickActiveSelectableItems.length > 0" label="活跃事项">
+            <optgroup v-if="quickActiveSelectableItems.length > 0" label="需求、任务与周期任务">
               <option v-for="w in quickActiveSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.title }}
+                {{ w.id }} · {{ w.recurrence ? '[周期任务] ' : '' }}{{ w.title }}
               </option>
             </optgroup>
             <optgroup v-if="quickSelectableMeetings.length" label="会议">
@@ -1267,6 +1362,7 @@ function openYearDay(ymd: string): void {
               </option>
             </optgroup>
           </select>
+          <RecurringOccurrenceInput v-if="quickRecurringItem" v-model="quickRecurringOccurrenceDate" :item="quickRecurringItem" :anchor-date="selectedDate" label="补录期次" />
           <div style="display: flex; gap: 6px; align-items: center">
             <div style="flex: 1; min-width: 0">
               <MentionEditor v-model="quickNote" compact rows="1" class="mini-input" placeholder="工作内容" title="支持输入 @人员" aria-label="工作内容说明" @keydown.enter.exact.prevent="submitQuickLog" />
@@ -1291,18 +1387,20 @@ function openYearDay(ymd: string): void {
                 style="cursor: pointer"
                 @click="store.openInspector('item', entry.item.id)"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
                   <span
                     class="cal-span-dot"
+                    style="margin-top: 5px"
                     :style="{ background: store.getProject(entry.item.projectId)?.color || 'var(--accent)' }"
                   />
-                  <div style="min-width: 0; flex: 1">
-                    <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; color: var(--text-primary)">
+                  <div style="min-width: 0; flex: 1; overflow-wrap: anywhere">
+                    <div style="font-weight: 550; color: var(--text-primary)">
                       {{ entry.item.title }}
                     </div>
                     <div class="mono" style="font-size: 10.5px; color: var(--text-muted)">
                       {{ entry.item.id }} · {{ entry.startDate }} ~ {{ entry.endDate }}
                     </div>
+                    <div v-if="entry.item.summary" class="followup-summary"><MentionText :text="entry.item.summary" /></div>
                   </div>
                 </div>
                 <span class="pill slate" style="font-size: 10px; flex-shrink: 0">{{ entry.item.status }}</span>
@@ -1326,15 +1424,17 @@ function openYearDay(ymd: string): void {
                 }"
                 @click="store.openInspector('item', w.id)"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
                   <CalendarClock
                     :size="12"
+                    style="margin-top: 2px"
                     :style="{ color: selectedDate < today ? 'var(--danger)' : 'var(--accent)', flexShrink: 0 }"
                   />
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary)">
+                  <div style="min-width: 0; color: var(--text-primary); overflow-wrap: anywhere">
                     <span class="mono" style="font-size: 10.5px; color: var(--text-muted); margin-right: 4px">{{ w.id }}</span>
                     {{ w.title }}
-                  </span>
+                    <div v-if="w.summary" class="followup-summary"><MentionText :text="w.summary" /></div>
+                  </div>
                 </div>
                 <span
                   class="pill"
@@ -1424,12 +1524,13 @@ function openYearDay(ymd: string): void {
                 style="cursor: pointer; border-color: rgba(217, 119, 6, 0.25)"
                 @click="store.openInspector('item', w.id)"
               >
-                <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
+                <div style="display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 1">
                   <Bell :size="12" style="color: var(--warn); flex-shrink: 0" />
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary)">
+                  <div style="min-width: 0; color: var(--text-primary); overflow-wrap: anywhere">
                     <span class="mono" style="font-size: 10.5px; color: var(--text-muted); margin-right: 4px">{{ w.id }}</span>
                     {{ w.title }}
-                  </span>
+                    <div v-if="w.summary" class="followup-summary"><MentionText :text="w.summary" /></div>
+                  </div>
                 </div>
                 <span class="pill warn" style="font-size: 10px; flex-shrink: 0">跟进</span>
               </div>
@@ -1462,15 +1563,16 @@ function openYearDay(ymd: string): void {
                 :key="`${entry.meeting.id}-${entry.occurrenceDate || entry.date}`"
                 class="source-row"
                 style="cursor: pointer; color: var(--violet)"
-                @click="entry.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.id, entry.occurrenceDate, entry.date) : store.openMeeting(entry.meeting.id)"
+                @click="entry.cancelled && entry.meeting.seriesId && entry.meeting.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.seriesId, entry.meeting.occurrenceDate, entry.date) : entry.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.id, entry.occurrenceDate, entry.date) : store.openMeeting(entry.meeting.id)"
               >
                 <div style="display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1">
                   <Mic :size="12" style="flex-shrink: 0" />
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                  <div style="min-width: 0; overflow-wrap: anywhere" :style="entry.cancelled ? { color: 'var(--text-muted)' } : undefined">
                     {{ entry.meeting.title }}
-                  </span>
+                    <div v-if="entry.meeting.summary" class="followup-summary"><MentionText :text="entry.meeting.summary" /></div>
+                  </div>
                 </div>
-                <span class="pill violet" style="font-size: 10px; flex-shrink: 0">会议</span>
+                <span class="pill" :class="entry.cancelled ? 'slate' : 'violet'" style="font-size: 10px; flex-shrink: 0">{{ entry.cancelled ? '已取消' : '会议' }}</span>
               </div>
             </div>
           </div>
@@ -1504,6 +1606,8 @@ function openYearDay(ymd: string): void {
                     >
                       {{ wl.itemId }}
                     </span>
+                    <span v-else-if="wl.itemTitle" class="pill slate" style="font-size: 10.5px; white-space: normal; overflow-wrap: anywhere">{{ wl.itemTitle }}（已删除）</span>
+                    <span v-if="wl.recurringOccurrenceDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">期次 {{ wl.recurringOccurrenceDate }}</span>
                     <template v-if="wl.meetingId || wl.meetingTitle">
                       <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" style="font-size: 10.5px; max-width: 100%; overflow-wrap: anywhere; text-align: left" @click="openMeetingLog(wl)">
                         会议 · {{ meetingLogInfo(wl).title }}
@@ -1538,10 +1642,23 @@ function openYearDay(ymd: string): void {
             v-if="selectedDayEmpty"
             style="text-align: center; padding: 14px 4px; font-size: 11.5px; color: var(--text-muted)"
           >
-            {{ selectedDate }} 暂无排期、跟进或工时记录，可在上方直接补录。
+            {{ selectedDate }} {{ selectedDayHasRecurring ? '固定事项见上方，暂无其他排期、跟进或工时记录' : '暂无排期、跟进或工时记录' }}，可在上方直接补录。
           </div>
         </div>
       </div>
     </div>
+    <RecurringTaskModal v-if="showRecurringModal" :initial-date="selectedDate" :default-project-id="projectFilter === 'COMMON' ? '' : projectFilter" @close="showRecurringModal = false" @created="showRecurringModal = false" />
   </div>
 </template>
+
+<style scoped>
+.followup-summary {
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+</style>

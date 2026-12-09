@@ -127,7 +127,7 @@ PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/p
 | :--- | :--- |
 | `pmbook db path [--json]` | 查看数据库路径、来源、是否存在或存在多库歧义 |
 | `pmbook projects list [--all] [--json]` | 列出活跃（或含已归档）项目及其本地根目录 |
-| `pmbook people list [--json]` | 列出共享人员池成员 |
+| `pmbook people list [--all] [--json]` | 列出共享人员池成员；默认仅活跃内部人员，`--all` 包含停用和外部成员 |
 | `pmbook people load [--all] [--json]` | 按 `hoursPerDay` 汇总本周（或全部历史）各成员已登记工时与折合人天 |
 | `pmbook items list [--project P-001] [--json]` | 查询事项台账（自动包含跨项目关联事项） |
 | `pmbook items stale [--days 14] [--json]` | 筛选非终态且超过指定天数未推进的活跃事项 |
@@ -149,20 +149,27 @@ PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/p
 | `pmbook projects create --name <名称> [--client <甲方>] [--root <目录>]` | 创建新项目（自动分配单调 `P-xxx` 编号） |
 | `pmbook people create --name <姓名> [--dept <部门>]` | 向共享人员池新增成员（自动分配 `U-xx` 编号） |
 | `pmbook items create --title <标题> [--project P-001] [--type 需求|任务] [--owner U-ME]` | 新建需求或任务并记录 CLI 来源；兼容历史类型输入 |
+| `pmbook items create --title <标题> --frequency weekly\|monthly --start YYYY-MM-DD [--until YYYY-MM-DD] [--calendar true\|false]` | 新建周期任务并在折叠组中展示；每月遇到不足的日期时按月底安排 |
+| `pmbook items update --id WI-001 [--pinned true\|false] [--frequency weekly\|monthly] [--start YYYY-MM-DD] [--until YYYY-MM-DD\|none] [--calendar true\|false]` | 设置置顶属性或修改已有周期任务的规则；普通事项可按置顶排序，周期任务始终位于周期组，结束日期可清除 |
+| `pmbook items complete --id WI-001 --occurrence YYYY-MM-DD [--completed-at <时间>] [--note <说明>]` | 为周期任务指定期次记录或更新完成事实；未记录不推断为未完成 |
 | `pmbook items update --id WI-001 [--summary <描述>] [--due YYYY-MM-DD]` | 更新事项，支持上级、合同模块、起止日期等字段 |
 | `pmbook items convert --id WI-001 --to 需求|任务` | 转换类型；需求有下级时不能转为任务 |
+| `pmbook items delete-preview --id WI-001 --json` | 查看删除影响、工作区标识与当前修订号 |
+| `pmbook items delete --id WI-001 --workspace-uid <标识> --if-revision <修订号> --children keep\|delete --worklogs keep\|delete --confirm true` | 根据预览选择保留或删除下级和工作记录；版本变化时中止，实际文件与历史报告不删除 |
 | `pmbook items progress --id <WI-001> --text <进展说明>` | 向指定事项追加推进记录并刷新 `lastMovedAt` |
 | `pmbook items status --id <WI-001> --status <状态> [--reason <终止原因>]` | 变更事项状态；转为 `已终止` 时强制要求 `--reason` |
 | `pmbook milestones create --project P-001 --title <标题> [--contract CT-001] [--module MOD-001]` | 新建整体或模块节点 |
 | `pmbook todos done --id MTD-001` | 完成一条历史个人提及待办 |
 | `pmbook reports create --title <标题> [--kind daily\|weekly\|monthly\|other] [--project P-001] [--content <文本>\|--content-file <路径>]` | 创建可继续编辑的报告 |
 | `pmbook reports update --id <报告ID> --if-version <版本> [--title <标题>] [--kind daily\|weekly\|monthly\|other] [--project P-001\|none] [--content <文本>\|--content-file <路径>] [--tags <标签>]` | 按版本修改报告，`--project none` 清除项目归属 |
-| `pmbook worklogs add --note <内容> --item WI-001 [--date YYYY-MM-DD] [--hours 2]` | 关联已有需求或任务登记；可改用 `--meeting MTG-001`，周期系列须加 `--occurrence YYYY-MM-DD` |
+| `pmbook worklogs add --note <内容> --item WI-001 [--date YYYY-MM-DD] [--hours 2]` | 关联已有需求或任务登记；可改用 `--meeting MTG-001`，周期任务和会议均须加 `--occurrence YYYY-MM-DD` |
 | `pmbook worklogs update --id <WL-001> [--item WI-001] [--meeting MTG-001] [--occurrence YYYY-MM-DD] [--hours 3] [--date YYYY-MM-DD] [--note <内容>]` | 修订或更换关联对象；历史未关联记录可继续编辑 |
-| `pmbook meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily\|weekly\|monthly] [--until YYYY-MM-DD] [--note <纪要>]` | 创建单次或周期会议，纪要和时间可留空；不指定时间时只保存日期 |
-| `pmbook meetings update --id MTG-001 [--occurrence YYYY-MM-DD] [--date YYYY-MM-DD] [--time HH:mm\|none] [--frequency daily\|weekly\|monthly\|none]` | 修改系列或指定场次；场次日期使用原始日期，`--time none` 清除时间 |
+| `pmbook meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily\|weekly\|monthly] [--until YYYY-MM-DD] [--summary <摘要>] [--note <纪要>]` | 创建单次或周期会议，摘要、纪要和时间可留空；不指定时间时只保存日期 |
+| `pmbook meetings update --id MTG-001 [--occurrence YYYY-MM-DD] [--date YYYY-MM-DD] [--time HH:mm\|none] [--frequency daily\|weekly\|monthly\|none] [--summary <摘要>]` | 修改系列或指定场次；场次日期使用原始日期，`--time none` 清除时间 |
 
 任务标题、描述、推进和关联工作记录中的 `@人员` 将人员加入同一任务，不创建个人待办。CLI 对未知的完整 `@姓名` 在保存业务记录时创建临时人员；同名歧义须使用 `@姓名(U-ID)` 明确身份。会议纪要或笔记正文未转为事项前保留提及，未明确项目的会议可保持无项目。完整参数以 `pmbook help` 为准。
+
+周期任务复用同一个任务、附件和工作记录；更改规则或结束日期不会删除已经保存的完成记录和工时。`--occurrence` 表示规则中的原始期次，历史已引用的期次仍可用于补录；工作记录日期可与期次不同。仅工时登记不会自动记录完成。日历固定事项按选中周展示，网格显示由 `--calendar` 控制。
 
 报告正文保存在 `report_snapshots` 的独立可编辑字段中，旧快照的原文、明细和引用继续保留；从周期统计创建的报告同样保存当时的来源。`reports get --json` 返回 `version`；`reports update` 持有 SQLite 写锁时校验该版本，不匹配则拒绝写入。正文参数按纯文本整体替换，不传正文时保留现有富文本。桌面端与 CLI 并发修改同一字段时，保留冲突副本并提示用户核对。
 

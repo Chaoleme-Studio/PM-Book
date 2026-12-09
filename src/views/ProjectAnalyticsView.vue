@@ -4,6 +4,7 @@ import type Highcharts from 'highcharts';
 import { ArrowLeft, ExternalLink } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isActiveWorkItem, workItemStatusLabel, workItemTypeLabel } from '@/utils/workItemDisplay';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import {
   findContractAndModule,
@@ -12,7 +13,7 @@ import {
 } from '@/utils/hierarchyRollup';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartPalette, getChartTokens, getStatusChartColor } from '@/utils/chartTheme';
-import type { Contract, ContractModule, WorkItem, WorkItemStatus, Worklog } from '@/types/pmbook';
+import type { Contract, ContractModule, WorkItem, Worklog } from '@/types/pmbook';
 
 type Perspective = 'project' | 'person';
 type RangeKey = 'day' | 'week' | 'month' | 'year' | 'all';
@@ -157,10 +158,10 @@ const summaryRows = computed(() => {
           (w) => (w.projectId || 'COMMON') === pid || w.relatedProjectIds.includes(pid)
         );
         const hours = logs.reduce((s, l) => s + (l.hours ?? 0), 0);
-        const blocked = items.filter((w) => w.status === '已阻塞').length;
-        const done = items.filter((w) => w.status === '已完成').length;
+        const blocked = items.filter((w) => !w.recurrence && w.status === '已阻塞').length;
+        const done = items.filter((w) => !w.recurrence && w.status === '已完成').length;
         const completedInRange = items.filter(
-          (w) => w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
+          (w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
         ).length;
         const openRisks = store.risks.filter(
           (r) => r.projectId === pid && r.status !== '已关闭' && r.status !== '已缓解'
@@ -202,10 +203,10 @@ const summaryRows = computed(() => {
         external: Boolean(person.external),
         hours,
         itemCount: items.length,
-        blocked: items.filter((w) => w.status === '已阻塞').length,
-        done: items.filter((w) => w.status === '已完成').length,
+        blocked: items.filter((w) => !w.recurrence && w.status === '已阻塞').length,
+        done: items.filter((w) => !w.recurrence && w.status === '已完成').length,
         completedInRange: items.filter(
-          (w) => w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
+          (w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
         ).length,
         openRisks: store.risks.filter(
           (r) => r.ownerId === person.id && r.status !== '已关闭' && r.status !== '已缓解'
@@ -251,13 +252,13 @@ watch([perspective, range, summaryRows], () => {
 });
 
 const totalHours = computed(() => globalRollup.value.totalHours);
-const blockedCount = computed(() => rangedItems.value.filter((w) => w.status === '已阻塞').length);
-const doneCount = computed(() => rangedItems.value.filter((w) => w.status === '已完成').length);
+const blockedCount = computed(() => rangedItems.value.filter((w) => !w.recurrence && w.status === '已阻塞').length);
+const doneCount = computed(() => rangedItems.value.filter((w) => !w.recurrence && w.status === '已完成').length);
 const completedInRangeCount = computed(
-  () => store.workItems.filter((w) => w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)).length
+  () => store.workItems.filter((w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)).length
 );
 const globalOpenItemsCount = computed(
-  () => store.workItems.filter((w) => w.status !== '已完成' && w.status !== '已终止').length
+  () => store.workItems.filter((w) => isActiveWorkItem(w, today.value)).length
 );
 const openRiskCount = computed(() => store.risks.filter((r) => r.status !== '已关闭' && r.status !== '已缓解').length);
 
@@ -1050,8 +1051,11 @@ const drillItems = computed(() => {
 
 // Level 2 Chart 1: 事项状态分布 (Highcharts Donut using getStatusChartColor)
 const drillStatusSlices = computed(() => {
-  const counts = new Map<WorkItemStatus, number>();
-  for (const w of drillItems.value) counts.set(w.status, (counts.get(w.status) ?? 0) + 1);
+  const counts = new Map<string, number>();
+  for (const w of drillItems.value) {
+    const status = workItemStatusLabel(w);
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([status, count]) => ({
@@ -1474,7 +1478,7 @@ const drillItemRankRows = computed(() => {
           : '未关联合同模块';
       return {
         item: w,
-        typeLabel: w.type === '需求' ? '需求' : '任务',
+        typeLabel: workItemTypeLabel(w),
         moduleLabel,
         contractScope: attr.contractScope,
         hasModule: Boolean(module),
@@ -2256,7 +2260,7 @@ const drillItemRankRows = computed(() => {
                     <span style="font-size: 11.5px; color: var(--text-secondary)">{{ row.moduleLabel }}</span>
                   </div>
                 </td>
-                <td><span class="pill slate">{{ row.item.status }}</span></td>
+                <td><span class="pill slate">{{ workItemStatusLabel(row.item) }}</span></td>
                 <td>{{ store.getPerson(row.item.ownerId).name }}</td>
                 <td class="mono tabular">{{ row.directHours.toFixed(1) }}h</td>
                 <td class="mono tabular">

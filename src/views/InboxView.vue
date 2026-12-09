@@ -5,6 +5,7 @@ import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { splitMentionText } from '@/utils/mentions';
 import { extractMentionedPersonIds } from '@/utils/v2Migration';
+import { isActiveWorkItem, workItemStatusLabel } from '@/utils/workItemDisplay';
 import type { CanonicalWorkItemType, SignalCapture, WorkItem } from '@/types/pmbook';
 
 interface RichSegment {
@@ -27,13 +28,13 @@ interface MergeCandidateGroups {
 function getMergeCandidateGroups(sig: SignalCapture): MergeCandidateGroups {
   const q = mergeSearch.value.trim().toLowerCase();
   const eligible = store.workItems.filter((w) => {
-    if (w.status === '已终止') return false;
+    if (!w.recurrence && w.status === '已终止') return false;
     if (!q) return true;
     const projName = store.getProject(w.projectId)?.name.toLowerCase() ?? '';
     return (
       w.id.toLowerCase().includes(q) ||
       w.title.toLowerCase().includes(q) ||
-      w.status.toLowerCase().includes(q) ||
+      workItemStatusLabel(w).toLowerCase().includes(q) ||
       projName.includes(q)
     );
   });
@@ -63,8 +64,7 @@ function openMergePicker(sig: SignalCapture): void {
   const firstSameActive = sig.projectId
     ? store.workItems.find(
         (w) =>
-          w.status !== '已完成' &&
-          w.status !== '已终止' &&
+          isActiveWorkItem(w, store.currentDate) &&
           (w.projectId === sig.projectId || w.relatedProjectIds.includes(sig.projectId))
       )
     : undefined;
@@ -92,7 +92,7 @@ function promoteSignal(sig: SignalCapture, targetType: CanonicalWorkItemType): v
 function formatMergeOption(w: WorkItem): string {
   const projName = store.getProject(w.projectId)?.name;
   const projSuffix = projName ? ` · ${projName}` : '';
-  return `[${w.status}] ${w.id} · ${w.title}${projSuffix}`;
+  return `[${workItemStatusLabel(w)}] ${w.id} · ${w.title}${projSuffix}`;
 }
 
 watch(mergeSearch, () => {

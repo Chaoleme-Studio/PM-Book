@@ -77,7 +77,12 @@ test('quick capture preserves unassigned, recognized, selected and contextual pr
       const button = [...target.querySelectorAll('button')].find((entry) => entry.textContent.trim() === '创建任务');
       assert.ok(button);
       button.click();
-      await vue.nextTick();
+      // The composer remains open until the asynchronous persistence succeeds.
+      for (let i = 0; i < 40 && store.quickCaptureOpen; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vue.nextTick();
+      }
+      assert.equal(store.quickCaptureOpen, false);
       return store.workItems[0];
     };
 

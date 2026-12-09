@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Generate app and tray icons from root `icon.jpg` into `public/branding/`.
+ * Generate app and tray icons from `public/icon.jpg` into `public/branding/`.
+ * The legacy root `icon.jpg` is also supported and takes precedence if present.
  * The committed Windows ICO includes multiple resolutions for Explorer and
  * Task Manager, and is available to Windows/Linux builds without macOS tools.
  */
@@ -9,11 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findIconSourcePath } from './icon-paths.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const sourceCandidates = [path.join(rootDir, 'icon.jpg'), path.join(rootDir, 'public', 'icon.jpg')];
-const sourcePath = sourceCandidates.find((candidate) => fs.existsSync(candidate)) || sourceCandidates[0];
+const sourcePath = findIconSourcePath(rootDir) || path.join(rootDir, 'public', 'icon.jpg');
 const outDir = path.join(rootDir, 'public', 'branding');
 
 if (!fs.existsSync(sourcePath)) {

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { BackupInfo } from './db';
+import type { BackupInfo, DeleteWorkItemRequest, DeleteWorkItemResult } from './db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
@@ -54,6 +54,8 @@ if (process.isMainFrame) {
       idRemaps?: Record<string, Record<string, string>>;
       data?: unknown;
     }> => ipcRenderer.invoke('workspace:save', data, options),
+    deleteWorkItem: (request: DeleteWorkItemRequest): Promise<DeleteWorkItemResult> =>
+      ipcRenderer.invoke('workspace:delete-item', request),
     resetWorkspace: (options?: {
       sampleMode?: boolean;
       emptyWorkspace?: unknown;

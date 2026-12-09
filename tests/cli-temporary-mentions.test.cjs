@@ -121,6 +121,7 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
       globalThis.localStorage = prior.localStorage;
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Vite may finish a cache write just after its server closes.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

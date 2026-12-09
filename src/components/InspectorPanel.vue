@@ -2,12 +2,15 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
+import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { FolderOpen, Paperclip, Pencil, Plus } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
-import { clearFormDraft, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { clearFormDraft, loadFormDraft, saveFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@/utils/recurringTasks';
+import { formatRecurringCompletion, recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
 import {
   canSetWorkItemParent,
   computeExpectedWorkItemRelativeDir,
@@ -17,7 +20,7 @@ import {
   resolveItemAttribution,
   type RollupBucket,
 } from '@/utils/hierarchyRollup';
-import { isDateInWeek } from '@/utils/week';
+import { formatLocalDate, isDateInWeek, parseLocalDate } from '@/utils/week';
 import type {
   ActivityEntry,
   AssignmentStatus,
@@ -47,6 +50,21 @@ interface ProgressComposerDraft {
   text: string;
   hoursInput: string;
   attachmentIds: string[];
+  recurringOccurrenceDate?: string;
+}
+
+interface RecurringCompletionEdit {
+  completedAt: string;
+  completedTime: string;
+  note: string;
+}
+
+interface RecurringEditorDraft {
+  rule?: { frequency: 'weekly' | 'monthly'; startDate: string; until: string; showOnCalendar: boolean };
+  selectedCompletionDate?: string;
+  completions?: Record<string, RecurringCompletionEdit>;
+  // A single completion was used by an earlier local draft format.
+  completion?: { occurrenceDate: string; completedAt: string; completedTime: string; note: string };
 }
 
 const store = usePmBookStore();
@@ -66,6 +84,51 @@ const dismissedDirMigrationKey = ref<string | null>(null);
 const editingManualDir = ref(false);
 const manualDirDraft = ref('');
 const migratingDir = ref(false);
+const recurringFrequencyDraft = ref<'weekly' | 'monthly'>('weekly');
+const recurringStartDraft = ref('');
+const recurringUntilDraft = ref('');
+const recurringShowOnCalendarDraft = ref(false);
+const recurringCompletionDate = ref('');
+const recurringCompletedAt = ref('');
+const recurringCompletedTime = ref('');
+const recurringCompletionNote = ref('');
+const recurringCompletionDrafts = ref<Record<string, RecurringCompletionEdit>>({});
+const progressOccurrenceDate = ref('');
+type WorkItemDeletePreview = NonNullable<Awaited<ReturnType<typeof store.prepareWorkItemDeletion>>>;
+const deleteItemPreview = ref<WorkItemDeletePreview | null>(null);
+const deleteItemChildren = ref(false);
+const deleteItemWorklogs = ref(false);
+const deletingItem = ref(false);
+
+async function openDeleteItemDialog(): Promise<void> {
+  const itemId = activeItem.value?.id;
+  if (!itemId || deletingItem.value) return;
+  deletingItem.value = true;
+  try {
+    const preview = await store.prepareWorkItemDeletion(itemId);
+    if (!preview || activeItem.value?.id !== itemId) return;
+    deleteItemChildren.value = false;
+    deleteItemWorklogs.value = false;
+    deleteItemPreview.value = preview;
+  } finally {
+    deletingItem.value = false;
+  }
+}
+
+async function confirmDeleteItem(): Promise<void> {
+  const preview = deleteItemPreview.value;
+  if (!preview || deletingItem.value) return;
+  deletingItem.value = true;
+  try {
+    const ok = await store.deleteWorkItem(preview, {
+      deleteChildren: deleteItemChildren.value,
+      deleteWorklogs: deleteItemWorklogs.value,
+    });
+    if (ok) deleteItemPreview.value = null;
+  } finally {
+    deletingItem.value = false;
+  }
+}
 
 const ASSIGNMENT_STATUSES: AssignmentStatus[] = ['未开始', '进行中', '待反馈', '已阻塞', '已完成'];
 const SOURCE_TYPES: SourceRef['type'][] = ['手工记录', '客户反馈', '会议原文', '合同条款', '本地文件'];
@@ -107,6 +170,220 @@ const activeItem = computed<WorkItem | null>(() => {
   if (store.inspector?.type !== 'item') return null;
   return store.workItems.find((w) => w.id === store.inspector?.id) ?? null;
 });
+watch([() => activeItem.value?.id, () => store.isSampleMode], () => {
+  deleteItemPreview.value = null;
+});
+const itemDraftRecoveries = ref<ItemDraftRecovery[]>([]);
+watch([() => activeItem.value, () => store.isSampleMode], () => {
+  const id = activeItem.value?.id;
+  const saved = id ? loadFormDraft<ItemDraftRecovery[]>(`item-draft-recovery:${id}`) : null;
+  itemDraftRecoveries.value = Array.isArray(saved) ? saved : [];
+}, { immediate: true, flush: 'sync' });
+
+function describeRecoveredItemDraft(entry: ItemDraftRecovery): string {
+  if (!entry.payload || typeof entry.payload !== 'object') return String(entry.payload ?? '');
+  const value = entry.payload as Record<string, unknown>;
+  if (entry.kind === 'progress') {
+    const attachmentIds = Array.isArray(value.attachmentIds) ? value.attachmentIds.join('、') : '';
+    return [`推进内容：${String(value.text ?? '')}`, `工时：${String(value.hoursInput ?? '')}`,
+      ...(attachmentIds ? [`附件：${attachmentIds}`] : [])].join('\n');
+  }
+  if (entry.kind === 'recurring') {
+    const lines: string[] = [];
+    if (value.rule && typeof value.rule === 'object') {
+      const rule = value.rule as Record<string, unknown>;
+      lines.push(`周期：${rule.frequency === 'monthly' ? '每月' : '每周'}，首次 ${String(rule.startDate ?? '')}，结束 ${String(rule.until ?? '未设置')}`);
+    }
+    const completions = value.completions && typeof value.completions === 'object'
+      ? Object.entries(value.completions as Record<string, unknown>) : [];
+    if (value.completion && typeof value.completion === 'object') {
+      const old = value.completion as Record<string, unknown>;
+      completions.push([String(old.occurrenceDate ?? ''), old]);
+    }
+    for (const [date, raw] of completions) {
+      if (!raw || typeof raw !== 'object') continue;
+      const completion = raw as Record<string, unknown>;
+      lines.push(`${date || '未选期次'}：${String(completion.completedAt ?? '')} ${String(completion.completedTime ?? '')} ${String(completion.note ?? '')}`);
+    }
+    return lines.join('\n') || '（空草稿）';
+  }
+  return JSON.stringify(entry.payload, null, 2);
+}
+
+let isRestoringRecurringDraft = false;
+function recurringDraftKey(itemId: string): string { return `item-recurring-editor:${itemId}`; }
+function completionEdit(): RecurringCompletionEdit {
+  return { completedAt: recurringCompletedAt.value, completedTime: recurringCompletedTime.value, note: recurringCompletionNote.value };
+}
+function defaultCompletionEdit(date: string): RecurringCompletionEdit {
+  const existing = date ? activeItem.value?.recurringCompletions?.find((entry) => entry.occurrenceDate === date) : undefined;
+  const parts = existing ? recurringCompletionParts(existing.completedAt) : { date: store.currentDate, time: '' };
+  return { completedAt: parts.date, completedTime: parts.time, note: existing?.note ?? '' };
+}
+function captureCompletionEdit(date: string): void {
+  const current = completionEdit();
+  const baseline = defaultCompletionEdit(date);
+  const next = { ...recurringCompletionDrafts.value };
+  if (current.completedAt === baseline.completedAt && current.completedTime === baseline.completedTime && current.note === baseline.note) {
+    delete next[date];
+  } else {
+    next[date] = current;
+  }
+  recurringCompletionDrafts.value = next;
+}
+const recurringCompletionDraftDates = computed(() => Object.keys(recurringCompletionDrafts.value).sort((a, b) => b.localeCompare(a)));
+
+function persistRecurringEditorDraft(): void {
+  if (isRestoringRecurringDraft) return;
+  const item = activeItem.value;
+  if (!item?.recurrence) return;
+  const rule = item.recurrence;
+  const draft: RecurringEditorDraft = {};
+  if (recurringFrequencyDraft.value !== rule.frequency || recurringStartDraft.value !== rule.startDate ||
+      recurringUntilDraft.value !== (rule.until ?? '') || recurringShowOnCalendarDraft.value !== Boolean(rule.showOnCalendar)) {
+    draft.rule = { frequency: recurringFrequencyDraft.value, startDate: recurringStartDraft.value,
+      until: recurringUntilDraft.value, showOnCalendar: recurringShowOnCalendarDraft.value };
+  }
+  if (recurringCompletionDraftDates.value.length) {
+    draft.completions = { ...recurringCompletionDrafts.value };
+    draft.selectedCompletionDate = recurringCompletionDate.value;
+  }
+  const key = recurringDraftKey(item.id);
+  if (draft.rule || draft.completions) saveFormDraft(key, draft);
+  else if (loadFormDraft(key)) clearFormDraft(key);
+}
+
+watch([() => activeItem.value, () => store.isSampleMode], () => {
+  isRestoringRecurringDraft = true;
+  try {
+    const item = activeItem.value;
+    const rule = item?.recurrence;
+    const draft = item && rule ? loadFormDraft<RecurringEditorDraft>(recurringDraftKey(item.id)) : null;
+    recurringFrequencyDraft.value = draft?.rule?.frequency ?? rule?.frequency ?? 'weekly';
+    recurringStartDraft.value = draft?.rule?.startDate ?? rule?.startDate ?? '';
+    recurringUntilDraft.value = draft?.rule?.until ?? rule?.until ?? '';
+    recurringShowOnCalendarDraft.value = draft?.rule?.showOnCalendar ?? Boolean(rule?.showOnCalendar);
+    const completions: Record<string, RecurringCompletionEdit> = {};
+    for (const [date, value] of Object.entries(draft?.completions ?? {})) {
+      if ((date === '' || /^\d{4}-\d{2}-\d{2}$/.test(date)) && value && typeof value.completedAt === 'string' &&
+          typeof value.completedTime === 'string' && typeof value.note === 'string') completions[date] = value;
+    }
+    if (draft?.completion && !completions[draft.completion.occurrenceDate]) {
+      completions[draft.completion.occurrenceDate] = { completedAt: draft.completion.completedAt,
+        completedTime: draft.completion.completedTime, note: draft.completion.note };
+    }
+    recurringCompletionDrafts.value = completions;
+    recurringCompletionDate.value = draft?.selectedCompletionDate ?? draft?.completion?.occurrenceDate ?? '';
+    const completion = completions[recurringCompletionDate.value] ?? defaultCompletionEdit(recurringCompletionDate.value);
+    recurringCompletedAt.value = completion.completedAt;
+    recurringCompletedTime.value = completion.completedTime;
+    recurringCompletionNote.value = completion.note;
+  } finally {
+    isRestoringRecurringDraft = false;
+  }
+}, { immediate: true, flush: 'sync' });
+
+// A refresh may replace the same rule while its editor is open. Only update
+// fields that have no local draft; never overwrite a user's in-progress edits.
+watch(() => activeItem.value?.recurrence, (rule) => {
+  const item = activeItem.value;
+  if (isRestoringRecurringDraft || !item || !rule || loadFormDraft<RecurringEditorDraft>(recurringDraftKey(item.id))?.rule) return;
+  isRestoringRecurringDraft = true;
+  try {
+    recurringFrequencyDraft.value = rule.frequency;
+    recurringStartDraft.value = rule.startDate;
+    recurringUntilDraft.value = rule.until ?? '';
+    recurringShowOnCalendarDraft.value = Boolean(rule.showOnCalendar);
+  } finally { isRestoringRecurringDraft = false; }
+}, { deep: true, flush: 'sync' });
+
+watch([recurringFrequencyDraft, recurringStartDraft, recurringUntilDraft, recurringShowOnCalendarDraft],
+  persistRecurringEditorDraft, { flush: 'sync' });
+
+watch([recurringCompletedAt, recurringCompletedTime, recurringCompletionNote], () => {
+  if (isRestoringRecurringDraft || !activeItem.value?.recurrence) return;
+  captureCompletionEdit(recurringCompletionDate.value);
+  persistRecurringEditorDraft();
+}, { flush: 'sync' });
+
+const recurringRecentOccurrences = computed(() => {
+  const item = activeItem.value;
+  const rule = item?.recurrence;
+  if (!item || !rule) return [];
+  const anchor = rule.until && rule.until < store.currentDate ? rule.until : store.currentDate;
+  const dt = parseLocalDate(anchor);
+  const from = dt ? formatLocalDate(new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - 120)) : anchor;
+  const dates = new Set(getRecurringTaskOccurrences(rule, from, anchor));
+  for (const completion of item.recurringCompletions ?? []) dates.add(completion.occurrenceDate);
+  for (const log of store.worklogs) if (log.itemId === item.id && log.recurringOccurrenceDate) dates.add(log.recurringOccurrenceDate);
+  return [...dates].sort((a, b) => b.localeCompare(a)).slice(0, 8).map((date) => ({
+    date, completion: (item.recurringCompletions ?? []).find((entry) => entry.occurrenceDate === date),
+  }));
+});
+const recurringLastCompletion = computed(() => [...(activeItem.value?.recurringCompletions ?? [])]
+  .sort((a, b) => recurringCompletionTimestamp(b.completedAt) - recurringCompletionTimestamp(a.completedAt))[0]);
+
+watch(recurringCompletionDate, (date, previousDate) => {
+  if (isRestoringRecurringDraft) return;
+  captureCompletionEdit(previousDate);
+  const next = { ...recurringCompletionDrafts.value };
+  // If the user typed before choosing a period, carry that work into the
+  // selected period unless it already has a separate draft of its own.
+  if (previousDate === '' && date && next[''] && !next[date]) {
+    const unselected = next[''];
+    const emptyBaseline = defaultCompletionEdit('');
+    const selectedBaseline = defaultCompletionEdit(date);
+    next[date] = {
+      completedAt: unselected.completedAt !== emptyBaseline.completedAt ? unselected.completedAt : selectedBaseline.completedAt,
+      completedTime: unselected.completedTime !== emptyBaseline.completedTime ? unselected.completedTime : selectedBaseline.completedTime,
+      note: unselected.note !== emptyBaseline.note ? unselected.note : selectedBaseline.note,
+    };
+    delete next[''];
+    recurringCompletionDrafts.value = next;
+  }
+  const completion = next[date] ?? defaultCompletionEdit(date);
+  isRestoringRecurringDraft = true;
+  try {
+    recurringCompletedAt.value = completion.completedAt;
+    recurringCompletedTime.value = completion.completedTime;
+    recurringCompletionNote.value = completion.note;
+  } finally { isRestoringRecurringDraft = false; }
+  persistRecurringEditorDraft();
+}, { flush: 'sync' });
+
+function saveRecurringRule(): void {
+  const item = activeItem.value;
+  if (!item?.recurrence) return;
+  const saved = store.updateRecurringTask(item.id, {
+    frequency: recurringFrequencyDraft.value, startDate: recurringStartDraft.value,
+    until: recurringUntilDraft.value || undefined, showOnCalendar: recurringShowOnCalendarDraft.value,
+  });
+  if (saved) persistRecurringEditorDraft();
+}
+
+function saveRecurringCompletion(): void {
+  const item = activeItem.value;
+  if (!item?.recurrence || !recurringCompletionDate.value) {
+    store.pushToast('请选择要记录的任务期次', 'warn');
+    return;
+  }
+  if (!recurringCompletedAt.value) {
+    store.pushToast('请填写实际完成日期', 'warn');
+    return;
+  }
+  const existing = item.recurringCompletions?.find((entry) => entry.occurrenceDate === recurringCompletionDate.value);
+  const existingParts = existing ? recurringCompletionParts(existing.completedAt) : null;
+  const actual = existing && existingParts?.date === recurringCompletedAt.value && existingParts.time === recurringCompletedTime.value
+    ? existing.completedAt
+    : `${recurringCompletedAt.value}${recurringCompletedTime.value ? `T${recurringCompletedTime.value}` : ''}`;
+  if (store.recordRecurringCompletion(item.id, recurringCompletionDate.value, actual, recurringCompletionNote.value)) {
+    const remaining = { ...recurringCompletionDrafts.value };
+    delete remaining[recurringCompletionDate.value];
+    recurringCompletionDrafts.value = remaining;
+    persistRecurringEditorDraft();
+    store.pushToast('已保存周期任务完成记录', 'success');
+  }
+}
 
 const activePerson = computed<Person | null>(() => {
   if (store.inspector?.type !== 'person') return null;
@@ -445,6 +722,7 @@ function persistProgressDraftForItem(itemId: string): void {
       text,
       hoursInput: hrs,
       attachmentIds,
+      recurringOccurrenceDate: progressOccurrenceDate.value,
     });
   } else {
     clearFormDraft(`item-progress:${itemId}`);
@@ -466,15 +744,18 @@ watch(
           stagedAttachmentIds.value = Array.isArray(draft.attachmentIds)
             ? draft.attachmentIds.filter((id): id is string => typeof id === 'string' && validFileIds.has(id))
             : [];
+          progressOccurrenceDate.value = typeof draft.recurringOccurrenceDate === 'string' ? draft.recurringOccurrenceDate : '';
         } else {
           progressDraft.value = '';
           hoursInput.value = '';
           stagedAttachmentIds.value = [];
+          progressOccurrenceDate.value = '';
         }
       } else {
         progressDraft.value = '';
         hoursInput.value = '';
         stagedAttachmentIds.value = [];
+        progressOccurrenceDate.value = '';
       }
       pendingDirMigration.value = null;
       dismissedDirMigrationKey.value = null;
@@ -531,7 +812,7 @@ watch(
 );
 
 watch(
-  [progressDraft, hoursInput, stagedAttachmentIds],
+  [progressDraft, hoursInput, stagedAttachmentIds, progressOccurrenceDate],
   () => {
     if (isRestoringProgressDraft) return;
     const itemId = activeItem.value?.id;
@@ -565,7 +846,7 @@ const personOwnedItems = computed<WorkItem[]>(() => {
 });
 
 function isPersonActivelyInvolved(w: WorkItem, personId: string): boolean {
-  if (w.status === '已完成' || w.status === '已终止') return false;
+  if (w.recurrence ? isRecurringTaskEnded(w.recurrence, store.currentDate) : (w.status === '已完成' || w.status === '已终止')) return false;
   return (
     w.ownerId === personId ||
     Boolean(w.participantIds?.includes(personId)) ||
@@ -1396,6 +1677,7 @@ function appendSavedAttachmentForTargetItem(targetId: string, fileId: string): v
     hoursInput:
       prev?.hoursInput !== undefined && prev?.hoursInput !== null ? String(prev.hoursInput) : '',
     attachmentIds: nextIds,
+    recurringOccurrenceDate: typeof prev?.recurringOccurrenceDate === 'string' ? prev.recurringOccurrenceDate : '',
   });
 }
 
@@ -1555,20 +1837,18 @@ function submitProgress(): void {
   const hasValidHours = Number.isFinite(parsedHours) && parsedHours > 0;
   const attIds = [...stagedAttachmentIds.value];
   if (!cleanText && !hasValidHours && attIds.length === 0) return;
+  if (rawHrs && (!Number.isFinite(parsedHours) || parsedHours < 0 || parsedHours > 24)) {
+    store.pushToast('工时须留空或填写 0 至 24 之间的数值', 'warn');
+    return;
+  }
 
   if (hasValidHours) {
+    if (item.recurrence && !progressOccurrenceDate.value) {
+      store.pushToast('请选择周期任务的期次', 'warn');
+      return;
+    }
     const worklogNote = cleanText || '推进事项并同步登记工时';
-    const addWorklogWithAtt = store.addWorklog as (
-      projectId: string,
-      itemId: string,
-      hours: number | null,
-      note: string,
-      date?: string,
-      personId?: string,
-      syncToItem?: boolean,
-      extra?: { attachmentFileIds?: string[] }
-    ) => Worklog;
-    addWorklogWithAtt(
+    const added = store.addWorklog(
       item.projectId,
       item.id,
       parsedHours,
@@ -1576,16 +1856,18 @@ function submitProgress(): void {
       store.currentDate,
       'U-ME',
       true,
-      { attachmentFileIds: attIds }
+      { attachmentFileIds: attIds, ...(item.recurrence ? { recurringOccurrenceDate: progressOccurrenceDate.value } : {}) }
     );
+    if (!added) return;
   } else {
-    store.addWorkItemActivity(item.id, cleanText, { attachmentFileIds: attIds });
+    if (!store.addWorkItemActivity(item.id, cleanText, { attachmentFileIds: attIds })) return;
   }
   clearFormDraft(`item-progress:${item.id}`);
   isRestoringProgressDraft = true;
   progressDraft.value = '';
   hoursInput.value = '';
   stagedAttachmentIds.value = [];
+  progressOccurrenceDate.value = '';
   isRestoringProgressDraft = false;
 }
 
@@ -1686,6 +1968,7 @@ onUnmounted(() => {
               {{ activeItem.id }}
             </span>
             <select
+              v-if="!activeItem.recurrence"
               class="inline-status-select pill"
               :class="pillTone(store.getStatusMeta(activeItem.status).tone)"
               :value="activeItem.status"
@@ -1696,6 +1979,7 @@ onUnmounted(() => {
                 {{ st.key }}
               </option>
             </select>
+            <span v-else class="pill accent pill-square">周期任务</span>
             <span
               class="pill pill-square"
               :class="activeItem.type === '需求' ? 'violet' : 'accent'"
@@ -1713,6 +1997,7 @@ onUnmounted(() => {
             <span v-if="activeItem.riskFlag" class="pill danger pill-square">⚠ 风险</span>
             <span v-if="activeItem.priority === '高'" class="pill danger pill-square">高优</span>
             <button
+              v-if="!activeItem.recurrence"
               type="button"
               class="btn-secondary"
               style="height: 22px; padding: 0 8px; font-size: 11px"
@@ -1736,6 +2021,14 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
+              class="text-btn"
+              style="color: var(--danger); font-size: 11px"
+              :disabled="deletingItem"
+              :aria-label="`删除${activeItem.type}`"
+              @click="openDeleteItemDialog"
+            >删除</button>
+            <button
+              type="button"
               class="icon-btn"
               title="关闭详情面板"
               aria-label="关闭详情面板"
@@ -1749,6 +2042,31 @@ onUnmounted(() => {
         <h2 class="inspector-title"><MentionText :text="activeItem.titleMentionText || activeItem.title" /></h2>
         <div style="font-size: 12px; color: var(--text-secondary)"><MentionText :text="activeItem.summary" /></div>
       </div>
+
+      <Teleport to="body">
+        <div v-if="deleteItemPreview" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-item-title" @keydown.esc.stop.prevent="!deletingItem && (deleteItemPreview = null)">
+          <div class="action-modal-card" style="display: flex; flex-direction: column; gap: 12px">
+            <h3 id="delete-item-title" style="margin: 0">删除「{{ deleteItemPreview.title }}」？</h3>
+            <p style="margin: 0; color: var(--text-secondary); font-size: 12px">
+              此事项有 {{ deleteItemPreview.descendantCount }} 个下级、{{ deleteItemPreview.subtreeWorklogCount }} 条相关工作记录、{{ deleteItemPreview.fileCount }} 份关联资料，
+              {{ deleteItemPreview.meetingCandidateCount }} 条会议行动和 {{ deleteItemPreview.riskCount }} 条风险关联。
+            </p>
+            <label v-if="deleteItemPreview.descendantCount" style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px">
+              <input v-model="deleteItemChildren" type="checkbox" />
+              <span>一并删除全部 {{ deleteItemPreview.descendantCount }} 个下级；不勾选时保留并上提直接子项</span>
+            </label>
+            <label v-if="deleteItemChildren ? deleteItemPreview.subtreeWorklogCount : deleteItemPreview.itemWorklogCount" style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px">
+              <input v-model="deleteItemWorklogs" type="checkbox" />
+              <span>一并删除被删除事项的 {{ deleteItemChildren ? deleteItemPreview.subtreeWorklogCount : deleteItemPreview.itemWorklogCount }} 条工作记录；不勾选时保留并固定当前统计归属</span>
+            </label>
+            <p style="margin: 0; color: var(--text-muted); font-size: 11.5px">会议、风险和文件的事项关联将解除；本地原文件及历史报告保留。其他窗口更新后需要重新确认。</p>
+            <div style="display: flex; justify-content: flex-end; gap: 8px">
+              <button type="button" class="btn-secondary" :disabled="deletingItem" @click="deleteItemPreview = null">取消</button>
+              <button type="button" class="btn-primary" :disabled="deletingItem" @click="confirmDeleteItem">{{ deletingItem ? '正在删除…' : '确认删除' }}</button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
 
       <!-- 4 Inspector Tabs -->
       <div class="inspector-tabs">
@@ -1789,8 +2107,59 @@ onUnmounted(() => {
       <div class="inspector-body">
         <!-- TAB 1: Overview & Structured Sources & Actions -->
         <template v-if="store.inspector.tab === 'overview'">
+          <details v-if="itemDraftRecoveries.length" class="section-block" aria-label="保留的冲突草稿">
+            <summary style="cursor: pointer; color: var(--warn); font-size: 12px">已保留 {{ itemDraftRecoveries.length }} 份编号冲突前的草稿，点击查看</summary>
+            <p style="font-size: 11px; color: var(--text-muted)">这些内容与当前表单分开保存，可选择文字复制后自行整理。</p>
+            <div v-for="entry in itemDraftRecoveries" :key="entry.id" style="margin-top: 8px; font-size: 11.5px">
+              <strong>{{ entry.kind === 'progress' ? '推进草稿' : entry.kind === 'recurring' ? '周期任务草稿' : '其他草稿' }} · 原编号 {{ entry.originalItemId }}</strong>
+              <pre style="white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; color: var(--text-secondary)">{{ describeRecoveredItemDraft(entry) }}</pre>
+            </div>
+          </details>
+          <section v-if="activeItem.recurrence" class="section-block" aria-label="周期任务规则与完成记录">
+            <div class="section-block-title"><span>周期与完成记录</span></div>
+            <div style="display: flex; flex-direction: column; gap: 8px">
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px">
+                <label><span class="kv-label">重复频率</span>
+                  <select v-model="recurringFrequencyDraft" class="mini-select" style="width: 100%" aria-label="周期重复频率">
+                    <option value="weekly">每周</option><option value="monthly">每月</option>
+                  </select>
+                </label>
+                <label><span class="kv-label">首次日期</span><input v-model="recurringStartDraft" type="date" class="mini-input" style="width: 100%" aria-label="周期首次日期" /></label>
+                <label><span class="kv-label">结束日期（可选）</span><input v-model="recurringUntilDraft" type="date" class="mini-input" style="width: 100%" aria-label="周期结束日期" /></label>
+                <div style="display: flex; align-items: center; gap: 8px; font-size: 11.5px">
+                  <button type="button" role="switch" class="pm-switch" :aria-checked="recurringShowOnCalendarDraft" aria-label="在日历显示单日标记" @click="recurringShowOnCalendarDraft = !recurringShowOnCalendarDraft"><span class="pm-switch-thumb" /></button>
+                  <span>在日历显示单日标记</span>
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                <button type="button" class="btn-secondary" @click="saveRecurringRule">保存周期设置</button>
+                <span style="font-size: 11px; color: var(--text-muted)">修改规则不会删除历史记录</span>
+              </div>
+              <div style="border-top: 1px solid var(--border-hairline); padding-top: 8px; font-size: 11.5px">
+                最近完成：<span v-if="recurringLastCompletion" class="mono">{{ formatRecurringCompletion(recurringLastCompletion.completedAt) }}（期次 {{ recurringLastCompletion.occurrenceDate }}）</span><span v-else style="color: var(--text-muted)">暂无完成记录</span>
+              </div>
+              <div v-if="recurringRecentOccurrences.length" style="display: flex; flex-direction: column; gap: 4px">
+                <div v-for="entry in recurringRecentOccurrences" :key="entry.date" class="source-row" style="font-size: 11px; gap: 8px">
+                  <span class="mono">{{ entry.date }}</span>
+                  <span style="flex: 1; color: var(--text-muted)">{{ entry.completion ? `完成记录 ${formatRecurringCompletion(entry.completion.completedAt)}` : '暂无完成记录' }}</span>
+                  <button type="button" class="text-btn" @click="recurringCompletionDate = entry.date">{{ entry.completion ? '修改记录' : '记录完成' }}</button>
+                </div>
+              </div>
+              <div v-if="recurringCompletionDraftDates.length" aria-label="未保存的完成记录草稿" style="display: flex; gap: 5px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--text-muted)">
+                <span>未保存草稿：</span>
+                <button v-for="date in recurringCompletionDraftDates" :key="date || 'unselected'" type="button" class="text-btn mono" @click="recurringCompletionDate = date">{{ date || '未选期次' }}</button>
+              </div>
+              <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap">
+                <RecurringOccurrenceInput v-model="recurringCompletionDate" :item="activeItem" :anchor-date="store.currentDate" label="完成期次" />
+                <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px">实际完成日期 <input v-model="recurringCompletedAt" type="date" class="mini-input mono" aria-label="实际完成日期" /></label>
+                <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 11px">时间（可选） <input v-model="recurringCompletedTime" type="time" class="mini-input mono" aria-label="实际完成时间（可选）" /></label>
+                <input v-model="recurringCompletionNote" class="mini-input" style="flex: 1; min-width: 110px" placeholder="完成说明（可选）" aria-label="周期任务完成说明" />
+                <button type="button" class="btn-secondary" @click="saveRecurringCompletion">保存完成记录</button>
+              </div>
+            </div>
+          </section>
           <div
-            v-if="activeItem.status === '已终止'"
+            v-if="!activeItem.recurrence && activeItem.status === '已终止'"
             style="
               padding: 10px 12px;
               border-radius: var(--radius-md);
@@ -1951,16 +2320,16 @@ onUnmounted(() => {
                       </div>
                       <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px">
                         @{{ store.getPerson(child.ownerId).name.split(' ')[0] }}
-                        · {{ child.dueDate || '未设截止' }}
+                        · {{ child.recurrence ? (child.recurrence.frequency === 'weekly' ? '每周' : '每月') : (child.dueDate || '未设截止') }}
                         · 累计 {{ (store.workspaceRollup.byItemId.get(child.id)?.cumulativeHours ?? 0).toFixed(1) }}h
                       </div>
                     </div>
                     <span
                       class="pill"
-                      :class="pillTone(store.getStatusMeta(child.status).tone)"
+                      :class="child.recurrence ? 'accent' : pillTone(store.getStatusMeta(child.status).tone)"
                       style="flex-shrink: 0"
                     >
-                      {{ child.status }}
+                      {{ child.recurrence ? '周期任务' : child.status }}
                     </span>
                   </div>
                 </div>
@@ -2006,7 +2375,7 @@ onUnmounted(() => {
           <!-- Due Date (Optional), Risk Flag & Deduplicated Hours Rollup -->
           <div class="section-block">
             <div class="section-block-title">
-              <span>截止日期、风险标记与工时汇总</span>
+              <span>{{ activeItem.recurrence ? '风险标记与工时汇总' : '截止日期、风险标记与工时汇总' }}</span>
               <span
                 v-if="itemRollupBucket.descendantHours > 0"
                 class="pill accent tabular"
@@ -2016,7 +2385,7 @@ onUnmounted(() => {
               </span>
             </div>
             <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px">
-              <div style="display: flex; flex-direction: column; gap: 3px">
+              <div v-if="!activeItem.recurrence" style="display: flex; flex-direction: column; gap: 3px">
                 <div style="display: flex; align-items: center; justify-content: space-between">
                   <span class="kv-label">截止日期（可选）</span>
                   <button
@@ -2368,7 +2737,7 @@ onUnmounted(() => {
                 </strong>
               </span>
             </div>
-            <div class="kv-item">
+            <div v-if="!activeItem.recurrence" class="kv-item">
               <span class="kv-label">计划完成时间 (可空)</span>
               <input
                 v-model="plannedAtDraft"
@@ -2379,7 +2748,7 @@ onUnmounted(() => {
                 @change="commitPlannedAndFollowUp"
               />
             </div>
-            <div class="kv-item">
+            <div v-if="!activeItem.recurrence" class="kv-item">
               <span class="kv-label">下次跟进提醒日期</span>
               <input
                 v-model="nextFollowUpAtDraft"
@@ -2447,6 +2816,7 @@ onUnmounted(() => {
               </div>
             </div>
             <div
+              v-if="!activeItem.recurrence"
               class="kv-item"
               style="grid-column: 1 / -1; border-top: 1px solid var(--border-hairline); padding-top: 8px; margin-top: 2px"
             >
@@ -3261,7 +3631,8 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
+            <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
@@ -3270,7 +3641,7 @@ onUnmounted(() => {
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
                   min="0"
-                  max="16"
+                  max="24"
                   step="0.5"
                   placeholder="0"
                 />
@@ -3389,7 +3760,8 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px">
+            <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
               <div style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-muted)">
                 <span>同步记工时:</span>
                 <input
@@ -3398,7 +3770,7 @@ onUnmounted(() => {
                   class="mini-input tabular"
                   style="width: 58px; height: 24px"
                   min="0"
-                  max="16"
+                  max="24"
                   step="0.5"
                   placeholder="0"
                 />
@@ -3429,6 +3801,7 @@ onUnmounted(() => {
               >
                 <div class="timeline-head">
                   <span class="mono">{{ act.date }}</span>
+                  <span v-if="act.recurringOccurrenceDate" class="mono" style="color: var(--text-muted)">期次 {{ act.recurringOccurrenceDate }}</span>
                   <strong>{{ act.actor }}</strong>
                   <span class="pill pill-square" :class="activityKindLabel(act.kind).tone">
                     {{ activityKindLabel(act.kind).text }}
@@ -3835,8 +4208,8 @@ onUnmounted(() => {
                           : '参与'
                     }}
                   </span>
-                  <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
-                    {{ w.status }}
+                  <span class="pill" :class="w.recurrence ? 'accent' : pillTone(store.getStatusMeta(w.status).tone)">
+                    {{ w.recurrence ? '周期任务' : w.status }}
                   </span>
                 </div>
               </div>
@@ -4047,8 +4420,8 @@ onUnmounted(() => {
                   {{ w.id }} · {{ w.title }}
                 </span>
                 <div style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0">
-                  <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
-                    {{ w.status }}
+                  <span class="pill" :class="w.recurrence ? 'accent' : pillTone(store.getStatusMeta(w.status).tone)">
+                    {{ w.recurrence ? '周期任务' : w.status }}
                   </span>
                   <button
                     type="button"

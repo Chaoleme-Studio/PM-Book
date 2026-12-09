@@ -10,6 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import deletionHelpers from './work-item-deletion.cjs';
+
+const { workItemDeletionPreview, deleteWorkItemFromWorkspace } = deletionHelpers;
 
 const DB_FILENAME = 'pmbook.db';
 const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
@@ -112,6 +115,55 @@ function assertMeetingOccurrence(meeting, rawDate) {
     throw new Error('所选会议场次无效');
   }
   return date;
+}
+
+function materializeMeetingForWorklog(data, series, occurrenceDate, today) {
+  if (!series?.recurrence || !occurrenceDate) return null;
+  const existing = data.meetings.find((meeting) => meeting.seriesId === series.id && meeting.occurrenceDate === occurrenceDate);
+  if (existing) {
+    if (existing.cancelledOccurrence) throw new Error('该次会议已取消，不能新建关联工时');
+    return null;
+  }
+  const displayed = series.recurrence.exceptions?.[occurrenceDate] || occurrenceDate;
+  const meeting = {
+    id: `${series.id}@${occurrenceDate}`, projectId: series.projectId,
+    relatedProjectIds: [...(series.relatedProjectIds || [])], title: series.title,
+    ...(series.summary ? { summary: series.summary } : {}),
+    date: `${displayed}${series.date.slice(10)}`, createdAt: today, location: series.location,
+    attendees: [...(series.attendees || [])], mediaFiles: [], transcriptSnippet: '', notesHtml: [],
+    candidates: [], seriesId: series.id, occurrenceDate,
+  };
+  data.meetings.unshift(meeting);
+  return meeting;
+}
+
+// Occurrences keep their original date identity across later schedule changes.
+function assertRecurringTaskOccurrence(data, item, rawDate) {
+  const date = assertStrictYmd(rawDate, '周期任务期次');
+  const rule = item?.recurrence;
+  if (!rule) throw new Error('--occurrence 需要周期任务或周期会议');
+  if ((item.recurringCompletions || []).some((entry) => entry.occurrenceDate === date) ||
+      (data.worklogs || []).some((entry) => entry.itemId === item.id && entry.recurringOccurrenceDate === date)) return date;
+  const start = rule.startDate;
+  if (!isStrictYmd(start) || date < start || (rule.until && date > rule.until)) throw new Error('所选周期任务期次无效');
+  const origin = new Date(`${start}T00:00:00Z`);
+  const candidate = new Date(`${date}T00:00:00Z`);
+  const days = (candidate.getTime() - origin.getTime()) / 86400000;
+  const lastDay = new Date(Date.UTC(candidate.getUTCFullYear(), candidate.getUTCMonth() + 1, 0)).getUTCDate();
+  if (!((rule.frequency === 'weekly' && days % 7 === 0) ||
+      (rule.frequency === 'monthly' && candidate.getUTCDate() === Math.min(origin.getUTCDate(), lastDay)))) {
+    throw new Error('所选周期任务期次无效');
+  }
+  return date;
+}
+
+function assertCompletionTime(raw) {
+  const value = String(raw || '').trim() || new Date().toISOString();
+  const timePart = /^(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
+  if (!isStrictYmd(value.slice(0, 10)) || !timePart.test(value.slice(10)) || !Number.isFinite(Date.parse(value))) {
+    throw new Error('完成时间无效，请使用 YYYY-MM-DD 或 ISO 日期时间');
+  }
+  return value;
 }
 
 function getWeekRange(refDateStr = todayLocalStr()) {
@@ -1114,6 +1166,7 @@ function resolveItemAttribution(item, itemById, contracts) {
     if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
       explicitScope = cur.contractScope;
     }
+    if (cur.attributionBoundary === true) break;
     cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
   }
 
@@ -1809,6 +1862,15 @@ const SQLITE_TABLE_WRITERS = {
       return [wl.id, wl.date || '', wl.personId || 'U-ME', wl.projectId || '', wl.itemId || '', Number.isFinite(h) ? h : null, sortOrder, JSON.stringify(wl)];
     },
   },
+  files: {
+    defaultPosition: 'prepend',
+    sql: `INSERT INTO files(id, project_id, folder, relative_path, status, sort_order, payload)
+          VALUES(?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            project_id = excluded.project_id, folder = excluded.folder,
+            relative_path = excluded.relative_path, status = excluded.status, payload = excluded.payload`,
+    params: (file, sortOrder) => [file.id, file.projectId || '', file.folder || '', file.relativePath || '', file.status || 'ok', sortOrder, JSON.stringify(file)],
+  },
   milestones: {
     defaultPosition: 'append',
     sql: `INSERT INTO milestones(id, project_id, target_date, status, sort_order, payload)
@@ -2054,6 +2116,9 @@ function parseArgs(argv) {
     occurrence: '',
     frequency: '',
     until: '',
+    calendar: null,
+    pinned: null,
+    'completed-at': null,
     reason: '',
     dept: '项目组',
     role: '项目经理',
@@ -2069,6 +2134,11 @@ function parseArgs(argv) {
     content: null,
     'content-file': null,
     'if-version': null,
+    'if-revision': null,
+    'workspace-uid': null,
+    children: null,
+    worklogs: null,
+    confirm: null,
     tags: null,
     range: 'week',
     budget: null,
@@ -2110,6 +2180,9 @@ function parseArgs(argv) {
     '--occurrence',
     '--frequency',
     '--until',
+    '--calendar',
+    '--pinned',
+    '--completed-at',
     '--reason',
     '--dept',
     '--role',
@@ -2125,6 +2198,11 @@ function parseArgs(argv) {
     '--content',
     '--content-file',
     '--if-version',
+    '--if-revision',
+    '--workspace-uid',
+    '--children',
+    '--worklogs',
+    '--confirm',
     '--tags',
     '--range',
     '--budget',
@@ -2325,6 +2403,7 @@ function printHelp() {
   people list [--all] [--json]                 列出共享人员池（默认内部活跃人员）
   people load [--all] [--json]                 汇总本周(或全部)已登记工时负荷
   items list [--project P-001] [--json]        查询事项台账
+  items delete-preview --id WI-001 [--json]     查看删除影响及需确认的工作区版本
   items stale [--days 14] [--json]             查询长期未推进活跃事项
   contracts list [--project P-001] [--json]    查询合同台账
   contracts modules --contract <CT-001> [--json]
@@ -2348,9 +2427,14 @@ function printHelp() {
   projects create --name <名称> [--client <甲方>] [--root <本地目录>] [--json]
   people create --name <姓名> [--dept <部门>] [--json]
   items create --title <标题> [--project P-001] [--type 需求|任务|专项|问题|风险|行动项] [--parent WI-001] [--due YYYY-MM-DD] [--contract CT-001] [--module MOD-001] [--scope in|out] [--risk] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items create --title <标题> --frequency weekly|monthly --start YYYY-MM-DD [--until YYYY-MM-DD] [--calendar true|false] [--parent WI-001] [--project P-001] [--json]  新建周期任务
                                                标题/描述中的 @人员 会加入任务参与人
   items update --id <WI-001> [--title <新标题>] [--summary <新需求描述>] [--type <类型>] [--parent WI-001|none] [--due YYYY-MM-DD|none] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--risk true|false] [--priority 高|中|低] [--status <状态>] [--owner U-XX] [--project P-XXX] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items update --id <WI-001> [--pinned true|false] [--frequency weekly|monthly] [--start YYYY-MM-DD] [--until YYYY-MM-DD|none] [--calendar true|false]  修改置顶或周期规则
+  items complete --id <WI-001> --occurrence YYYY-MM-DD [--completed-at <完成时间>] [--note <说明>] [--json]  记录周期任务某一期完成事实
   items convert --id <WI-001> --to <需求|任务> [--json]
+  items delete --id WI-001 --workspace-uid UID --if-revision N --children keep|delete --worklogs keep|delete --confirm true [--json]
+                                               原子删除事项；保留本地原文件
   items progress --id <WI-001> --text <进展说明> [--json]
                                                进展中的 @人员 会加入任务参与人
   items status --id <WI-001> --status <状态> [--reason <终止原因>] [--json]
@@ -2365,8 +2449,8 @@ function printHelp() {
   worklogs add --note <内容> (--item WI-001 | --meeting MTG-001) [--occurrence YYYY-MM-DD] [--project P-001] [--contract CT-001] [--module MOD-001] [--scope in|out] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
   worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--json]
   worklogs delete --id <WL-001> [--json]
-  meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--note <纪要>] [--json]
-  meetings update --id <MTG-001> [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--note <纪要>] [--json]
+  meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--summary <会议摘要>] [--note <纪要>] [--json]
+  meetings update --id <MTG-001> [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--summary <会议摘要>] [--note <纪要>] [--json]
 
 提及人员: 在支持的正文中使用 @姓名；未知姓名随业务记录保存为临时人员，同名歧义请使用 @姓名(U-ID)。
 
@@ -2410,8 +2494,10 @@ function main() {
     'items create',
     'items update',
     'items convert',
+    'items delete',
     'items progress',
     'items status',
+    'items complete',
     'todos done',
     'milestones create',
     'milestones update',
@@ -2492,7 +2578,7 @@ function main() {
     const mentionFields = {
       'items create': ['title', 'summary'], 'items update': ['title', 'summary'], 'items progress': ['text'],
       'worklogs add': ['note'], 'worklogs update': ['note'],
-      'meetings create': ['note'], 'meetings update': ['note'],
+      'meetings create': ['note', 'summary'], 'meetings update': ['note', 'summary'],
       'risks create': ['mitigation'], 'risks update': ['mitigation'],
       'notes create': ['content'], 'reports create': ['content'], 'reports update': ['content'],
     }[cmd] || [];
@@ -2582,13 +2668,46 @@ function main() {
         console.log(`人员已登记工时负荷 [${flags.all ? '全部历史' : `本周 ${week.label}`}]（共 ${list.length} 人）`);
         list.forEach((r) => console.log(`- ${r.name}: ${r.loggedHours.toFixed(1)}h (${r.loggedDays.toFixed(2)} 人天)`));
       });
+    } else if (cmd === 'items delete-preview') {
+      if (!flags.id) throw new Error('请提供 --id <事项编号>');
+      const preview = workItemDeletionPreview(data, flags.id);
+      output({ ...preview, workspaceUid: data.workspaceUid, revision: data.revision }, flags);
+    } else if (cmd === 'items delete') {
+      if (!flags.id || !provided.has('workspace-uid') || !provided.has('if-revision') ||
+          !provided.has('children') || !provided.has('worklogs') || !provided.has('confirm')) {
+        throw new Error('请先运行 items delete-preview，并明确提供 --workspace-uid、--if-revision、--children、--worklogs 和 --confirm true');
+      }
+      const revisionText = String(flags['if-revision'] ?? '');
+      if (!/^\d+$/.test(revisionText) || !Number.isSafeInteger(Number(revisionText)) ||
+          !data.workspaceUid || flags['workspace-uid'] !== data.workspaceUid || Number(revisionText) !== data.revision) {
+        throw new Error('工作区在确认后已发生变化，未执行删除；请重新查看删除影响');
+      }
+      const children = assertOneOf(flags.children, ['keep', 'delete'], '--children');
+      const worklogs = assertOneOf(flags.worklogs, ['keep', 'delete'], '--worklogs');
+      if (!parseBooleanFlag(flags.confirm, '--confirm')) throw new Error('未确认删除');
+      const oldTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
+      const result = deleteWorkItemFromWorkspace(data, flags.id, {
+        deleteChildren: children === 'delete', deleteWorklogs: worklogs === 'delete',
+      });
+      Object.assign(data, result.data);
+      const remainingTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
+      commitSqliteMutation(ctx, {
+        projects: data.projects, work_items: data.workItems, worklogs: data.worklogs, files: data.files,
+        contracts: data.contracts, meetings: data.meetings, risks: data.risks, mention_todos: data.mentionTodos,
+        deletes: { work_items: result.deletedItemIds, worklogs: result.deletedWorklogIds,
+          mention_todos: [...oldTodoIds].filter((id) => !remainingTodoIds.has(id)) },
+        sequences: [],
+      });
+      output({ ok: true, deletedItemIds: result.deletedItemIds, deletedWorklogIds: result.deletedWorklogIds,
+        revision: data.revision }, flags);
     } else if (cmd === 'items list') {
-      const rows = flags.project
+      const scopedRows = flags.project
         ? data.workItems.filter((w) => w.projectId === flags.project || (w.relatedProjectIds || []).includes(flags.project))
         : data.workItems;
+      const rows = [...scopedRows].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
       output(rows, flags, (list) => {
         console.log(`事项台账（共 ${list.length} 项）`);
-        list.forEach((w) => console.log(`- ${w.id} [${w.status}] ${w.title} (主责: ${w.ownerId})`));
+        list.forEach((w) => console.log(`- ${w.id} [${w.recurrence ? '周期任务' : w.status}]${w.pinned ? ' [置顶]' : ''} ${w.title} (主责: ${w.ownerId})`));
       });
     } else if (cmd === 'items stale') {
       const wlById = new Map((data.worklogs || []).map((wl) => [wl.id, wl]));
@@ -2642,7 +2761,7 @@ function main() {
         return cands[cands.length - 1];
       };
       const list = data.workItems
-        .filter((w) => w.status !== '已完成' && w.status !== '已终止')
+        .filter((w) => !w.recurrence && w.status !== '已完成' && w.status !== '已终止')
         .map((w) => ({
           id: w.id,
           projectId: w.projectId,
@@ -2662,14 +2781,28 @@ function main() {
       const rawTitle = flags.title.trim();
       const cleanTitle = displayExplicitMentions(rawTitle, data.people);
       const typeInfo = normalizeWorkItemTypeInput(provided.has('type') ? flags.type : '任务');
+      const isRecurring = provided.has('frequency');
+      if (isRecurring) {
+        assertOneOf(flags.frequency, ['weekly', 'monthly'], '--frequency');
+        if (typeInfo.type !== '任务' || typeInfo.legacyType) throw new Error('周期任务的类型须为任务');
+        if (provided.has('status') || provided.has('due') || provided.has('end')) throw new Error('周期任务使用周期规则，不设置普通状态、截止或排期结束日期');
+        if (!provided.has('start')) throw new Error('周期任务须提供 --start 首次日期');
+      } else if (provided.has('until') || provided.has('calendar')) {
+        throw new Error('--until / --calendar 需要周期任务的 --frequency');
+      }
       const priority = assertOneOf(provided.has('priority') ? flags.priority : '中', VALID_LEVELS, '--priority');
       const status = assertOneOf(provided.has('status') ? flags.status : '未开始', VALID_WORK_ITEM_STATUSES, '--status');
       if (status === '已终止' && !String(flags.reason || '').trim()) {
         throw new Error('终止事项必须提供 --reason <终止原因>');
       }
       const startDate = provided.has('start') && flags.start !== '' ? assertStrictYmd(flags.start, '开始日期') : '';
+      if (isRecurring && !startDate) throw new Error('周期任务须提供有效的 --start 首次日期');
       const endDate = provided.has('end') && flags.end !== '' ? assertStrictYmd(flags.end, '结束日期') : '';
       assertWorkItemDateSpan(startDate, endDate);
+      const recurrenceUntil = provided.has('until') && flags.until ? assertStrictYmd(flags.until, '周期结束日期') : '';
+      if (isRecurring && recurrenceUntil && recurrenceUntil < startDate) throw new Error('周期结束日期不能早于首次日期');
+      const pinned = provided.has('pinned') ? parseBooleanFlag(flags.pinned, '--pinned') : false;
+      const calendar = provided.has('calendar') ? parseBooleanFlag(flags.calendar, '--calendar') : false;
 
       const dueDate =
         provided.has('due') && flags.due !== '' && flags.due !== 'none'
@@ -2728,6 +2861,8 @@ function main() {
         projectId: resolvedProjectId,
         relatedProjectIds: [],
         type: typeInfo.type,
+        ...(pinned ? { pinned: true } : {}),
+        ...(isRecurring ? { recurrence: { frequency: flags.frequency, startDate, ...(recurrenceUntil ? { until: recurrenceUntil } : {}), showOnCalendar: calendar }, recurringCompletions: [] } : {}),
         ...(typeInfo.legacyType ? { legacyType: typeInfo.legacyType } : {}),
         parentId,
         title: cleanTitle,
@@ -2742,7 +2877,7 @@ function main() {
         raisedPrecision: 'day',
         dueDate,
         plannedAt: '',
-        ...(startDate ? { startDate } : {}),
+        ...(!isRecurring && startDate ? { startDate } : {}),
         ...(endDate ? { endDate } : {}),
         lastMovedAt: today,
         nextFollowUpAt: '',
@@ -2802,6 +2937,7 @@ function main() {
       assertOneOf(flags.status, VALID_WORK_ITEM_STATUSES, '--status');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      if (item.recurrence) throw new Error('周期任务没有普通流程状态，请使用 items complete 记录某期完成');
       migrateItemMentionParticipants(data, item);
       if (flags.status === '已终止' && !String(flags.reason || '').trim()) throw new Error('终止事项必须提供 --reason <终止原因>');
       const prev = item.status;
@@ -2835,14 +2971,40 @@ function main() {
       if (provided.has('source') || !item.source) item.source = source;
       commitSqliteMutation(ctx, { work_items: [item] });
       output({ ok: true, id: item.id, status: item.status }, flags, () => console.log(`${item.id} 状态已更新为「${item.status}」`));
+    } else if (cmd === 'items complete') {
+      if (!flags.id || !provided.has('occurrence')) throw new Error('请提供 --id <WI-xxx> 和 --occurrence <期次>');
+      const item = data.workItems.find((w) => w.id === flags.id);
+      if (!item?.recurrence) throw new Error('未找到周期任务');
+      const occurrenceDate = assertRecurringTaskOccurrence(data, item, flags.occurrence);
+      const completedAt = assertCompletionTime(provided.has('completed-at') ? flags['completed-at'] : '');
+      const entries = Array.isArray(item.recurringCompletions) ? item.recurringCompletions : [];
+      let completion = entries.find((entry) => entry.occurrenceDate === occurrenceDate);
+      if (!completion) {
+        completion = { id: `RC-${occurrenceDate}`, occurrenceDate, completedAt };
+        entries.push(completion);
+      } else completion.completedAt = completedAt;
+      if (provided.has('note')) {
+        const note = String(flags.note || '').trim();
+        if (note) completion.note = note;
+        else delete completion.note;
+      }
+      item.recurringCompletions = entries;
+      item.updatedBy = actor;
+      if (provided.has('source') || !item.source) item.source = source;
+      commitSqliteMutation(ctx, { work_items: [item] });
+      output({ ok: true, id: item.id, completion }, flags, () => console.log(`已记录 ${item.id} ${occurrenceDate} 的完成情况`));
     } else if (cmd === 'items update') {
       if (!flags.id) throw new Error('请提供 --id <WI-xxx>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       migrateItemMentionParticipants(data, item);
 
+      if (!item.recurrence && (provided.has('frequency') || provided.has('until') || provided.has('calendar'))) throw new Error('普通需求和任务不能通过修改规则转换成周期任务');
+      if (item.recurrence && (provided.has('status') || provided.has('due') || provided.has('end'))) throw new Error('周期任务使用周期规则，不设置普通状态、截止或排期结束日期');
+
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
       const typeInfo = provided.has('type') ? normalizeWorkItemTypeInput(flags.type) : null;
+      if (item.recurrence && typeInfo && (typeInfo.type !== '任务' || typeInfo.legacyType)) throw new Error('周期任务不能转换为其他类型');
       if (typeInfo && item.type === '需求' && typeInfo.type === '任务') {
         const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
         if (childCount > 0) {
@@ -2856,7 +3018,7 @@ function main() {
           throw new Error('终止事项必须提供 --reason <终止原因>');
         }
       }
-      const nextStart = provided.has('start')
+      const nextStart = provided.has('start') && !item.recurrence
         ? (flags.start === '' ? '' : assertStrictYmd(flags.start, '开始日期'))
         : (item.startDate || '');
       const nextEnd = provided.has('end')
@@ -2883,6 +3045,22 @@ function main() {
       const nextRiskFlag = provided.has('risk') ? parseBooleanFlag(flags.risk, '--risk') : undefined;
 
       const changed = [];
+      if (provided.has('pinned')) {
+        item.pinned = parseBooleanFlag(flags.pinned, '--pinned');
+        changed.push('置顶');
+      }
+      if (item.recurrence && (provided.has('frequency') || provided.has('start') || provided.has('until') || provided.has('calendar'))) {
+        const nextRule = { ...item.recurrence };
+        if (provided.has('frequency')) nextRule.frequency = assertOneOf(flags.frequency, ['weekly', 'monthly'], '--frequency');
+        if (provided.has('start')) nextRule.startDate = assertStrictYmd(flags.start, '周期首次日期');
+        if (provided.has('until')) {
+          if (!flags.until || flags.until === 'none') delete nextRule.until;
+          else nextRule.until = assertStrictYmd(flags.until, '周期结束日期');
+        }
+        if (provided.has('calendar')) nextRule.showOnCalendar = parseBooleanFlag(flags.calendar, '--calendar');
+        item.recurrence = nextRule;
+        changed.push('周期规则');
+      }
       if (provided.has('title')) {
         const rawTitle = flags.title.trim();
         item.title = displayExplicitMentions(rawTitle, data.people);
@@ -2916,6 +3094,9 @@ function main() {
       const isUpdUnassigned =
         (provided.has('module') && (!rawUpdModule || rawUpdModule === 'none')) ||
         (!provided.has('module') && provided.has('contract') && (!rawUpdContract || rawUpdContract === 'none'));
+      // Parent moves and scope-only edits retain a deletion-time frozen
+      // attribution; an explicit contract/module edit resumes normal rules.
+      if (provided.has('contract') || provided.has('module')) delete item.attributionBoundary;
       if (provided.has('contract')) {
         if (isUpdUnassigned) {
           item.attributionMode = 'unassigned';
@@ -2992,7 +3173,7 @@ function main() {
         }
         changed.push('归属项目');
       }
-      if (provided.has('start')) {
+      if (provided.has('start') && !item.recurrence) {
         item.startDate = nextStart;
         changed.push('开始日期');
       }
@@ -3003,19 +3184,22 @@ function main() {
       if (changed.length === 0) {
         throw new Error('请至少提供一项待修改字段（--title / --summary / --type / --parent / --due / --contract / --module / --scope / --risk / --priority / --status / --owner / --project / --start / --end）');
       }
-      if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
-      if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
-      if (!Array.isArray(item.activities)) item.activities = [];
-      item.activities.unshift({
-        id: createActivityId(),
-        date: today,
-        actor,
-        kind: provided.has('status') && item.status === '已终止' ? 'terminated' : 'progress',
-        text:
-          provided.has('status') && item.status === '已终止'
-            ? `标记「已终止」：${item.terminationReason}`
-            : `通过 pmbook CLI 更新字段：${changed.join('、')}`,
-      });
+      const onlyPin = changed.length === 1 && provided.has('pinned');
+      if (!onlyPin) {
+        if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
+        if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
+        if (!Array.isArray(item.activities)) item.activities = [];
+        item.activities.unshift({
+          id: createActivityId(),
+          date: today,
+          actor,
+          kind: provided.has('status') && item.status === '已终止' ? 'terminated' : 'progress',
+          text:
+            provided.has('status') && item.status === '已终止'
+              ? `标记「已终止」：${item.terminationReason}`
+              : `通过 pmbook CLI 更新字段：${changed.join('、')}`,
+        });
+      }
       if (!item.createdBy) item.createdBy = actor;
       item.updatedBy = actor;
       if (provided.has('source') || !item.source) item.source = source;
@@ -3060,6 +3244,7 @@ function main() {
       const targetType = assertOneOf(flags.to, VALID_CANONICAL_WORK_ITEM_TYPES, '--to');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
+      if (item.recurrence && targetType !== '任务') throw new Error('周期任务不能转换为需求');
       migrateItemMentionParticipants(data, item);
 
       if (targetType === '任务') {
@@ -3410,13 +3595,13 @@ function main() {
               w.id,
               w.title,
               w.summary,
-              w.status,
+              w.recurrence ? '周期任务' : w.status,
               w.type,
               ...(w.activities || []).map((a) => `${a.actor} ${a.text}`),
               ...(w.sources || []).map((s) => `${s.label} ${s.quote}`)
             )
           )
-          .map((w) => ({ id: w.id, projectId: w.projectId, status: w.status, title: w.title })),
+          .map((w) => ({ id: w.id, projectId: w.projectId, status: w.recurrence ? '周期任务' : w.status, title: w.title, ...(w.recurrence ? { recurrence: w.recurrence } : {}) })),
         notes: (data.notes || [])
           .filter((n) => has(n.id, n.title, ...(n.tags || []), stripHtml(n.contentHtml)))
           .map((n) => ({
@@ -3692,6 +3877,7 @@ function main() {
         projectId: provided.has('project') ? flags.project : '',
         relatedProjectIds: [],
         title: flags.title.trim(),
+        ...(provided.has('summary') ? { summary: String(flags.summary || '').trim() } : {}),
         date: meetingTime ? `${mtgDatePrefix} ${meetingTime}` : mtgDatePrefix,
         ...(frequency ? { recurrence: { frequency, ...(until ? { until } : {}) } } : {}),
         createdAt: `${today} ${nowTime}`,
@@ -3710,7 +3896,7 @@ function main() {
     } else if (cmd === 'meetings update') {
       const series = data.meetings.find((meeting) => meeting.id === flags.id);
       if (!series) throw new Error(`会议不存在: ${flags.id}`);
-      if (!['title', 'date', 'time', 'frequency', 'until', 'note'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
+      if (!['title', 'summary', 'date', 'time', 'frequency', 'until', 'note'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
       let meeting = series;
       let occurrenceDate = '';
       if (provided.has('occurrence')) {
@@ -3720,6 +3906,7 @@ function main() {
         if (!meeting) {
           const displayed = series.recurrence.exceptions?.[occurrenceDate] || occurrenceDate;
           meeting = { id: `${series.id}@${occurrenceDate}`, projectId: series.projectId, relatedProjectIds: [...(series.relatedProjectIds || [])], title: series.title,
+            ...(series.summary ? { summary: series.summary } : {}),
             date: `${displayed}${series.date.slice(10)}`, createdAt: today, location: series.location, attendees: [...(series.attendees || [])],
             mediaFiles: [], transcriptSnippet: '', notesHtml: [], candidates: [], seriesId: series.id, occurrenceDate };
           data.meetings.unshift(meeting);
@@ -3735,6 +3922,7 @@ function main() {
       const until = provided.has('until') ? (flags.until === 'none' ? '' : assertStrictYmd(flags.until, '重复结束日期')) : frequency === 'none' ? '' : meeting.recurrence?.until || '';
       if (until && (!frequency || frequency === 'none' || until < nextDate)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
       if (provided.has('title')) meeting.title = flags.title.trim();
+      if (provided.has('summary')) meeting.summary = String(flags.summary || '').trim();
       if (provided.has('date') || provided.has('time')) meeting.date = `${nextDate}${timeSuffix}`;
       if (provided.has('note')) meeting.notesHtml = String(flags.note || '').split('\n').map((line) => line.trim()).filter(Boolean);
       if (provided.has('frequency') || provided.has('until')) {
@@ -3771,9 +3959,12 @@ function main() {
       const id = allocateId(data, 'WL', data.worklogs);
       const linkedItemForAdd = flags.item ? data.workItems.find((w) => w.id === flags.item) : null;
       const linkedMeetingForAdd = flags.meeting ? data.meetings.find((meeting) => meeting.id === flags.meeting) : null;
-      if (Boolean(flags.item) === Boolean(flags.meeting) || (flags.meeting && !linkedMeetingForAdd)) throw new Error('请选择一个已有需求、任务或会议（--item 或 --meeting）');
+      if (Boolean(flags.item) === Boolean(flags.meeting) || (flags.item && !linkedItemForAdd) || (flags.meeting && !linkedMeetingForAdd)) throw new Error('请选择一个已有需求、任务或会议（--item 或 --meeting）');
+      if (linkedMeetingForAdd?.cancelledOccurrence || linkedMeetingForAdd?.cancelledSeries) throw new Error('该会议已取消，不能新建关联工时');
       if (linkedMeetingForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期会议须提供 --occurrence 场次原始日期');
-      const occurrence = provided.has('occurrence') ? (linkedMeetingForAdd ? assertMeetingOccurrence(linkedMeetingForAdd, flags.occurrence) : (() => { throw new Error('--occurrence 需要 --meeting'); })()) : linkedMeetingForAdd?.occurrenceDate;
+      if (linkedItemForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期任务须提供 --occurrence 期次日期');
+      const occurrence = provided.has('occurrence') && linkedMeetingForAdd ? assertMeetingOccurrence(linkedMeetingForAdd, flags.occurrence) : linkedMeetingForAdd?.occurrenceDate;
+      const taskOccurrence = provided.has('occurrence') && !linkedMeetingForAdd ? assertRecurringTaskOccurrence(data, linkedItemForAdd, flags.occurrence) : undefined;
       const meetingActualDate = linkedMeetingForAdd ? meetingWorklogActualDate(data, linkedMeetingForAdd, occurrence) : undefined;
       const effectiveProjId = flags.project || linkedItemForAdd?.projectId || linkedMeetingForAdd?.projectId || '';
       const linkedTarget = linkedItemForAdd || linkedMeetingForAdd;
@@ -3803,6 +3994,7 @@ function main() {
         recorderId: 'U-ME',
         projectId: effectiveProjId,
         itemId: flags.item || '',
+        ...(taskOccurrence ? { recurringOccurrenceDate: taskOccurrence } : {}),
         ...(linkedMeetingForAdd ? { meetingId: linkedMeetingForAdd.id, meetingTitle: linkedMeetingForAdd.title } : {}),
         ...(occurrence ? { meetingOccurrenceDate: occurrence } : {}),
         ...(meetingActualDate ? { meetingActualDate } : {}),
@@ -3858,11 +4050,14 @@ function main() {
             kind: 'progress',
             text: `${hrsTag}${wl.note}`,
             worklogId: wl.id,
+            ...(wl.recurringOccurrenceDate ? { recurringOccurrenceDate: wl.recurringOccurrenceDate } : {}),
           });
           tableWrites.work_items = [linkedItem];
         }
       }
 
+      const materialized = materializeMeetingForWorklog(data, linkedMeetingForAdd, occurrence, today);
+      if (materialized) tableWrites.meetings = [materialized];
       commitSqliteMutation(ctx, tableWrites);
       output({ ok: true, worklog: wl }, flags, () => console.log(`已记录工时 ${wl.id} [${wl.date}] ${wl.hours ?? '待补'}h`));
     } else if (cmd === 'worklogs update') {
@@ -3905,13 +4100,16 @@ function main() {
       const targetChanged = nextItemId !== (wl.itemId || '') || nextMeetingId !== (wl.meetingId || '');
       const nextItem = data.workItems.find((item) => item.id === nextItemId);
       const nextMeeting = data.meetings.find((meeting) => meeting.id === nextMeetingId);
+      if (targetChanged && (nextMeeting?.cancelledOccurrence || nextMeeting?.cancelledSeries)) throw new Error('该会议已取消，不能新增关联工时');
       if ((nextItemId && nextMeetingId) || (targetChanged && !nextItemId && !nextMeetingId && (wl.itemId || wl.meetingId)) ||
           (targetChanged && ((nextItemId && !nextItem) || (nextMeetingId && !nextMeeting)))) throw new Error('请选择一个有效的需求、任务或会议');
       const nextProjectId = provided.has('project') ? flags.project : (targetChanged ? nextItem?.projectId || nextMeeting?.projectId || '' : wl.projectId);
       const nextTarget = nextItem || nextMeeting;
       if ((targetChanged || nextProjectId !== wl.projectId) && nextTarget && nextProjectId && nextProjectId !== nextTarget.projectId && !(nextTarget.relatedProjectIds || []).includes(nextProjectId)) throw new Error('所选项目与关联对象不匹配');
-      const nextOccurrence = provided.has('occurrence') ? (nextMeeting ? assertMeetingOccurrence(nextMeeting, flags.occurrence) : (() => { throw new Error('--occurrence 需要 --meeting'); })()) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
+      const nextOccurrence = provided.has('occurrence') && nextMeeting ? assertMeetingOccurrence(nextMeeting, flags.occurrence) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
+      const nextTaskOccurrence = provided.has('occurrence') && !nextMeeting ? assertRecurringTaskOccurrence(data, nextItem, flags.occurrence) : (targetChanged ? undefined : wl.recurringOccurrenceDate);
       if (targetChanged && nextMeeting?.recurrence && !nextOccurrence) throw new Error('周期会议须提供 --occurrence 场次原始日期');
+      if (targetChanged && nextItem?.recurrence && !nextTaskOccurrence) throw new Error('周期任务须提供 --occurrence 期次日期');
 
       const oldProjId = wl.projectId;
       const oldItemId = wl.itemId;
@@ -3947,11 +4145,14 @@ function main() {
       wl.projectId = nextProjectId;
       wl.itemId = nextItemId;
       if (targetChanged) {
+        delete wl.itemTitle;
         if (nextMeeting) { wl.meetingId = nextMeeting.id; wl.meetingTitle = nextMeeting.title; }
         else { delete wl.meetingId; delete wl.meetingTitle; }
       }
       if (nextOccurrence) wl.meetingOccurrenceDate = nextOccurrence;
       else delete wl.meetingOccurrenceDate;
+      if (nextTaskOccurrence) wl.recurringOccurrenceDate = nextTaskOccurrence;
+      else delete wl.recurringOccurrenceDate;
       if (targetChanged || provided.has('occurrence')) {
         const meetingActualDate = nextMeeting ? meetingWorklogActualDate(data, nextMeeting, nextOccurrence) : undefined;
         if (meetingActualDate) wl.meetingActualDate = meetingActualDate;
@@ -4047,6 +4248,8 @@ function main() {
             if (act.worklogId === wl.id) {
               act.date = wl.date;
               act.text = syncedText;
+              if (wl.recurringOccurrenceDate) act.recurringOccurrenceDate = wl.recurringOccurrenceDate;
+              else delete act.recurringOccurrenceDate;
               if (provided.has('actor') || !act.actor) act.actor = actor;
             }
           }
@@ -4085,6 +4288,7 @@ function main() {
                 kind: 'progress',
                 text: syncedText,
                 worklogId: wl.id,
+                ...(wl.recurringOccurrenceDate ? { recurringOccurrenceDate: wl.recurringOccurrenceDate } : {}),
               });
               if (isActualEffective && (!targetItem.lastMovedAt || wl.date >= targetItem.lastMovedAt)) {
                 targetItem.lastMovedAt = wl.date;
@@ -4105,6 +4309,9 @@ function main() {
         const tableWrites = { worklogs: [wl], sequences: [] };
         if (affectedProjectsMap.size > 0) tableWrites.projects = [...affectedProjectsMap.values()];
         if (affectedItemsMap.size > 0) tableWrites.work_items = [...affectedItemsMap.values()];
+        const materialized = targetChanged || provided.has('occurrence')
+          ? materializeMeetingForWorklog(data, nextMeeting, nextOccurrence, today) : null;
+        if (materialized) tableWrites.meetings = [materialized];
         commitSqliteMutation(ctx, tableWrites);
         output({ ok: true, worklog: wl }, flags, () => console.log(`已更新工作记录 ${wl.id}`));
       } else if (cmd === 'worklogs delete') {

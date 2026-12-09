@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { Clock, FolderPlus, Zap } from 'lucide-vue-next';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isActiveWorkItem, workItemStatusLabel } from '@/utils/workItemDisplay';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import type { Meeting, MeetingCandidate, Project, ProjectHealth, ProjectRole, SemanticTone, WorkItem } from '@/types/pmbook';
 
@@ -39,7 +40,7 @@ function healthTone(health: ProjectHealth): string {
 }
 
 function isActiveItem(item: WorkItem): boolean {
-  return item.status !== '已完成' && item.status !== '已终止';
+  return isActiveWorkItem(item, today.value);
 }
 
 function itemMatchesProject(item: WorkItem, projectId: string | null): boolean {
@@ -65,6 +66,7 @@ function getAgeLabel(item: WorkItem): string {
 
 function isAttentionItem(item: WorkItem): boolean {
   if (!isActiveItem(item)) return false;
+  if (item.recurrence) return Boolean(item.riskFlag);
   const stale = getStaleDays(item);
   const followDue = Boolean(item.nextFollowUpAt && item.nextFollowUpAt <= today.value);
   const reviewDue = Boolean(item.reviewAt && item.reviewAt <= today.value);
@@ -134,9 +136,10 @@ function getPersonStats(personId: string): {
   );
   const waitingItems = items.filter(
     (w) =>
+      !w.recurrence && (
       w.status === '待反馈' ||
       w.status === '已阻塞' ||
-      Boolean(w.assignments?.some((a) => a.personId === personId && a.status === '已阻塞'))
+      Boolean(w.assignments?.some((a) => a.personId === personId && a.status === '已阻塞')))
   );
   const hours = store.worklogs
     .filter((wl) => !isPlannedWorklog(wl) && wl.personId === personId && isDateInWeek(wl.date, today.value))
@@ -225,6 +228,7 @@ const activeItems = computed(() => {
 
 const maxAgeDays = computed<number | null>(() => {
   const known = activeItems.value
+    .filter((w) => !w.recurrence)
     .map((w) => getAgeDays(w))
     .filter((d): d is number => d !== null);
   if (known.length === 0) return null;
@@ -818,8 +822,8 @@ function getMeetingElapsedDays(dateStr: string): number {
                       </span>
                     </div>
                     <div class="radar-meta">
-                      <span class="pill" :class="pillTone(store.getStatusMeta(w.status).tone)">
-                        {{ w.status }}
+                      <span class="pill" :class="w.recurrence ? 'slate' : pillTone(store.getStatusMeta(w.status).tone)">
+                        {{ workItemStatusLabel(w) }}
                       </span>
                       <span v-if="w.riskFlag" class="pill danger" style="font-size: 10px; padding: 1px 5px">
                         风险

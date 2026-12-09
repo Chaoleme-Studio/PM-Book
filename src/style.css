@@ -2149,6 +2149,37 @@ select.inline-status-select.pill {
   font-weight: 650;
   text-align: left;
 }
+.dense-table tbody tr.worklog-editing-row,
+.dense-table tbody tr.worklog-editing-row:hover {
+  background: var(--bg-active);
+}
+.dense-table tbody tr.worklog-editing-row td {
+  vertical-align: top;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.worklog-edit-attribution {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: clamp(220px, 24cqi, 320px);
+  max-width: 100%;
+  min-width: 0;
+}
+.worklog-edit-note-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 220px;
+}
+.mention-editor__input.worklog-edit-note {
+  height: auto;
+  min-height: 48px;
+  padding: 5px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
 @container main-canvas (max-width: 860px) {
   .worklog-summary-grid {
     grid-template-columns: 1fr;

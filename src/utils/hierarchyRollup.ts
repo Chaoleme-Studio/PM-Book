@@ -221,6 +221,7 @@ export function resolveItemAttribution(
     if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
       explicitScope = cur.contractScope;
     }
+    if (cur.attributionBoundary === true) break;
     cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
   }
 

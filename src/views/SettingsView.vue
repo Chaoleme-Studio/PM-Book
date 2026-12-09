@@ -972,8 +972,8 @@ function handleImportLegacyDatabase(targetPath?: string): void {
 
           <div v-if="store.isSampleMode" class="setting-row">
             <div>
-              <div class="setting-title">补充功能时间轴与排期示例</div>
-              <div class="setting-desc">仅向匹配的示例项目补充缺少的节点和跨天任务，不覆盖已有记录；重复操作不会重复添加。</div>
+              <div class="setting-title">补充周期任务、会议与功能时间轴示例</div>
+              <div class="setting-desc">仅向匹配的示例项目补充缺少的周期任务、会议、工时、节点和跨天任务，不覆盖已有记录；重复操作不会重复添加。</div>
             </div>
             <button type="button" class="btn-secondary" :disabled="Boolean(store.workspaceTransitionLabel)" @click="store.supplementSampleTimeline()">
               补充示例

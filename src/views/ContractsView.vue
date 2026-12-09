@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore, type AmbiguousModuleDraftCandidate } from '@/stores/pmbook';
+import { workItemStatusLabel } from '@/utils/workItemDisplay';
 import MentionEditor from '@/components/MentionEditor.vue';
 import type {
   AttachmentCategory,
@@ -2790,7 +2791,7 @@ function submitPaymentRecord(batchId: string): void {
                           <span class="mono">{{ item.id }}</span>
                           <span>{{ item.title }}</span>
                           <span v-if="item.contractModuleId !== row.node.id" style="opacity: 0.75">· 继承上级</span>
-                          <span style="opacity: 0.75">· {{ item.status }}</span>
+                          <span style="opacity: 0.75">· {{ workItemStatusLabel(item) }}</span>
                           <span
                             v-if="(store.workspaceRollup.byItemId.get(item.id)?.cumulativeHours ?? 0) > 0"
                             class="mono tabular"

@@ -134,6 +134,21 @@ export interface WorkItemAssignment {
   updatedAt?: string;
 }
 
+/** A task's first due date anchors every later weekly or monthly occurrence. */
+export interface RecurringTaskRule {
+  frequency: 'weekly' | 'monthly';
+  startDate: string;
+  until?: string;
+  showOnCalendar?: boolean;
+}
+
+export interface RecurringCompletion {
+  id: string;
+  occurrenceDate: string;
+  completedAt: string;
+  note?: string;
+}
+
 export interface ActivityEntry {
   id?: string;
   date: string;
@@ -141,6 +156,7 @@ export interface ActivityEntry {
   kind: 'created' | 'progress' | 'meeting' | 'status' | 'terminated';
   text: string;
   worklogId?: string;
+  recurringOccurrenceDate?: string;
   attachmentFileIds?: string[];
   mentions?: string[];
 }
@@ -152,6 +168,9 @@ export interface WorkItem {
   projectId: string;
   relatedProjectIds: string[];
   type: WorkItemType;
+  pinned?: boolean;
+  recurrence?: RecurringTaskRule;
+  recurringCompletions?: RecurringCompletion[];
   legacyType?: string;
   parentId?: string | null;
   title: string;
@@ -182,6 +201,8 @@ export interface WorkItem {
   estimatedHours?: number | null;
   linkedItemIds?: string[];
   attributionMode?: WorkAttributionMode;
+  /** Keep the saved contract/module/scope instead of filling missing fields from ancestors. */
+  attributionBoundary?: boolean;
   contractId?: string;
   contractModuleId?: string;
   contractScope?: ContractScope;
@@ -234,9 +255,13 @@ export interface MeetingMediaFile {
 
 export interface Meeting {
   id: string;
+  /** Stable identity for optional, repeatably supplemented sample data. */
+  sampleFixtureKey?: string;
   projectId: string;
   relatedProjectIds: string[];
   title: string;
+  /** Optional agenda or background, independent of the meeting minutes. */
+  summary?: string;
   date: string;
   /** Recurring occurrences are identified by their original local calendar date. */
   recurrence?: {
@@ -372,11 +397,16 @@ export type WorklogAttributionMode = WorkAttributionMode;
 
 export interface Worklog {
   id: string;
+  /** Identifies an optional, repeatably supplementable example in the sample workspace. */
+  sampleFixtureKey?: string;
   date: string;
   personId: string;
   recorderId?: string;
   projectId: string;
   itemId: string;
+  /** Last known item title when its worklog is retained after deletion. */
+  itemTitle?: string;
+  recurringOccurrenceDate?: string;
   meetingId?: string;
   meetingOccurrenceDate?: string;
   /** Last known displayed date of the meeting, retained if it is deleted. */
@@ -507,6 +537,7 @@ export interface ReportSnapshotEntry {
   projectId: string;
   projectName?: string;
   itemId: string;
+  itemTitle?: string;
   hours: number | null;
   workCategory?: string;
   entryType?: WorklogEntryType;

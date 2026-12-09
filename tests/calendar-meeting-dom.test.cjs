@@ -31,6 +31,7 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
       return component;
     };
     await loadComponent('src/components/MentionEditor.vue');
+    await loadComponent('src/components/MentionText.vue');
     const calendar = await loadComponent('src/views/CalendarView.vue');
     const worklogs = await loadComponent('src/views/WorklogsView.vue');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
@@ -93,20 +94,36 @@ test('calendar creates dated work and meetings, renders cross-week spans, and re
     button('新建会议').click(); await vue.nextTick();
     await input(target.querySelector('[aria-label="新建标题"]'), '未来预约');
     await input(target.querySelector('[aria-label="会议开始时间（可选）"]'), '09:45');
+    await input(target.querySelector('[aria-label="会议摘要（可选）"]'), '会前确认演示资料');
     target.querySelector('[aria-label="新建标题"]').closest('form').dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true })); await vue.nextTick();
     const createdMeeting = store.meetings.find((meeting) => meeting.title === '未来预约');
     assert.equal(createdMeeting.date, '2028-02-25 09:45');
+    assert.equal(createdMeeting.summary, '会前确认演示资料');
     assert.deepEqual(createdMeeting.notesHtml, []);
 
     button('新建任务').click(); await vue.nextTick();
     await input(target.querySelector('[aria-label="新建标题"]'), '跨周任务');
+    await input(target.querySelector('[aria-label="事项摘要（可选）"]'), '跨周任务背景摘要说明');
     const createForm = target.querySelector('[aria-label="新建标题"]').closest('form');
     await input(createForm.querySelector('input[type="date"]'), '2028-03-04');
     createForm.dispatchEvent(new browser.Event('submit', { bubbles: true, cancelable: true })); await vue.nextTick();
     const crossWeek = store.workItems.find((entry) => entry.title === '跨周任务');
     assert.equal(crossWeek.startDate, '2028-02-25'); assert.equal(crossWeek.endDate, '2028-03-04');
+    assert.equal(crossWeek.summary, '跨周任务背景摘要说明');
+    assert.match(target.textContent, /跨周任务背景摘要说明/, '排期覆盖当日列表应展示事项摘要');
+    const dueWithSummary = store.createWorkItem({ title: '当日截止带摘要任务', projectId: 'P-001', dueDate: '2028-02-25', summary: '截止任务对应摘要内容', openInInspector: false });
+    await vue.nextTick();
+    assert.ok(dueWithSummary);
+    assert.match(target.textContent, /截止任务对应摘要内容/, '当日截止待办列表也应展示事项摘要');
     const bars = [...target.querySelectorAll('.cal-span-bar')].filter((entry) => entry.textContent.includes('跨周任务'));
     assert.equal(bars.length, 2); assert.ok(bars.some((entry) => entry.classList.contains('cont-right'))); assert.ok(bars.some((entry) => entry.classList.contains('cont-left')));
+
+    const previewCount = store.meetings.length;
+    store.openMeetingOccurrence(valid.id, '2028-03-25', '2028-03-25');
+    assert.equal(store.meetings.length, previewCount, '查看计划场次不得生成空会议');
+    assert.equal(store.meetingOccurrencePreview?.occurrenceDate, '2028-03-25');
+    assert.equal(store.actOnMeetingOccurrence('record'), true, '明确记录时才生成会议场次');
+    assert.ok(store.meetings.some((meeting) => meeting.seriesId === valid.id && meeting.occurrenceDate === '2028-03-25'));
 
     const targetSelect = target.querySelector('[aria-label="关联事项或会议"]');
     await choose(targetSelect, `meeting:${invalid.id}`);

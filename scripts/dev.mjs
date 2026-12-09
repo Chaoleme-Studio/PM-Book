@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -7,6 +6,7 @@ import { createServer as createHttpServer } from 'node:http';
 import ts from 'typescript';
 import { createServer } from 'vite';
 import { prepareDesktopRuntime } from './desktop-runtime.mjs';
+import { shouldGenerateAppIcons } from './icon-paths.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let server;
@@ -122,7 +122,7 @@ process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
 
 try {
-  if (!fs.existsSync(path.join(root, 'public', 'branding', 'app.png')) && fs.existsSync(path.join(root, 'icon.jpg'))) {
+  if (shouldGenerateAppIcons(root)) {
     const result = spawnSync(process.execPath, [path.join(root, 'scripts', 'generate-icons.mjs')], { cwd: root, stdio: 'inherit' });
     if (result.status !== 0) throw result.error || new Error('生成应用图标失败。');
   }

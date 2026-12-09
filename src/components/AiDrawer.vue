@@ -4,6 +4,7 @@ import { usePmBookStore } from '@/stores/pmbook';
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { classifyTodoTimeBucket } from '@/utils/v2Migration';
 import { splitMentionText } from '@/utils/mentions';
+import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import type { AiCitation, MentionTodo, WorkItem } from '@/types/pmbook';
 
 const store = usePmBookStore();
@@ -124,7 +125,7 @@ function answerContractModulesAndManDays(q: string): { text: string; cites: AiCi
 
   const modItemCites: AiCitation[] = [];
   for (const w of store.workItems) {
-    if (w.contractModuleId || (!w.contractModuleId && q.includes('未关联') && w.status !== '已完成' && w.status !== '已终止')) {
+    if (w.contractModuleId || (!w.contractModuleId && q.includes('未关联') && isActiveWorkItem(w, store.currentDate))) {
       modItemCites.push({ type: 'item', id: w.id, label: `${w.id} ${w.title.slice(0, 14)}` });
     }
   }
@@ -203,7 +204,7 @@ function answerDueDatesAndHierarchy(q: string): { text: string; cites: AiCitatio
   const namedProject = store.projects.find((p) => q.includes(p.name));
 
   const activeItems = store.workItems.filter((w) => {
-    if (w.status === '已完成' || w.status === '已终止') return false;
+    if (!isActiveWorkItem(w, today)) return false;
     if (namedPerson && w.ownerId !== namedPerson.id && !w.participantIds?.includes(namedPerson.id)) {
       return false;
     }
@@ -219,7 +220,10 @@ function answerDueDatesAndHierarchy(q: string): { text: string; cites: AiCitatio
   const future: WorkItem[] = [];
   const unscheduled: WorkItem[] = [];
 
-  for (const w of activeItems) {
+  // A repeat rule supplies occurrence dates, not an ordinary deadline.
+  // Keep those series out of ordinary overdue/unscheduled buckets.
+  const recurring = activeItems.filter((w) => w.recurrence);
+  for (const w of activeItems.filter((item) => !item.recurrence)) {
     const bucket = classifyTodoTimeBucket(w.dueDate, w.status, today, week.start, week.end);
     if (bucket === 'overdue') overdue.push(w);
     else if (bucket === 'today') dueToday.push(w);
@@ -262,6 +266,9 @@ function answerDueDatesAndHierarchy(q: string): { text: string; cites: AiCitatio
   }
   if (unscheduled.length > 0) {
     lines.push(`\n另有 ${unscheduled.length} 项活跃需求/任务未设截止日期（归入「未安排时间」）。`);
+  }
+  if (recurring.length > 0) {
+    lines.push(`\n另有 ${recurring.length} 个周期任务，按期次在个人日历的「本周固定事项」查看。`);
   }
 
   const citePool = [...overdue, ...dueToday, ...dueThisWeek, ...future];

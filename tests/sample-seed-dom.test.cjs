@@ -8,10 +8,10 @@ test('new sample has calendar spans and module milestones without changing the e
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-sample-seed-'));
   const { Window } = await import('happy-dom');
   const browser = new Window({ url: 'http://localhost/' });
-  const globals = ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event', 'localStorage'];
+  const globals = ['window', 'document', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Event', 'localStorage', 'getComputedStyle'];
   const previous = new Map(globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const key of globals) {
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? browser : browser[key] });
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: key === 'window' ? browser : key === 'getComputedStyle' ? browser.getComputedStyle.bind(browser) : browser[key] });
   }
   let server;
   let app;
@@ -39,6 +39,13 @@ test('new sample has calendar spans and module milestones without changing the e
           static now() { return time; }
         };
         const sample = createSeedWorkspace();
+        const pinnedProjects = sample.projects.filter((project) => project.pinned);
+        assert.deepEqual(pinnedProjects.map((project) => project.id), ['P-001'], 'sample should keep only one pinned project so auto-recommendation works');
+        assert.ok(sample.projects.every((project) => project.rootPath === ''), 'sample projects must not contain OS-specific hardcoded paths');
+        assert.ok(sample.files.every((file) => !['04-项目档案', '08-研发与交付', '06-事项资料', '07-会议记录', '10-汇报与沟通', '03-合同与付款', '11-验收与移交'].includes(file.folder)), 'sample files must use V2 folders');
+        assert.ok((sample.notes ?? []).length >= 2, 'sample workspace should include initial notes');
+        assert.ok(sample.reportSnapshots[0]?.entries?.length > 0 && sample.reportSnapshots[0]?.referenceIds?.itemIds?.length > 0, 'sample report snapshot should include V2 frozen entries and references');
+        assert.ok(sample.workItems.filter((entry) => entry.recurrence).every((entry) => entry.status === '进行中'));
         const item = sample.workItems.find((entry) => entry.id === 'WI-017');
         assert.ok(item.startDate < today && item.endDate > today);
         assert.equal(item.ownerId, 'U-ME');
@@ -52,8 +59,8 @@ test('new sample has calendar spans and module milestones without changing the e
       globalThis.Date = RealDate;
     }
 
-    const loadClientComponent = async (name) => {
-      const filename = `src/views/${name}.vue`;
+    const loadClientComponent = async (name, area = 'views') => {
+      const filename = `src/${area}/${name}.vue`;
       const descriptor = parse(fs.readFileSync(path.resolve(filename), 'utf8')).descriptor;
       const bindings = compileScript(descriptor, { id: `sample-${name}` }).bindings;
       const compiled = compileTemplate({ source: descriptor.template.content, filename, id: `sample-${name}`, compilerOptions: { mode: 'function', bindingMetadata: bindings } });
@@ -104,16 +111,36 @@ test('new sample has calendar spans and module milestones without changing the e
     store.$patch(createSeedWorkspace());
     const target = browser.document.createElement('div');
     browser.document.body.append(target);
+    // Vite's SSR-loaded child component only has ssrRender. Compile its real
+    // client template before mounting CalendarView, just like the view itself.
+    await loadClientComponent('MentionEditor', 'components');
+    await loadClientComponent('MentionText', 'components');
+    const vueWarnings = [];
     const mount = async (name) => {
       app?.unmount();
       app = vue.createApp(await loadClientComponent(name));
+      app.config.warnHandler = (message, _instance, trace) => vueWarnings.push(`${message}${trace}`);
       app.use(pinia);
       app.provide(vue.ssrContextKey, { modules: new Set() });
       app.mount(target);
       await vue.nextTick();
     };
     await mount('CalendarView');
+    assert.ok(target.querySelector('textarea[aria-label="工作内容说明"]'), 'the real mention editor must render its textarea');
+    assert.deepEqual(vueWarnings, [], 'mounting the calendar must not emit Vue warnings');
     assert.ok([...target.querySelectorAll('[title]')].some((element) => element.title.includes('价格监控接口联调与验收准备（示例排期）') && element.title.includes(' ~ ')), 'default month should render the explicit multiday item');
+    assert.match(target.textContent, /直接关联二期付款 35% 节点/, 'WI-009 summary should display on calendar today view');
+    const fixedWeek = target.querySelector('[aria-label="本周固定事项"]');
+    assert.ok(fixedWeek);
+    for (const title of ['每周四商品标准化定量分析', '每周五项目风险回顾', '每月投入与人天复核']) {
+      assert.ok(fixedWeek.textContent.includes(title), `默认日历未显示周期示例 ${title}`);
+    }
+    const projectFilter = target.querySelector('[aria-label="筛选项目"]');
+    const personFilter = target.querySelector('[aria-label="筛选人员"]');
+    projectFilter.value = 'P-001'; projectFilter.dispatchEvent(new browser.Event('change', { bubbles: true }));
+    personFilter.value = 'U-ME'; personFilter.dispatchEvent(new browser.Event('change', { bubbles: true }));
+    await vue.nextTick();
+    assert.equal(fixedWeek.querySelectorAll('button.source-row').length, 3, '本人及示例项目筛选下仍显示三条周期示例');
     await mount('MilestonesView');
     assert.match(target.textContent, /二期核心需求与外部比价方案终审/);
     const button = [...target.querySelectorAll('button')].find((element) => element.textContent.trim() === '合同功能时间轴');
@@ -124,6 +151,7 @@ test('new sample has calendar spans and module milestones without changing the e
       assert.ok([...target.querySelectorAll('.module-gantt__point')].some((point) => point.title.includes(title)), `missing milestone ${title}`);
     }
     assert.ok([...target.querySelectorAll('.module-gantt__range')].some((bar) => bar.title.includes('价格监控接口联调与验收准备')));
+    assert.deepEqual(vueWarnings, [], 'mounting the milestone view must not emit Vue warnings');
   } finally {
     app?.unmount();
     if (store) await store.flushPendingPersistence();

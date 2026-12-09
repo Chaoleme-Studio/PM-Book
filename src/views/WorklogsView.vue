@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { Check, Pencil, Trash2, X } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import MentionEditor from '@/components/MentionEditor.vue';
+import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { getWeekRange, isDateInWeek } from '@/utils/week';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
@@ -40,6 +41,7 @@ const projectId = ref<string>(store.scopedProject?.id ?? '');
 const itemId = ref<string>('');
 const meetingId = ref<string>('');
 const meetingOccurrenceDate = ref<string>('');
+const recurringOccurrenceDate = ref<string>('');
 const hoursInput = ref<string>('');
 const workCategory = ref<string>('');
 const entryType = ref<WorklogEntryType | ''>('');
@@ -59,6 +61,7 @@ const editProjectId = ref<string>('');
 const editItemId = ref<string>('');
 const editMeetingId = ref<string>('');
 const editMeetingOccurrenceDate = ref<string>('');
+const editRecurringOccurrenceDate = ref<string>('');
 const editHoursInput = ref<string>('');
 const editWorkCategory = ref<string>('');
 const editEntryType = ref<WorklogEntryType | ''>('');
@@ -66,6 +69,7 @@ const editModuleSelection = ref<string>('__UNASSIGNED__');
 const editScopeSelection = ref<'__AUTO__' | ContractScope>('__AUTO__');
 const editNote = ref<string>('');
 let isInitializingEdit = false;
+let historicalEditBaseline: { id: string; projectId: string; module: string; scope: '__AUTO__' | ContractScope } | null = null;
 
 function entryTypeBadge(t?: WorklogEntryType): { label: string; tone: string } | null {
   if (t === 'actual') return { label: '实际', tone: 'ok' };
@@ -106,11 +110,11 @@ const selectableItems = computed<WorkItem[]>(() => {
 });
 
 const activeSelectableItems = computed<WorkItem[]>(() =>
-  selectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+  selectableItems.value.filter((w) => Boolean(w.recurrence) || (w.status !== '已完成' && w.status !== '已终止'))
 );
 
 const closedSelectableItems = computed<WorkItem[]>(() =>
-  selectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+  selectableItems.value.filter((w) => !w.recurrence && (w.status === '已完成' || w.status === '已终止'))
 );
 
 const editSelectableItems = computed<WorkItem[]>(() => {
@@ -127,11 +131,11 @@ const editSelectableItems = computed<WorkItem[]>(() => {
 });
 
 const editActiveSelectableItems = computed<WorkItem[]>(() =>
-  editSelectableItems.value.filter((w) => w.status !== '已完成' && w.status !== '已终止')
+  editSelectableItems.value.filter((w) => Boolean(w.recurrence) || (w.status !== '已完成' && w.status !== '已终止'))
 );
 
 const editClosedSelectableItems = computed<WorkItem[]>(() =>
-  editSelectableItems.value.filter((w) => w.status === '已完成' || w.status === '已终止')
+  editSelectableItems.value.filter((w) => !w.recurrence && (w.status === '已完成' || w.status === '已终止'))
 );
 
 const selectableMeetings = computed(() => store.meetings.filter((meeting) => !projectId.value || meeting.projectId === projectId.value || (meeting.relatedProjectIds ?? []).includes(projectId.value)));
@@ -141,6 +145,7 @@ const targetSelection = computed({
   set: (value: string) => {
     meetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
     itemId.value = meetingId.value ? '' : value;
+    recurringOccurrenceDate.value = '';
     meetingOccurrenceDate.value = '';
     const meeting = store.meetings.find((entry) => entry.id === meetingId.value);
     if (meeting?.recurrence) meetingOccurrenceDate.value = meetingOccurrences(meeting, logDate.value, logDate.value)[0]?.key ?? '';
@@ -151,6 +156,7 @@ const editTargetSelection = computed({
   set: (value: string) => {
     editMeetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
     editItemId.value = editMeetingId.value ? '' : value;
+    editRecurringOccurrenceDate.value = '';
     editMeetingOccurrenceDate.value = '';
     const meeting = store.meetings.find((entry) => entry.id === editMeetingId.value);
     if (meeting?.projectId && !editProjectId.value) editProjectId.value = meeting.projectId;
@@ -179,11 +185,11 @@ const workItemById = computed<Map<string, WorkItem>>(() => {
 });
 
 function formatWorkItemOptionLabel(w: WorkItem, includeStatus = false): string {
-  const typeTag = w.type === '需求' ? '需求' : '任务';
+  const typeTag = w.recurrence ? '周期任务' : w.type === '需求' ? '需求' : '任务';
   const attr = resolveItemAttribution(w, workItemById.value, store.contracts);
   const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
   const modTag = module ? (module.code ? `${module.code} ${module.name}` : module.name) : '未关联模块';
-  const statusTag = includeStatus ? `[${w.status}] ` : '';
+  const statusTag = includeStatus && !w.recurrence ? `[${w.status}] ` : '';
   return `[${typeTag}] ${w.id} · ${statusTag}${w.title.slice(0, 12)} (${modTag})`;
 }
 
@@ -534,10 +540,13 @@ const byProjectRows = computed<ProjectHourRow[]>(() => {
 });
 
 const composerHoursCheck = computed(() => parseOptionalHours(hoursInput.value));
+const composerRecurringItem = computed(() => store.workItems.find((item) => item.id === itemId.value && item.recurrence));
+const editRecurringItem = computed(() => store.workItems.find((item) => item.id === editItemId.value && item.recurrence));
 
 const canSubmit = computed<boolean>(
   () => note.value.trim().length > 0 && Boolean(itemId.value || meetingId.value) && composerHoursCheck.value.valid &&
-    (!store.meetings.find((meeting) => meeting.id === meetingId.value)?.recurrence || Boolean(meetingOccurrenceDate.value))
+    (!store.meetings.find((meeting) => meeting.id === meetingId.value)?.recurrence || Boolean(meetingOccurrenceDate.value)) &&
+    (!composerRecurringItem.value || Boolean(recurringOccurrenceDate.value))
 );
 
 function onHoursInput(event: Event): void {
@@ -588,6 +597,7 @@ function submitWorklog(): void {
       attributionMode,
       ...(meetingId.value ? { meetingId: meetingId.value } : {}),
       ...(meetingOccurrenceDate.value ? { meetingOccurrenceDate: meetingOccurrenceDate.value } : {}),
+      ...(composerRecurringItem.value ? { recurringOccurrenceDate: recurringOccurrenceDate.value } : {}),
       ...(explicitContractId !== undefined ? { contractId: explicitContractId } : {}),
       ...(explicitModuleId !== undefined ? { contractModuleId: explicitModuleId } : {}),
       ...(scopeSelection.value !== '__AUTO__' ? { contractScope: scopeSelection.value } : {}),
@@ -610,6 +620,7 @@ function startEdit(wl: Worklog): void {
   editItemId.value = wl.itemId;
   editMeetingId.value = wl.meetingId ?? '';
   editMeetingOccurrenceDate.value = wl.meetingOccurrenceDate ?? '';
+  editRecurringOccurrenceDate.value = wl.recurringOccurrenceDate ?? '';
   editHoursInput.value = wl.hours !== null ? String(wl.hours) : '';
   editWorkCategory.value = wl.workCategory ?? '';
   editEntryType.value = wl.entryType ?? '';
@@ -639,11 +650,15 @@ function startEdit(wl: Worklog): void {
   } else {
     editScopeSelection.value = '__AUTO__';
   }
+  historicalEditBaseline = wl.itemTitle && !wl.itemId && !wl.meetingId
+    ? { id: wl.id, projectId: editProjectId.value, module: editModuleSelection.value, scope: editScopeSelection.value }
+    : null;
   isInitializingEdit = false;
 }
 
 function cancelEdit(): void {
   editingId.value = null;
+  historicalEditBaseline = null;
 }
 
 const editHoursCheck = computed(() => parseOptionalHours(editHoursInput.value));
@@ -689,6 +704,14 @@ function saveEdit(worklogId: string): void {
     nextModuleId = editModuleSelection.value;
   }
 
+  // An orphaned historical record can retain a contract without a module.
+  // The ordinary editor has no selector for that combination, so a note-only
+  // edit must not silently replace its frozen attribution with "unassigned".
+  const preserveHistoricalAttribution = Boolean(
+    existing && historicalEditBaseline?.id === worklogId && !editItemId.value && !editMeetingId.value &&
+    editProjectId.value === historicalEditBaseline.projectId &&
+    editModuleSelection.value === historicalEditBaseline.module && editScopeSelection.value === historicalEditBaseline.scope
+  );
   const updated = store.updateWorklog(worklogId, {
     date: editDate.value || store.currentDate,
     personId: editPersonId.value || 'U-ME',
@@ -696,18 +719,24 @@ function saveEdit(worklogId: string): void {
     itemId: editItemId.value,
     meetingId: editMeetingId.value,
     ...(editMeetingOccurrenceDate.value !== (existing?.meetingOccurrenceDate ?? '') ? { meetingOccurrenceDate: editMeetingOccurrenceDate.value } : {}),
-    attributionMode,
-    contractId: nextContractId,
-    contractModuleId: nextModuleId,
-    ...(editScopeSelection.value !== '__AUTO__'
-      ? { contractScope: editScopeSelection.value }
-      : { contractScope: undefined }),
+    ...(editRecurringOccurrenceDate.value !== (existing?.recurringOccurrenceDate ?? '') ? { recurringOccurrenceDate: editRecurringOccurrenceDate.value } : {}),
+    ...(!preserveHistoricalAttribution ? {
+      attributionMode,
+      contractId: nextContractId,
+      contractModuleId: nextModuleId,
+      ...(editScopeSelection.value !== '__AUTO__'
+        ? { contractScope: editScopeSelection.value }
+        : { contractScope: undefined }),
+    } : {}),
     hours: editHoursCheck.value.value,
     workCategory: editWorkCategory.value,
     entryType: editEntryType.value,
     note: cleanNote,
   });
-  if (updated) editingId.value = null;
+  if (updated) {
+    editingId.value = null;
+    historicalEditBaseline = null;
+  }
 }
 
 function removeWorklog(wl: Worklog): void {
@@ -789,7 +818,7 @@ function removeWorklog(wl: Worklog): void {
             aria-label="关联事项或会议"
           >
             <option value="">请选择需求、任务或会议</option>
-            <optgroup v-if="activeSelectableItems.length > 0" label="活跃事项">
+            <optgroup v-if="activeSelectableItems.length > 0" label="需求、任务与周期任务">
               <option v-for="w in activeSelectableItems" :key="w.id" :value="w.id">
                 {{ formatWorkItemOptionLabel(w) }}
               </option>
@@ -808,6 +837,7 @@ function removeWorklog(wl: Worklog): void {
           </select>
           <input v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" v-model="meetingOccurrenceDate" type="date" class="mini-input" aria-label="会议场次日期" title="填写该场会议的原始日期" />
           <span v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" style="font-size: 11px; color: var(--text-muted)">请选择该系列的场次原始日期</span>
+          <RecurringOccurrenceInput v-if="composerRecurringItem" v-model="recurringOccurrenceDate" :item="composerRecurringItem" :anchor-date="logDate" label="工作期次" />
 
 
           <div style="display: inline-flex; align-items: center; gap: 4px">
@@ -969,7 +999,7 @@ function removeWorklog(wl: Worklog): void {
                 <tr v-if="index === 0 || visibleLogs[index - 1].date !== wl.date" class="worklog-date-heading">
                   <th colspan="6" scope="rowgroup">{{ wl.date }} · {{ dateBadge(wl.date).label }}</th>
                 </tr>
-              <tr :style="editingId === wl.id ? 'background: var(--bg-active); cursor: default' : 'cursor: default'">
+              <tr :class="{ 'worklog-editing-row': editingId === wl.id }" style="cursor: default">
                 <!-- Inline Edit Mode -->
                 <template v-if="editingId === wl.id">
                   <td style="white-space: nowrap">
@@ -977,7 +1007,7 @@ function removeWorklog(wl: Worklog): void {
                       v-model="editDate"
                       type="date"
                       class="mini-input mono tabular"
-                      style="width: 124px; height: 25px; font-size: 11.5px"
+                      style="width: 128px; height: 26px; font-size: 11.5px"
                       aria-label="编辑日期"
                     />
                   </td>
@@ -985,7 +1015,7 @@ function removeWorklog(wl: Worklog): void {
                     <select
                       v-model="editPersonId"
                       class="mini-select"
-                      style="width: 96px; height: 25px; font-size: 11.5px"
+                      style="width: 100px; height: 26px; font-size: 11.5px"
                       aria-label="编辑执行人"
                     >
                       <option v-for="p in editPersonOptions" :key="p.id" :value="p.id">
@@ -993,12 +1023,12 @@ function removeWorklog(wl: Worklog): void {
                       </option>
                     </select>
                   </td>
-                  <td>
-                    <div style="display: flex; flex-direction: column; gap: 4px; min-width: 195px">
+                  <td class="cell-wrap-sm">
+                    <div class="worklog-edit-attribution">
                       <select
                         v-model="editProjectId"
                         class="mini-select"
-                        style="height: 24px; font-size: 11px"
+                        style="width: 100%; max-width: 100%; min-width: 0; height: 26px; font-size: 11.5px"
                         aria-label="编辑归属项目"
                       >
                         <option value="">日常跨项目协调</option>
@@ -1009,13 +1039,13 @@ function removeWorklog(wl: Worklog): void {
                       <select
                         v-model="editTargetSelection"
                         class="mini-select"
-                        style="height: 24px; font-size: 11px"
+                        style="width: 100%; max-width: 100%; min-width: 0; height: 26px; font-size: 11.5px"
                         aria-label="编辑关联事项或会议"
                       >
                         <option value="">无关联（历史记录）</option>
                         <option v-if="editItemId && !store.workItems.some((item) => item.id === editItemId)" :value="editItemId">{{ editItemId }}（已删除）</option>
                         <option v-if="editMeetingId && !store.meetings.some((meeting) => meeting.id === editMeetingId)" :value="`meeting:${editMeetingId}`">{{ editingWorklog?.meetingTitle || editMeetingId }}（已删除）</option>
-                        <optgroup v-if="editActiveSelectableItems.length > 0" label="活跃事项">
+                        <optgroup v-if="editActiveSelectableItems.length > 0" label="需求、任务与周期任务">
                           <option v-for="w in editActiveSelectableItems" :key="w.id" :value="w.id">
                             {{ formatWorkItemOptionLabel(w) }}
                           </option>
@@ -1032,12 +1062,13 @@ function removeWorklog(wl: Worklog): void {
                           <option v-for="meeting in editSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
                         </optgroup>
                       </select>
-                      <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input" aria-label="编辑会议场次日期" />
-                      <div style="display: flex; gap: 4px">
+                      <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input" style="width: 100%; height: 26px; font-size: 11.5px" aria-label="编辑会议场次日期" />
+                      <RecurringOccurrenceInput v-if="editRecurringItem" v-model="editRecurringOccurrenceDate" :item="editRecurringItem" :anchor-date="editDate" label="编辑工作期次" />
+                      <div style="display: flex; gap: 5px; flex-wrap: wrap; min-width: 0">
                         <select
                           v-model="editModuleSelection"
                           class="mini-select"
-                          style="height: 24px; font-size: 11px; flex: 1; min-width: 120px"
+                          style="height: 26px; font-size: 11.5px; flex: 1 1 130px; min-width: 0"
                           aria-label="编辑所属合同功能模块"
                         >
                           <option v-if="editItemId" value="__INHERIT__">{{ editInheritLabel }}</option>
@@ -1057,7 +1088,7 @@ function removeWorklog(wl: Worklog): void {
                         <select
                           v-model="editScopeSelection"
                           class="mini-select"
-                          style="height: 24px; font-size: 11px; width: 128px"
+                          style="height: 26px; font-size: 11.5px; flex: 0 0 112px; width: 112px"
                           aria-label="编辑合同范围"
                         >
                           <option value="__AUTO__">
@@ -1070,21 +1101,20 @@ function removeWorklog(wl: Worklog): void {
                     </div>
                   </td>
                   <td class="cell-wrap">
-                    <div style="display: flex; flex-direction: column; gap: 4px">
+                    <div class="worklog-edit-note-col">
                       <MentionEditor
                         v-model="editNote"
-                        compact
-                        rows="1"
-                        class="mini-input"
+                        :rows="2"
+                        class="mini-input worklog-edit-note"
                         aria-label="编辑工作内容"
-                        @keydown.enter.prevent="saveEdit(wl.id)"
+                        @keydown.enter.exact.prevent="saveEdit(wl.id)"
                         @keydown.esc.prevent="cancelEdit"
                       />
                       <div style="display: flex; gap: 5px; flex-wrap: wrap">
                         <select
                           v-model="editWorkCategory"
                           class="mini-select"
-                          style="height: 23px; font-size: 11px; width: 112px"
+                          style="height: 25px; font-size: 11.5px; width: 112px"
                           aria-label="编辑工作类别"
                         >
                           <option value="">未分类</option>
@@ -1095,7 +1125,7 @@ function removeWorklog(wl: Worklog): void {
                         <select
                           v-model="editEntryType"
                           class="mini-select"
-                          style="height: 23px; font-size: 11px; width: 96px"
+                          style="height: 25px; font-size: 11.5px; width: 96px"
                           aria-label="编辑记录性质"
                         >
                           <option value="">性质未标</option>
@@ -1111,7 +1141,7 @@ function removeWorklog(wl: Worklog): void {
                       :value="editHoursInput"
                       type="number"
                       class="mini-input tabular"
-                      style="width: 68px; height: 25px; font-size: 11.5px"
+                      style="width: 72px; height: 26px; font-size: 11.5px"
                       step="0.5"
                       placeholder="留空待补"
                       aria-label="编辑工时"
@@ -1178,6 +1208,9 @@ function removeWorklog(wl: Worklog): void {
                         >
                           {{ wl.itemId }}
                         </span>
+                        <span v-else-if="wl.itemTitle" class="pill slate pill-square">
+                          {{ wl.itemTitle }}（已删除）
+                        </span>
                         <template v-if="wl.meetingId || wl.meetingTitle">
                           <button v-if="meetingLogInfo(wl).target" type="button" class="item-ref-tag" @click="openMeetingLog(wl)">会议 · {{ meetingLogInfo(wl).title }}</button>
                           <span v-else class="pill slate pill-square">会议 · {{ meetingLogInfo(wl).title }}（已删除）</span>
@@ -1204,6 +1237,7 @@ function removeWorklog(wl: Worklog): void {
                   </td>
                   <td class="cell-wrap">
                     <div style="display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap">
+                      <span v-if="wl.recurringOccurrenceDate" class="mono" style="font-size: 10.5px; color: var(--text-muted)">期次 {{ wl.recurringOccurrenceDate }}</span>
                       <span
                         v-if="wl.workCategory"
                         class="pill slate pill-square"

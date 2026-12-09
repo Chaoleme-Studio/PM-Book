@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   FilePlus2,
   FolderInput,
   FolderOpen,
@@ -244,6 +246,31 @@ const folderTree = computed<FolderTreeNode[]>(() => {
 });
 
 const allFolderPaths = computed<string[]>(() => folderTree.value.map((n) => n.path));
+
+// Keep each project's accordion state independently while this view is open.
+const collapsedFoldersByProject = ref<Record<string, string[]>>({});
+const folderStateKey = computed(() => `${store.isSampleMode ? 'sample' : 'prod'}:${activeProject.value?.id ?? ''}`);
+const collapsedFolders = computed(() => new Set(collapsedFoldersByProject.value[folderStateKey.value] ?? []));
+const foldersWithChildren = computed(() => new Set(folderTree.value.flatMap((node) => {
+  const slash = node.path.lastIndexOf('/');
+  return slash >= 0 ? [node.path.slice(0, slash)] : [];
+})));
+const visibleFolderTree = computed(() => folderTree.value.filter((node) => {
+  let slash = node.path.lastIndexOf('/');
+  while (slash >= 0) {
+    const parent = node.path.slice(0, slash);
+    if (collapsedFolders.value.has(parent)) return false;
+    slash = parent.lastIndexOf('/');
+  }
+  return true;
+}));
+
+function toggleFolderCollapse(path: string): void {
+  const next = new Set(collapsedFolders.value);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  collapsedFoldersByProject.value = { ...collapsedFoldersByProject.value, [folderStateKey.value]: [...next] };
+}
 
 watch(folderTree, (nodes) => {
   if (selectedFolder.value !== 'ALL' && !nodes.some((n) => n.path === selectedFolder.value)) {
@@ -1116,36 +1143,52 @@ function handleNativeDrop(event: DragEvent): void {
             <span class="nav-badge tabular">{{ projectFiles.length }}</span>
           </button>
 
-          <button
-            v-for="node in folderTree"
+          <div
+            v-for="node in visibleFolderTree"
             :key="node.path"
-            type="button"
             class="folder-node"
             :class="{ active: selectedFolder === node.path }"
             :style="{ paddingLeft: `${8 + node.depth * 12}px` }"
             :title="node.path"
-            @click="selectedFolder = node.path"
           >
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-              {{ node.depth > 0 ? '└ ' : '' }}📁 {{ node.name }}
-              <span
-                v-if="node.depth === 0 && isLegacyFolderName(node.path)"
-                style="font-size: 9.5px; color: var(--text-faint); margin-left: 3px"
-                title="兼容保留的历史目录映射"
-              >
-                (历史)
-              </span>
-            </span>
-            <span
-              class="nav-badge tabular"
-              :class="{
-                danger: folderHasIssue(node.path) && folderCount(node.path) > 0,
-              }"
-              :style="folderCount(node.path) === 0 ? { opacity: 0.65 } : undefined"
+            <button
+              v-if="foldersWithChildren.has(node.path)"
+              type="button"
+              class="icon-btn"
+              style="width: 18px; height: 18px; flex-shrink: 0"
+              :aria-label="`${collapsedFolders.has(node.path) ? '展开' : '收起'}目录 ${node.name}`"
+              :aria-expanded="!collapsedFolders.has(node.path)"
+              @click.stop="toggleFolderCollapse(node.path)"
             >
-              {{ folderCount(node.path) }}
-            </span>
-          </button>
+              <ChevronRight v-if="collapsedFolders.has(node.path)" :size="12" />
+              <ChevronDown v-else :size="12" />
+            </button>
+            <span v-else style="width: 18px; flex-shrink: 0" aria-hidden="true" />
+            <button
+              type="button"
+              style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer"
+              :aria-label="`筛选目录 ${node.path}`"
+              @click="selectedFolder = node.path"
+            >
+              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                📁 {{ node.name }}
+                <span
+                  v-if="node.depth === 0 && isLegacyFolderName(node.path)"
+                  style="font-size: 9.5px; color: var(--text-faint); margin-left: 3px"
+                  title="兼容保留的历史目录映射"
+                >
+                  (历史)
+                </span>
+              </span>
+              <span
+                class="nav-badge tabular"
+                :class="{ danger: folderHasIssue(node.path) && folderCount(node.path) > 0 }"
+                :style="folderCount(node.path) === 0 ? { opacity: 0.65 } : undefined"
+              >
+                {{ folderCount(node.path) }}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 

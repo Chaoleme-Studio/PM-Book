@@ -4,6 +4,7 @@ import { Archive, Pencil, RotateCcw, UserPlus } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { isDateInWeek } from '@/utils/week';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Person, WorkItem } from '@/types/pmbook';
 
@@ -81,7 +82,7 @@ const selectedPersonId = computed(() =>
 );
 
 function isActiveItem(w: WorkItem): boolean {
-  return w.status !== '已完成' && w.status !== '已终止';
+  return isActiveWorkItem(w, store.currentDate);
 }
 
 const personStatsMap = computed<Map<string, PersonSummaryStats>>(() => {

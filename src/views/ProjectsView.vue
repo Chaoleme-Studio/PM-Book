@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Project, ProjectHealth, ProjectRole, WorkItem } from '@/types/pmbook';
 
@@ -117,7 +118,7 @@ watch(roles, (nextRoles) => {
 });
 
 function isActiveItem(w: WorkItem): boolean {
-  return w.status !== '已完成' && w.status !== '已终止';
+  return isActiveWorkItem(w, store.currentDate);
 }
 
 function getActiveItemCount(projectId: string): number {

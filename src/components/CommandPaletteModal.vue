@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { workItemStatusLabel } from '@/utils/workItemDisplay';
 import type { RouteKey } from '@/types/pmbook';
 
 const store = usePmBookStore();
@@ -190,10 +191,10 @@ const results = computed<CmdRowEntry[]>(() => {
       key: `item-${w.id}`,
       group: '需求与任务',
       badge: w.id,
-      tone: normalizeTone(store.getStatusMeta(w.status).tone),
+      tone: w.recurrence ? 'slate' : normalizeTone(store.getStatusMeta(w.status).tone),
       title: w.title,
       snippet,
-      meta: projName ? `${projName} · ${w.status}` : w.status,
+      meta: projName ? `${projName} · ${workItemStatusLabel(w)}` : workItemStatusLabel(w),
       action: () => store.openInspector('item', w.id),
     });
   });

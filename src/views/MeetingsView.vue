@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import {
@@ -17,9 +17,10 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { clearFormDraft, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { isValidCalendarDate } from '@/utils/meetingSchedule';
+import { isRecurringTaskEnded } from '@/utils/recurringTasks';
 import type {
   CanonicalWorkItemType,
   ContractModule,
@@ -40,8 +41,17 @@ interface NewMeetingDraft {
   audioFile: string;
   audioMeta: { name: string; path: string; size?: string } | null;
   notes: string;
+  summary?: string;
   frequency?: '' | 'daily' | 'weekly' | 'monthly';
   until?: string;
+}
+
+interface MeetingMetadataDraft {
+  title: string;
+  location: string;
+  summary: string;
+  frequency: '' | 'daily' | 'weekly' | 'monthly';
+  until: string;
 }
 
 const NEW_MEETING_DRAFT_KEY = 'new-meeting';
@@ -60,28 +70,108 @@ const newLocation = ref('');
 const newAudioFile = ref('');
 const newAudioMeta = ref<{ name: string; path: string; size?: string } | null>(null);
 const newNotes = ref('');
+const newSummary = ref('');
 const newFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const newUntil = ref('');
 const editMetadataId = ref('');
 const editTitle = ref('');
 const editLocation = ref('');
+const editSummary = ref('');
 const editFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const editUntil = ref('');
+const metadataBaseline = ref<MeetingMetadataDraft | null>(null);
+let restoringMetadataDraft = false;
+
+function metadataDraftKey(meetingId: string): string { return `meeting-metadata:${meetingId}`; }
+function metadataForMeeting(meeting: Meeting): MeetingMetadataDraft {
+  return { title: meeting.title, location: meeting.location, summary: meeting.summary ?? '', frequency: meeting.recurrence?.frequency ?? '', until: meeting.recurrence?.until ?? '' };
+}
+function currentMetadataDraft(): MeetingMetadataDraft {
+  return { title: editTitle.value, location: editLocation.value, summary: editSummary.value, frequency: editFrequency.value, until: editUntil.value };
+}
+const isMetadataDirty = computed(() => Boolean(editMetadataId.value && metadataBaseline.value && JSON.stringify(currentMetadataDraft()) !== JSON.stringify(metadataBaseline.value)));
+watch([editTitle, editLocation, editSummary, editFrequency, editUntil], () => {
+  if (restoringMetadataDraft || !editMetadataId.value) return;
+  if (isMetadataDirty.value) saveFormDraft(metadataDraftKey(editMetadataId.value), currentMetadataDraft());
+  else clearFormDraft(metadataDraftKey(editMetadataId.value));
+}, { flush: 'sync' });
 
 function startEditMetadata(meeting: Meeting): void {
+  const baseline = metadataForMeeting(meeting);
+  const saved = loadFormDraft<Partial<MeetingMetadataDraft>>(metadataDraftKey(meeting.id));
+  restoringMetadataDraft = true;
   editMetadataId.value = meeting.id;
-  editTitle.value = meeting.title;
-  editLocation.value = meeting.location;
-  editFrequency.value = meeting.recurrence?.frequency ?? '';
-  editUntil.value = meeting.recurrence?.until ?? '';
+  metadataBaseline.value = baseline;
+  editTitle.value = saved?.title ?? baseline.title;
+  editLocation.value = saved?.location ?? baseline.location;
+  editSummary.value = saved?.summary ?? baseline.summary;
+  editFrequency.value = saved?.frequency ?? baseline.frequency;
+  editUntil.value = saved?.until ?? baseline.until;
+  restoringMetadataDraft = false;
 }
-function saveMetadata(meeting: Meeting): void {
-  if (!editTitle.value.trim() || (editUntil.value && (!isValidCalendarDate(editUntil.value) || editUntil.value < meeting.date.slice(0, 10)))) {
+function cancelMetadata(): void {
+  guardDirtyFormClose({
+    isDirty: isMetadataDirty.value,
+    openConfirmDialog: store.openConfirmDialog,
+    title: '退出会议编辑？',
+    message: '会议内容尚未保存，草稿已保留。确定退出编辑吗？',
+    onDiscardAndClose: () => { editMetadataId.value = ''; },
+  });
+}
+async function saveMetadata(meeting: Meeting, overwriteConflict = false, expectedLive?: MeetingMetadataDraft, expectedDraft?: MeetingMetadataDraft): Promise<void> {
+  if (!editTitle.value.trim() || (editFrequency.value && editUntil.value && (!isValidCalendarDate(editUntil.value) || editUntil.value < meeting.date.slice(0, 10)))) {
     store.pushToast('请填写会议主题及有效的重复结束日期', 'warn');
     return;
   }
-  store.updateMeeting(meeting.id, { title: editTitle.value, location: editLocation.value,
-    ...(!meeting.seriesId ? { recurrence: editFrequency.value ? { frequency: editFrequency.value, ...(editUntil.value ? { until: editUntil.value } : {}), ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}) } : null } : {}) });
+  const submitted = currentMetadataDraft();
+  if (expectedDraft && JSON.stringify(submitted) !== JSON.stringify(expectedDraft)) {
+    store.pushToast('会议草稿已再次变化，请重新确认', 'warn');
+    return;
+  }
+  const baseline = metadataBaseline.value;
+  const live = store.meetings.find((entry) => entry.id === meeting.id);
+  if (!baseline || !live) return;
+  const liveMetadata = metadataForMeeting(live);
+  if (expectedLive && JSON.stringify(liveMetadata) !== JSON.stringify(expectedLive)) {
+    store.pushToast('会议内容已再次变化，请重新确认', 'warn');
+    return;
+  }
+  const fields: Array<keyof MeetingMetadataDraft> = ['title', 'location', 'summary', 'frequency', 'until'];
+  const conflicts = fields.filter((field) => submitted[field] !== baseline[field] && liveMetadata[field] !== baseline[field] && submitted[field] !== liveMetadata[field]);
+  if (conflicts.length && !overwriteConflict) {
+    store.openConfirmDialog({
+      title: '覆盖其他来源更新的会议内容？',
+      message: '会议资料在编辑期间发生变化。确认后仅覆盖你修改过的字段，本地草稿会保留至保存成功。',
+      confirmText: '确认覆盖',
+      onConfirm: () => { void saveMetadata(meeting, true, liveMetadata, submitted); },
+    });
+    return;
+  }
+  const namespace = getActiveDraftNamespace();
+  const patch: Partial<Pick<Meeting, 'title' | 'location' | 'summary'>> & { recurrence?: Meeting['recurrence'] | null } = {};
+  if (submitted.title !== baseline.title) patch.title = submitted.title;
+  if (submitted.location !== baseline.location) patch.location = submitted.location;
+  if (submitted.summary !== baseline.summary) patch.summary = submitted.summary;
+  if (!live.seriesId && (submitted.frequency !== baseline.frequency || submitted.until !== baseline.until)) {
+    const frequency = submitted.frequency !== baseline.frequency ? submitted.frequency : liveMetadata.frequency;
+    const until = submitted.until !== baseline.until ? submitted.until : liveMetadata.until;
+    patch.recurrence = frequency ? { frequency, ...(until ? { until } : {}), ...(live.recurrence?.exceptions ? { exceptions: live.recurrence.exceptions } : {}) } : null;
+  }
+  store.updateMeeting(meeting.id, patch);
+  const afterUpdate = store.meetings.find((entry) => entry.id === meeting.id);
+  if (!afterUpdate || (patch.title !== undefined && afterUpdate.title !== patch.title.trim()) ||
+      (patch.location !== undefined && afterUpdate.location !== patch.location.trim()) ||
+      (patch.summary !== undefined && (afterUpdate.summary ?? '') !== patch.summary.trim())) return;
+  let saved = false;
+  try { saved = await store.flushPendingPersistence(); } catch { /* retain draft */ }
+  if (!saved) { store.pushToast('会议内容保存失败，草稿已保留', 'error'); return; }
+  const afterSave = store.meetings.find((entry) => entry.id === meeting.id);
+  if (getActiveDraftNamespace() !== namespace || editMetadataId.value !== meeting.id || JSON.stringify(currentMetadataDraft()) !== JSON.stringify(submitted) ||
+      !afterSave || (patch.title !== undefined && afterSave.title !== patch.title.trim()) ||
+      (patch.location !== undefined && afterSave.location !== patch.location.trim()) ||
+      (patch.summary !== undefined && (afterSave.summary ?? '') !== patch.summary.trim()) ||
+      (patch.recurrence !== undefined && JSON.stringify(afterSave.recurrence ?? null) !== JSON.stringify(patch.recurrence))) return;
+  clearFormDraft(metadataDraftKey(meeting.id));
   editMetadataId.value = '';
 }
 
@@ -108,8 +198,21 @@ function saveEditMeetingDate(mtgId: string): void {
   editingDateMeetingId.value = null;
 }
 
-const transcriptOpen = ref(true);
+type MeetingDetailTab = 'transcript' | 'summary' | 'chapters' | 'notes';
+const meetingDetailTabs: Array<{ key: MeetingDetailTab; label: string }> = [
+  { key: 'transcript', label: '转写' },
+  { key: 'summary', label: 'AI 纪要' },
+  { key: 'chapters', label: '章节' },
+  { key: 'notes', label: '笔记' },
+];
+// Keep the existing minutes and action workflow immediately available.
+const activeMeetingDetailTab = ref<MeetingDetailTab>('summary');
 const transcriptDraft = ref('');
+const transcriptBaseline = ref('');
+const transcriptSavingKeys = ref(new Set<string>());
+const transcriptFailedKeys = ref(new Set<string>());
+const transcriptSaveSequences = new Map<string, number>();
+let isRestoringTranscriptDraft = false;
 const editingNotes = ref(false);
 const notesDraft = ref('');
 const hasRestoredNotesDraft = ref(false);
@@ -117,6 +220,19 @@ let isRestoringNotesDraft = false;
 
 function meetingNotesDraftKey(meetingId: string): string {
   return `meeting-notes:${meetingId}`;
+}
+
+function meetingTranscriptDraftKey(meetingId: string): string {
+  return `meeting-transcript:${meetingId}`;
+}
+
+function readMeetingTranscriptDraft(meetingId: string): { text: string; baseline?: string } | null {
+  const raw = loadFormDraft<string | { text?: string; baseline?: string }>(meetingTranscriptDraftKey(meetingId));
+  if (typeof raw === 'string') return { text: raw };
+  if (raw && typeof raw === 'object' && typeof raw.text === 'string') {
+    return { text: raw.text, ...(typeof raw.baseline === 'string' ? { baseline: raw.baseline } : {}) };
+  }
+  return null;
 }
 
 function getMeetingBaselineNotesText(mtg: Meeting): string {
@@ -217,6 +333,20 @@ const currentMeeting = computed<Meeting | null>(() => {
     null
   );
 });
+
+const meetingDraftRecoveries = ref<ItemDraftRecovery[]>([]);
+watch([() => currentMeeting.value, () => store.isSampleMode], ([meeting]) => {
+  const recovered = meeting ? loadFormDraft<ItemDraftRecovery[]>(`meeting-draft-recovery:${meeting.id}`) : null;
+  meetingDraftRecoveries.value = Array.isArray(recovered) ? recovered : [];
+}, { immediate: true, flush: 'sync' });
+
+function meetingRecoveryText(entry: ItemDraftRecovery): string {
+  if (typeof entry.payload === 'string') return entry.payload;
+  if (entry.payload && typeof entry.payload === 'object' && 'text' in entry.payload) {
+    return String((entry.payload as { text?: unknown }).text ?? '');
+  }
+  return JSON.stringify(entry.payload, null, 2) ?? '';
+}
 
 function getDefaultCandidateProjectId(mtg: Meeting | null): string {
   if (!mtg) return store.activeTab.projectId || '';
@@ -423,19 +553,60 @@ watch(candProjectId, () => {
   }
 });
 
+// Keep an unfinished transcript per meeting and workspace, including when the
+// user switches tabs, meetings, or the view is unmounted before a blur event.
+watch(
+  [() => currentMeeting.value, () => store.isSampleMode],
+  ([meeting]) => {
+    isRestoringTranscriptDraft = true;
+    try {
+      const baseline = meeting?.transcriptSnippet ?? '';
+      const saved = meeting ? readMeetingTranscriptDraft(meeting.id) : null;
+      transcriptDraft.value = saved !== null && saved.text !== baseline ? saved.text : baseline;
+      transcriptBaseline.value = saved !== null && saved.text !== baseline ? (saved.baseline ?? baseline) : baseline;
+    } finally {
+      isRestoringTranscriptDraft = false;
+    }
+  },
+  { immediate: true, flush: 'sync' }
+);
+
 watch(
   () => [currentMeeting.value?.id, currentMeeting.value?.transcriptSnippet] as const,
-  ([, snippet]) => {
-    transcriptDraft.value = snippet ?? '';
+  ([id, snippet], [previousId, previousSnippet]) => {
+    if (!id || id !== previousId || isRestoringTranscriptDraft) return;
+    const saved = readMeetingTranscriptDraft(id);
+    if (saved !== null && saved.text !== (snippet ?? '')) return;
+    if (transcriptDraft.value !== (previousSnippet ?? '') && transcriptDraft.value !== (snippet ?? '')) return;
+    isRestoringTranscriptDraft = true;
+    try {
+      transcriptDraft.value = snippet ?? '';
+      transcriptBaseline.value = snippet ?? '';
+    } finally {
+      isRestoringTranscriptDraft = false;
+    }
   },
-  { immediate: true }
+  { flush: 'sync' }
 );
+
+watch(transcriptDraft, (text) => {
+  const meeting = currentMeeting.value;
+  if (isRestoringTranscriptDraft || !meeting) return;
+  const key = meetingTranscriptDraftKey(meeting.id);
+  if (text !== (meeting.transcriptSnippet ?? '') || readMeetingTranscriptDraft(meeting.id) !== null) {
+    saveFormDraft(key, { text, baseline: transcriptBaseline.value });
+  }
+  if (text === (meeting.transcriptSnippet ?? '')) {
+    transcriptBaseline.value = meeting.transcriptSnippet ?? '';
+  }
+}, { flush: 'sync' });
 
 const isNewMeetingDirty = computed<boolean>(() =>
   Boolean(
     newTitle.value.trim() ||
       newMeetingTime.value.trim() ||
       newLocation.value.trim() ||
+      newSummary.value.trim() ||
       newAudioFile.value.trim() ||
       newNotes.value.trim() || newFrequency.value || newUntil.value
   )
@@ -450,6 +621,7 @@ function resetCreateForm(): void {
       ? selectedProjectFilter.value
       : (store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
   newLocation.value = '';
+  newSummary.value = '';
   newAudioFile.value = '';
   newAudioMeta.value = null;
   newNotes.value = '';
@@ -468,6 +640,7 @@ function openCreateForm(): void {
         ? draft.projectId
         : (store.scopedProject?.id ?? store.activeProjects[0]?.id ?? '');
     newLocation.value = draft.location ?? '';
+    newSummary.value = draft.summary ?? '';
     newAudioFile.value = draft.audioFile ?? '';
     newAudioMeta.value = draft.audioMeta ?? null;
     newNotes.value = draft.notes ?? '';
@@ -498,7 +671,7 @@ function toggleCreateForm(): void {
 }
 
 watch(
-  [showCreateForm, newTitle, newMeetingDate, newMeetingTime, newProjectId, newLocation, newAudioFile, newAudioMeta, newNotes, newFrequency, newUntil],
+  [showCreateForm, newTitle, newMeetingDate, newMeetingTime, newProjectId, newLocation, newSummary, newAudioFile, newAudioMeta, newNotes, newFrequency, newUntil],
   ([open]) => {
     if (!open) return;
     if (isNewMeetingDirty.value) {
@@ -508,6 +681,7 @@ watch(
         time: newMeetingTime.value,
         projectId: newProjectId.value,
         location: newLocation.value,
+        summary: newSummary.value,
         audioFile: newAudioFile.value,
         audioMeta: newAudioMeta.value,
         notes: newNotes.value,
@@ -524,12 +698,125 @@ const transcriptDirty = computed<boolean>(() =>
   Boolean(currentMeeting.value && transcriptDraft.value !== (currentMeeting.value.transcriptSnippet ?? ''))
 );
 
-function saveTranscriptDraft(): void {
+const transcriptConflict = computed<boolean>(() =>
+  Boolean(currentMeeting.value && transcriptDirty.value && transcriptBaseline.value !== (currentMeeting.value.transcriptSnippet ?? ''))
+);
+
+const currentTranscriptSaveKey = computed(() => {
+  // Mode changes invalidate this computed even when the meeting ID is equal.
+  void store.isSampleMode;
+  return currentMeeting.value ? `${getActiveDraftNamespace()}::${currentMeeting.value.id}` : '';
+});
+const transcriptSaving = computed(() => transcriptSavingKeys.value.has(currentTranscriptSaveKey.value));
+const transcriptSaveFailed = computed(() => transcriptFailedKeys.value.has(currentTranscriptSaveKey.value));
+
+function updateTranscriptSaveKey(target: typeof transcriptSavingKeys, key: string, present: boolean): void {
+  const next = new Set(target.value);
+  if (present) next.add(key);
+  else next.delete(key);
+  target.value = next;
+}
+
+function waitForTranscriptPersistence(mtg: Meeting, submittedText: string): void {
+  const meetingId = mtg.id;
+  const namespace = getActiveDraftNamespace();
+  const saveKey = `${namespace}::${meetingId}`;
+  const sequence = (transcriptSaveSequences.get(saveKey) ?? 0) + 1;
+  transcriptSaveSequences.set(saveKey, sequence);
+  updateTranscriptSaveKey(transcriptSavingKeys, saveKey, true);
+  updateTranscriptSaveKey(transcriptFailedKeys, saveKey, false);
+  void store.flushPendingPersistence().then((ok) => {
+    if (transcriptSaveSequences.get(saveKey) === sequence) {
+      updateTranscriptSaveKey(transcriptSavingKeys, saveKey, false);
+      updateTranscriptSaveKey(transcriptFailedKeys, saveKey, !ok);
+    }
+    if (!ok || getActiveDraftNamespace() !== namespace) return;
+    const savedMeeting = store.meetings.find((entry) => entry.id === meetingId);
+    const savedDraft = readMeetingTranscriptDraft(meetingId);
+    if (savedMeeting === mtg && savedMeeting.transcriptSnippet === submittedText && savedDraft?.text === submittedText) {
+      clearFormDraft(meetingTranscriptDraftKey(meetingId));
+    }
+  }).catch(() => {
+    if (transcriptSaveSequences.get(saveKey) === sequence) {
+      updateTranscriptSaveKey(transcriptSavingKeys, saveKey, false);
+      updateTranscriptSaveKey(transcriptFailedKeys, saveKey, true);
+    }
+  });
+}
+
+function commitTranscriptDraft(): void {
   const mtg = currentMeeting.value;
   if (!mtg) return;
-  if (transcriptDraft.value === (mtg.transcriptSnippet ?? '')) return;
-  store.updateMeeting(mtg.id, { transcriptSnippet: transcriptDraft.value });
-  store.syncMeetingMentions(mtg.id);
+  const submittedText = transcriptDraft.value;
+  if (submittedText === (mtg.transcriptSnippet ?? '')) {
+    if (transcriptSaveFailed.value) waitForTranscriptPersistence(mtg, submittedText);
+    return;
+  }
+  store.updateMeeting(mtg.id, { transcriptSnippet: submittedText });
+  // A blocked workspace rejects updates. Keep the separate draft in that case.
+  if (mtg.transcriptSnippet === submittedText) {
+    store.syncMeetingMentions(mtg.id);
+    transcriptBaseline.value = submittedText;
+    // updateMeeting mutates memory before SQLite settles. Never discard the
+    // only durable draft until the same workspace confirms the actual save.
+    waitForTranscriptPersistence(mtg, submittedText);
+  }
+}
+
+function autoSaveTranscriptDraft(): void {
+  if (!transcriptDirty.value || transcriptConflict.value) return;
+  commitTranscriptDraft();
+}
+
+function saveTranscriptDraft(): void {
+  const meeting = currentMeeting.value;
+  if (!meeting || (!transcriptDirty.value && !transcriptSaveFailed.value)) return;
+  if (!transcriptConflict.value) {
+    commitTranscriptDraft();
+    return;
+  }
+  const meetingId = meeting.id;
+  const latestText = meeting.transcriptSnippet ?? '';
+  const requestedText = transcriptDraft.value;
+  store.openConfirmDialog({
+    title: '覆盖其他来源更新的转写？',
+    message: '这场会议的转写在你编辑期间发生了变化。确认后将用当前草稿覆盖最新转写；可先取消并查看最新内容。',
+    confirmText: '确认覆盖',
+    danger: false,
+    onConfirm: () => {
+      const current = currentMeeting.value;
+      if (!current || current.id !== meetingId || (current.transcriptSnippet ?? '') !== latestText || transcriptDraft.value !== requestedText) {
+        store.pushToast('会议转写或草稿已再次变化，请重新确认', 'warn');
+        return;
+      }
+      commitTranscriptDraft();
+    },
+  });
+}
+
+function selectMeetingDetailTab(tab: MeetingDetailTab): void {
+  if (activeMeetingDetailTab.value === tab) return;
+  if (activeMeetingDetailTab.value === 'transcript') {
+    if (transcriptConflict.value) store.pushToast('转写内容已变化，本地草稿已保留，请查看后确认', 'warn');
+    else autoSaveTranscriptDraft();
+  }
+  activeMeetingDetailTab.value = tab;
+}
+
+function handleMeetingTabKey(event: KeyboardEvent, tab: MeetingDetailTab): void {
+  const keys = meetingDetailTabs.map((item) => item.key);
+  const current = keys.indexOf(tab);
+  let target: number;
+  if (event.key === 'ArrowRight') target = (current + 1) % keys.length;
+  else if (event.key === 'ArrowLeft') target = (current - 1 + keys.length) % keys.length;
+  else if (event.key === 'Home') target = 0;
+  else if (event.key === 'End') target = keys.length - 1;
+  else return;
+  event.preventDefault();
+  const next = keys[target];
+  if (!next) return;
+  selectMeetingDetailTab(next);
+  void nextTick(() => document.getElementById(`meeting-tab-${next}`)?.focus());
 }
 
 function startEditNotes(): void {
@@ -583,32 +870,48 @@ function cancelEditNotes(): void {
 function selectMeeting(targetMeetingId: string): void {
   const mtg = currentMeeting.value;
   if (mtg?.id === targetMeetingId) return;
+  if (transcriptConflict.value) store.pushToast('转写内容已变化，本地草稿已保留，请查看后确认', 'warn');
+  else autoSaveTranscriptDraft();
   if (mtg && isNotesDirty.value) {
     saveFormDraft(meetingNotesDraftKey(mtg.id), { text: notesDraft.value });
   }
+  if (editMetadataId.value && isMetadataDirty.value) saveFormDraft(metadataDraftKey(editMetadataId.value), currentMetadataDraft());
   guardDirtyFormClose({
-    isDirty: isNotesDirty.value,
+    isDirty: isNotesDirty.value || isMetadataDirty.value,
     openConfirmDialog: store.openConfirmDialog,
     title: '切换会议确认',
-    message: '当前会议纪要尚未保存（已为你自动暂存草稿），确定切换到其他会议吗？',
+    message: '当前会议内容尚未保存（已为你自动暂存草稿），确定切换到其他会议吗？',
     onDiscardAndClose: () => {
+      editMetadataId.value = '';
       store.selectedMeetingId = targetMeetingId;
     },
   });
 }
 
-function saveNotesDraft(): void {
+async function saveNotesDraft(): Promise<void> {
   const mtg = currentMeeting.value;
   if (!mtg) return;
-  const lines = notesDraft.value
+  const submittedText = notesDraft.value;
+  const meetingId = mtg.id;
+  const namespace = getActiveDraftNamespace();
+  const lines = submittedText
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
   store.updateMeeting(mtg.id, {
     notesHtml: lines,
   });
+  if (JSON.stringify(mtg.notesHtml) !== JSON.stringify(lines)) return;
   store.syncMeetingMentions(mtg.id);
-  clearFormDraft(meetingNotesDraftKey(mtg.id));
+  let saved = false;
+  try { saved = await store.flushPendingPersistence(); } catch { /* retain draft for retry */ }
+  if (!saved) {
+    store.pushToast('会议纪要保存失败，草稿已保留', 'error');
+    return;
+  }
+  if (getActiveDraftNamespace() !== namespace || currentMeeting.value?.id !== meetingId || notesDraft.value !== submittedText ||
+      JSON.stringify(currentMeeting.value.notesHtml) !== JSON.stringify(lines)) return;
+  clearFormDraft(meetingNotesDraftKey(meetingId));
   hasRestoredNotesDraft.value = false;
   editingNotes.value = false;
 }
@@ -621,8 +924,12 @@ function confirmDeleteMeeting(mtg: Meeting): void {
     danger: true,
     confirmText: '确认删除',
     onConfirm: () => {
-      clearFormDraft(meetingNotesDraftKey(mtgId));
       store.deleteMeeting(mtgId);
+      // A cancelled occurrence remains recoverable and keeps its drafts.
+      if (!store.meetings.some((meeting) => meeting.id === mtgId)) {
+        clearFormDraft(meetingNotesDraftKey(mtgId));
+        clearFormDraft(meetingTranscriptDraftKey(mtgId));
+      }
     },
   });
 }
@@ -761,6 +1068,7 @@ function submitCreateMeeting(): void {
     title,
     date: meetingDateStr,
     location: newLocation.value,
+    summary: newSummary.value,
     notes: newNotes.value,
     ...(newFrequency.value ? { recurrence: { frequency: newFrequency.value, ...(newUntil.value ? { until: newUntil.value } : {}) } } : {}),
   });
@@ -983,6 +1291,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
         </div>
 
         <div class="field-group">
+          <label class="field-label" for="mtg-summary">会议摘要（可选）</label>
+          <MentionEditor id="mtg-summary" v-model="newSummary" class="field-textarea" :rows="2" placeholder="会前背景、议题或提醒..." />
+        </div>
+
+        <div class="field-group">
           <label class="field-label" for="mtg-audio">关联本地录音 / 录屏 / 文档路径（可选）</label>
           <div style="display: flex; gap: 6px; align-items: center">
             <input
@@ -1075,7 +1388,8 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             <span v-if="unresolvedCount(m) > 0" class="pill warn tabular">
               {{ unresolvedCount(m) }} 项未关闭
             </span>
-            <span v-else class="pill ok">已全部关闭</span>
+            <span v-else-if="m.candidates.length" class="pill ok">行动项已全部关闭</span>
+            <span v-else class="pill slate">暂无行动项</span>
           </div>
         </div>
       </div>
@@ -1152,12 +1466,15 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             </div>
             <div style="display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap">
               <button
+                v-if="editMetadataId !== currentMeeting.id"
                 type="button"
                 class="btn-secondary"
                 @click="startEditMetadata(currentMeeting)"
               >编辑{{ currentMeeting.seriesId ? '本次' : currentMeeting.recurrence ? '系列' : '会议' }}</button>
               <button v-if="currentMeeting.seriesId && store.meetings.some((m) => m.id === currentMeeting?.seriesId)"
                 type="button" class="btn-secondary" @click="store.openMeeting(currentMeeting.seriesId)">查看 / 修改系列</button>
+              <button v-if="currentMeeting.cancelledOccurrence && currentMeeting.seriesId && currentMeeting.occurrenceDate"
+                type="button" class="btn-secondary" @click="store.openMeetingOccurrence(currentMeeting.seriesId, currentMeeting.occurrenceDate, currentMeeting.date.slice(0, 10))">恢复本次会议</button>
               <button
                 type="button"
                 class="btn-secondary"
@@ -1165,13 +1482,6 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               >
                 <Video :size="13" />
                 <span>添加录音 / 录屏视频</span>
-              </button>
-              <button
-                type="button"
-                class="btn-secondary"
-                @click="transcriptOpen = !transcriptOpen"
-              >
-                {{ transcriptOpen ? '收起转写区' : '展开语音转写与逐字稿' }}
               </button>
               <button
                 v-if="!currentMeeting.cancelledOccurrence && !currentMeeting.cancelledSeries"
@@ -1191,16 +1501,18 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           <form v-if="editMetadataId === currentMeeting.id" class="panel-body padded" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center" @submit.prevent="saveMetadata(currentMeeting)">
             <input v-model="editTitle" class="mini-input" aria-label="编辑会议主题" required />
             <input v-model="editLocation" class="mini-input" aria-label="编辑会议地点" placeholder="地点" />
+            <MentionEditor v-model="editSummary" class="mini-input" aria-label="编辑会议摘要" placeholder="会前背景、议题或提醒（可选）" :rows="2" style="flex: 1; min-width: 180px" />
             <template v-if="!currentMeeting.seriesId">
               <select v-model="editFrequency" class="mini-select" aria-label="编辑重复频率">
                 <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
               </select>
               <input v-if="editFrequency" v-model="editUntil" type="date" class="mini-input" aria-label="编辑重复结束日期" :min="currentMeeting.date.slice(0, 10)" />
             </template>
-            <button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="editMetadataId = ''">取消</button>
+            <button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="cancelMetadata">取消</button>
           </form>
 
           <div class="panel-body padded" style="display: flex; flex-direction: column; gap: 12px">
+            <div v-if="currentMeeting.summary" class="meeting-feature-hint" style="white-space: pre-wrap; overflow-wrap: anywhere"><strong>会议摘要：</strong><MentionText :text="currentMeeting.summary" /></div>
             <!-- Embedded Audio & Screen-Recording Video Player Section -->
             <div>
               <div class="section-block-title">
@@ -1395,58 +1707,106 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <button type="button" class="text-btn" :disabled="!temporaryAttendeeName.trim()" @click="addTemporaryAttendee">加入会议</button>
             </div>
 
+            <details v-if="meetingDraftRecoveries.length" class="meeting-recoveries" aria-label="保留的会议冲突草稿">
+              <summary>已保留 {{ meetingDraftRecoveries.length }} 份编号冲突前的会议草稿，点击查看</summary>
+              <p>这些内容与当前表单分开保存，可复制后自行整理。</p>
+              <div v-for="entry in meetingDraftRecoveries" :key="entry.id" class="meeting-recovery-entry">
+                <strong>{{ entry.kind === 'meeting-transcript' ? '转写草稿' : entry.kind === 'meeting-notes' ? '纪要草稿' : entry.kind === 'meeting-metadata' ? '会议资料草稿' : '其他草稿' }} · 原会议编号 {{ entry.originalItemId }}</strong>
+                <pre>{{ meetingRecoveryText(entry) }}</pre>
+              </div>
+            </details>
+
+            <div class="meeting-detail-tabs" role="tablist" aria-label="会议内容">
+              <button
+                v-for="tab in meetingDetailTabs"
+                :id="`meeting-tab-${tab.key}`"
+                :key="tab.key"
+                type="button"
+                class="meeting-detail-tab"
+                :class="{ active: activeMeetingDetailTab === tab.key }"
+                role="tab"
+                :aria-selected="activeMeetingDetailTab === tab.key"
+                :aria-controls="`meeting-panel-${tab.key}`"
+                :tabindex="activeMeetingDetailTab === tab.key ? 0 : -1"
+                @click="selectMeetingDetailTab(tab.key)"
+                @keydown="handleMeetingTabKey($event, tab.key)"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
+
             <!-- Reserved AI Voice Transcription & Manual Transcript Editor Section -->
             <div
-              v-if="transcriptOpen"
+              id="meeting-panel-transcript"
+              v-show="activeMeetingDetailTab === 'transcript'"
               class="section-block"
+              role="tabpanel"
+              aria-labelledby="meeting-tab-transcript"
               style="background: var(--bg-surface-2); display: flex; flex-direction: column; gap: 8px"
             >
               <div class="section-block-title" style="margin-bottom: 0; flex-wrap: wrap; gap: 8px">
-                <span>🎙 AI 语音转写与逐字稿（预留扩展区）</span>
+                <span>会议转写</span>
                 <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
                   <span
                     style="font-size: 11px"
-                    :style="{ color: transcriptDirty ? 'var(--warn)' : 'var(--text-muted)' }"
+                    :style="{ color: transcriptDirty || transcriptSaveFailed ? 'var(--warn)' : 'var(--text-muted)' }"
                   >
-                    {{ transcriptDirty ? '● 未保存（失焦自动保存）' : '✓ 失焦自动持久化' }}
+                    {{ transcriptConflict ? '● 本地草稿待核对' : transcriptDirty ? '● 未保存（失焦自动保存）' : transcriptSaving ? '正在保存（草稿已暂存）' : transcriptSaveFailed ? '保存失败，草稿已保留' : '✓ 失焦自动持久化' }}
                   </span>
                   <button
                     type="button"
                     class="btn-secondary"
                     style="height: 24px; font-size: 11px; padding: 0 8px"
-                    :disabled="!transcriptDirty"
+                    :disabled="(!transcriptDirty && !transcriptSaveFailed) || transcriptSaving"
                     @click="saveTranscriptDraft"
                   >
                     <Check :size="12" />
                     <span>保存逐字稿</span>
                   </button>
-                  <span class="pill violet">Phase 2 · 即将支持</span>
+                  <span class="pill slate">自动转写暂未开放</span>
                   <button
                     type="button"
                     class="btn-secondary"
                     style="height: 24px; font-size: 11px; padding: 0 8px; opacity: 0.6; cursor: not-allowed"
                     disabled
-                    title="二期将支持本地 Whisper / 云端语音转写 API 自动识别录音与说话人分段"
+                    title="自动转写功能暂未开放"
                   >
-                    自动转写（本地 Whisper / API · 即将开放）
+                    自动转写（暂未开放）
                   </button>
                 </div>
+              </div>
+              <div v-if="transcriptConflict" class="meeting-transcript-conflict" role="alert">
+                <strong>转写内容已变化，本地草稿已保留。</strong>
+                <span>请核对最新内容；点击“保存逐字稿”后可确认是否覆盖。</span>
+                <details>
+                  <summary>查看最新转写</summary>
+                  <pre>{{ currentMeeting.transcriptSnippet || '（暂无内容）' }}</pre>
+                </details>
               </div>
               <MentionEditor
                 v-model="transcriptDraft"
                 rows="4"
                 class="field-textarea mono"
                 style="font-size: 12px; line-height: 1.6; resize: vertical"
-                placeholder="当前支持手工粘贴或编辑会议录音逐字稿；Phase 2 接入本地 Whisper / 语音转写 API 后将自动提取说话人与时间戳并直接同步至此区域..."
+                placeholder="在这里手工粘贴或编辑会议录音逐字稿..."
                 aria-label="会议逐字稿手工编辑与 AI 转写预留区"
-                @change="saveTranscriptDraft"
-                @blur="saveTranscriptDraft"
+                @change="autoSaveTranscriptDraft"
+                @blur="autoSaveTranscriptDraft"
               />
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap">
                 <span>支持在此直接补充或修正逐字稿文本，作为后续结构化纪要与行动项提取的原始依据。</span>
                 <span class="mono tabular">{{ transcriptDraft.length }} 字</span>
               </div>
             </div>
+
+            <div
+              id="meeting-panel-summary"
+              v-show="activeMeetingDetailTab === 'summary'"
+              role="tabpanel"
+              aria-labelledby="meeting-tab-summary"
+              style="display: flex; flex-direction: column; gap: 12px"
+            >
+            <div class="meeting-feature-hint">AI 自动生成纪要暂未开放，下面保留已记录的会议纪要和行动项。</div>
 
             <!-- Candidate Action Items Block (AI / Manual Confirmation Queue) -->
             <div
@@ -1499,9 +1859,9 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                               </span>
                               <span
                                 class="pill"
-                                :class="pillTone(store.getStatusMeta(getLinkedWorkItem(cand.targetItemId)!.status).tone)"
+                                :class="getLinkedWorkItem(cand.targetItemId)!.recurrence ? 'accent' : pillTone(store.getStatusMeta(getLinkedWorkItem(cand.targetItemId)!.status).tone)"
                               >
-                                {{ getLinkedWorkItem(cand.targetItemId)!.status }}
+                                {{ getLinkedWorkItem(cand.targetItemId)!.recurrence ? (isRecurringTaskEnded(getLinkedWorkItem(cand.targetItemId)!.recurrence!, store.currentDate) ? '周期已结束' : '周期任务进行中') : getLinkedWorkItem(cand.targetItemId)!.status }}
                               </span>
                               <span
                                 v-if="getLinkedWorkItem(cand.targetItemId)!.dueDate"
@@ -2013,9 +2373,150 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 </div>
               </div>
             </div>
+            </div>
+
+            <section
+              id="meeting-panel-chapters"
+              v-show="activeMeetingDetailTab === 'chapters'"
+              class="meeting-placeholder"
+              role="tabpanel"
+              aria-labelledby="meeting-tab-chapters"
+            >
+              <strong>会议章节暂未开放</strong>
+              <p>后续可在这里查看会议内容的章节划分。</p>
+            </section>
+
+            <section
+              id="meeting-panel-notes"
+              v-show="activeMeetingDetailTab === 'notes'"
+              class="meeting-placeholder"
+              role="tabpanel"
+              aria-labelledby="meeting-tab-notes"
+            >
+              <strong>会议笔记暂未开放</strong>
+              <p>后续可在这里为本次会议记录笔记。现有会议纪要可在“AI 纪要”中查看和编辑。</p>
+            </section>
           </div>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.meeting-detail-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.meeting-detail-tab {
+  flex: 0 0 auto;
+  padding: 9px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.meeting-detail-tab:hover {
+  color: var(--text-primary);
+}
+
+.meeting-detail-tab.active {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+
+.meeting-detail-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px 4px 0 0;
+}
+
+.meeting-feature-hint {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.meeting-transcript-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.meeting-transcript-conflict strong {
+  color: var(--warn);
+}
+
+.meeting-transcript-conflict summary {
+  cursor: pointer;
+}
+
+.meeting-transcript-conflict pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.meeting-recoveries {
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.meeting-recoveries summary {
+  color: var(--warn);
+  cursor: pointer;
+}
+
+.meeting-recoveries p {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+}
+
+.meeting-recovery-entry {
+  margin-top: 8px;
+}
+
+.meeting-recovery-entry pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.meeting-placeholder {
+  padding: 24px 16px;
+  border: 1px dashed var(--border-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 12px;
+}
+
+.meeting-placeholder strong {
+  color: var(--text-secondary);
+}
+
+.meeting-placeholder p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+</style>

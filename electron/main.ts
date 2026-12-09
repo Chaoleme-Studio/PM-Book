@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeFileQuickHash,
+  deleteWorkItemAtomic,
   exportDatabaseBackup,
   getDbPath,
   getWorkspaceVersion,
@@ -543,6 +544,26 @@ function registerIpc(): void {
       ...(res.idRemaps ? { idRemaps: res.idRemaps } : {}),
       data: res.data,
     };
+  });
+
+  ipcMain.handle('workspace:delete-item', (event, rawRequest: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    const request = rawRequest as {
+      sampleMode?: boolean; itemId: string; expectedWorkspaceUid: string; expectedRevision: number;
+      deleteChildren: boolean; deleteWorklogs: boolean;
+    };
+    if (!request || typeof request !== 'object') throw new Error('无效的删除请求');
+    const sampleMode = Boolean(request.sampleMode);
+    if (activeDb && activeSampleMode !== sampleMode) throw new Error('当前工作区已切换，请重新确认删除');
+    if (!sampleMode) {
+      const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+      if (!customCheck.ok || migrationBlockState?.blocked) {
+        throw new Error(customCheck.error || migrationBlockState?.error || '当前数据库不可用');
+      }
+    }
+    const { db } = ensureActiveDb(sampleMode);
+    return deleteWorkItemAtomic(db, request);
   });
 
   ipcMain.handle('workspace:reset', (event, options?: unknown) => {

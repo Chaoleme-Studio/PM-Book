@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, useAttrs, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { applyMentionEditorEdit, createTemporaryMentionPerson, decodeMentionEditorText, encodeMentionEditorText, mentionToken, splitMentionText } from '@/utils/mentions';
 import type { Person } from '@/types/pmbook';
@@ -7,6 +7,12 @@ import type { Person } from '@/types/pmbook';
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{ modelValue: string; compact?: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const attrs = useAttrs();
+const hasSurfaceClass = computed(() => /\b(?:mini-input|field-input|field-textarea)\b/.test(String(attrs.class ?? '')));
+const passthroughAttrs = computed(() => {
+  const { onKeydown: _ignored, ...rest } = attrs as Record<string, unknown>;
+  return rest;
+});
 const store = usePmBookStore();
 const input = ref<HTMLTextAreaElement | null>(null);
 const mirror = ref<HTMLDivElement | null>(null);
@@ -52,6 +58,7 @@ function copyTextStyle(): void {
   target.letterSpacing = style.letterSpacing;
   target.padding = style.padding;
   target.borderWidth = style.borderWidth;
+  target.borderRadius = style.borderRadius;
   target.boxSizing = style.boxSizing;
   target.textAlign = style.textAlign;
   mirror.value.scrollTop = input.value.scrollTop;
@@ -140,24 +147,28 @@ async function createTemporaryMention(): Promise<void> {
   await selectPerson(createTemporaryMentionPerson(temporaryName.value));
 }
 
-function handleKeydown(event: KeyboardEvent): void {
+function handleKeydown(event: KeyboardEvent): boolean {
   if (composing.value || event.isComposing) {
     event.stopImmediatePropagation();
-    return;
+    return true;
   }
-  if (!match.value) return;
+  if (!match.value) return false;
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopImmediatePropagation();
     dismissed = match.value;
     match.value = null;
-  } else if (suggestions.value.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    return true;
+  }
+  if (suggestions.value.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
     event.preventDefault();
     event.stopImmediatePropagation();
     const direction = event.key === 'ArrowDown' ? 1 : -1;
     highlighted.value = (highlighted.value + direction + suggestions.value.length) % suggestions.value.length;
     explicitlyNavigated.value = true;
-  } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.metaKey && !event.ctrlKey && (suggestions.value.length || temporaryName.value)) {
+    return true;
+  }
+  if ((event.key === 'Enter' || event.key === 'Tab') && !event.metaKey && !event.ctrlKey && !event.shiftKey && (suggestions.value.length || temporaryName.value)) {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (explicitlyNavigated.value || (!temporaryName.value && suggestions.value.length)) {
@@ -167,6 +178,20 @@ function handleKeydown(event: KeyboardEvent): void {
     } else if (exactMatches.value.length === 0 && temporaryName.value) {
       void createTemporaryMention();
     }
+    return true;
+  }
+  return false;
+}
+
+function onTextareaKeydown(event: KeyboardEvent): void {
+  if (handleKeydown(event)) return;
+  const external = attrs.onKeydown;
+  if (typeof external === 'function') {
+    external(event);
+  } else if (Array.isArray(external)) {
+    for (const handler of external) {
+      if (typeof handler === 'function') handler(event);
+    }
   }
 }
 
@@ -175,7 +200,7 @@ defineExpose({ focus: () => input.value?.focus() });
 </script>
 
 <template>
-  <div class="mention-editor" :class="{ 'mention-editor--compact': compact }">
+  <div class="mention-editor" :class="{ 'mention-editor--compact': compact, 'mention-editor--surface': hasSurfaceClass }">
     <div ref="mirror" class="mention-editor__mirror" aria-hidden="true"><template v-for="(part, index) in segments" :key="index"><span :class="{ 'mention-editor__mention': part.mentioned }">{{ part.display || part.text }}</span></template>{{ '\n' }}</div>
     <textarea
       ref="input"
@@ -186,7 +211,7 @@ defineExpose({ focus: () => input.value?.focus() });
       aria-autocomplete="list"
       @beforeinput="rememberEdit"
       @input="updateValue"
-      @keydown="handleKeydown"
+      @keydown="onTextareaKeydown"
       @keyup="updateQuery"
       @click="updateQuery"
       @focus="copyTextStyle"
@@ -194,7 +219,7 @@ defineExpose({ focus: () => input.value?.focus() });
       @blur="match = null"
       @compositionstart="composing = true"
       @compositionend="composing = false; updateQuery()"
-      v-bind="$attrs"
+      v-bind="passthroughAttrs"
     />
     <div v-if="match && (suggestions.length || temporaryName)" class="mention-editor__menu" role="listbox" aria-label="选择提及人员">
       <button
@@ -218,10 +243,12 @@ defineExpose({ focus: () => input.value?.focus() });
 
 <style scoped>
 .mention-editor { position: relative; min-width: 0; width: 100%; }
-.mention-editor--compact { flex: 1 1 210px; width: auto; }
+.mention-editor--compact { width: 100%; }
+.mention-editor--surface { background-color: var(--bg-surface); border-radius: var(--radius-sm); }
 .mention-editor__mirror { position: absolute; inset: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; border: solid transparent; color: var(--text-primary); pointer-events: none; }
 .mention-editor__mention { color: var(--accent); }
 .mention-editor__input { position: relative; display: block; width: 100%; background: transparent !important; color: transparent !important; caret-color: var(--text-primary); }
+.mention-editor__input.mini-input[rows="1"] { padding-top: 4px; padding-bottom: 4px; line-height: 18px; min-height: 28px; }
 .mention-editor__input[rows="1"] { resize: none; }
 .mention-editor__input::selection { background: var(--accent-soft); }
 .mention-editor__input::placeholder { color: var(--text-muted); opacity: 1; }
