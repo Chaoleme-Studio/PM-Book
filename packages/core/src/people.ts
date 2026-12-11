@@ -1,4 +1,4 @@
-import type { Contract, Meeting, MentionTodo, Milestone, Person, Project, RiskItem, SignalCapture, WorkItem, Worklog } from './types/pmbook.ts';
+import type { Contract, Meeting, Milestone, Person, Project, RiskItem, SignalCapture, WorkItem, Worklog } from './types/pmbook.ts';
 
 /** Person data accepted from an editor, independent of persistence and UI. */
 export interface PersonInput {
@@ -83,7 +83,6 @@ export interface PersonHistory {
   risks: readonly Pick<RiskItem, 'ownerId'>[];
   contracts: readonly Pick<Contract, 'teams'>[];
   signals: readonly Pick<SignalCapture, 'mentions'>[];
-  mentionTodos: readonly Pick<MentionTodo, 'personId'>[];
 }
 
 /** Existing references require archiving, so historical work remains attributable. */
@@ -97,8 +96,7 @@ export function hasPersonHistory(personId: string, history: PersonHistory): bool
     history.milestones.some((milestone) => milestone.ownerId === personId) ||
     history.risks.some((risk) => risk.ownerId === personId) ||
     history.contracts.some((contract) => Boolean(contract.teams?.some((team) => team.leadId === personId || team.memberIds?.includes(personId)))) ||
-    history.signals.some((signal) => signal.mentions?.includes(personId)) ||
-    history.mentionTodos.some((todo) => todo.personId === personId);
+    history.signals.some((signal) => signal.mentions?.includes(personId));
 }
 
 export type PersonRemoval = 'protected' | 'archive' | 'delete';

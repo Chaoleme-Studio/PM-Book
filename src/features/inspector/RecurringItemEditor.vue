@@ -21,8 +21,6 @@ interface RecurringEditorDraft {
   rule?: { frequency: 'weekly' | 'monthly'; startDate: string; until: string; showOnCalendar: boolean };
   selectedCompletionDate?: string;
   completions?: Record<string, RecurringCompletionEdit>;
-  // A single completion was used by an earlier local draft format.
-  completion?: { occurrenceDate: string; completedAt: string; completedTime: string; note: string };
 }
 
 const recurringFrequencyDraft = ref<'weekly' | 'monthly'>('weekly');
@@ -122,15 +120,8 @@ watch(
           completions[date] = value;
         }
       }
-      if (draft?.completion && !completions[draft.completion.occurrenceDate]) {
-        completions[draft.completion.occurrenceDate] = {
-          completedAt: draft.completion.completedAt,
-          completedTime: draft.completion.completedTime,
-          note: draft.completion.note,
-        };
-      }
       recurringCompletionDrafts.value = completions;
-      recurringCompletionDate.value = draft?.selectedCompletionDate ?? draft?.completion?.occurrenceDate ?? '';
+      recurringCompletionDate.value = draft?.selectedCompletionDate ?? '';
       const completion = completions[recurringCompletionDate.value] ?? defaultCompletionEdit(recurringCompletionDate.value);
       recurringCompletedAt.value = completion.completedAt;
       recurringCompletedTime.value = completion.completedTime;

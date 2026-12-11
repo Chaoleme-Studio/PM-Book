@@ -86,7 +86,7 @@ export interface Project {
 }
 
 export interface SourceRef {
-  type: '会议原文' | '合同条款' | '客户反馈' | '本地文件' | '手工记录';
+  type: '会议原文' | '会议关联' | '合同条款' | '客户反馈' | '本地文件' | '手工记录';
   refId: string;
   label: string;
   quote: string;
@@ -160,7 +160,6 @@ export interface WorkItem {
   ownerId: string;
   participantIds?: string[];
   /** One-time migration marker so a later manual removal is not undone on reload. */
-  mentionParticipantsMigrated?: boolean;
   assignments?: WorkItemAssignment[];
   devStage?: string;
   raisedAt: string;
@@ -216,6 +215,8 @@ export interface MeetingCandidate {
   ownerId: string;
   text: string;
   targetItemId: string;
+  /** A deleted target is kept as historical context until deliberately handled again. */
+  deletedTargetItemTitle?: string;
   mode: 'new' | 'append';
   itemType?: CanonicalWorkItemType;
   dueDate?: string;
@@ -343,10 +344,8 @@ export interface PaymentInstallment {
   conditions: { text: string; met: boolean }[];
   applyMaterials: { name: string; ready: boolean }[];
   extraMaterials?: { name: string; ready: boolean }[];
-  invoiceFiles?: string[];
   attachments?: BatchAttachment[];
   payments: { date: string; amount: number; channel: string; note: string }[];
-  receipts: { name: string; verified: boolean; remaining: number }[];
 }
 
 export interface Contract {
@@ -416,22 +415,6 @@ export interface Worklog {
 }
 
 export type MentionSourceKind = 'item_body' | 'activity' | 'meeting' | 'note' | 'risk' | 'signal';
-
-export interface MentionTodo {
-  id: string;
-  personId: string;
-  projectId: string;
-  sourceKind: MentionSourceKind;
-  sourceRefId: string;
-  targetItemId?: string;
-  activityId?: string;
-  meetingId?: string;
-  text: string;
-  dueDate?: string;
-  status: 'pending' | 'done';
-  createdAt: string;
-  completedAt?: string;
-}
 
 export interface Milestone {
   id: string;

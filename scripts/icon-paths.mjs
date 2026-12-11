@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** The legacy root path remains preferred when both sources exist. */
+/** Locate the project's icon source. */
 export function findIconSourcePath(root) {
-  return [path.join(root, 'icon.jpg'), path.join(root, 'public', 'icon.jpg')]
-    .find((candidate) => fs.existsSync(candidate));
+  const source = path.join(root, 'public', 'icon.jpg');
+  return fs.existsSync(source) ? source : undefined;
 }
 
 /** Generate assets only when the app icon is missing and a source is available. */

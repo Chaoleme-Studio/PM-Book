@@ -12,6 +12,7 @@ import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft, scheduleFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
 import { isPlannedWorklog } from '@/utils/itemActivity';
+import { linkedMeetingsForItems, meetingItemScope } from '@/utils/meetingItemLinks';
 import {
   createParentValidator,
   computeExpectedWorkItemRelativeDir,
@@ -30,7 +31,6 @@ import type {
   ContractScope,
   InspectorState,
   LocalFileRef,
-  MentionTodo,
   Person,
   Project,
   SourceRef,
@@ -108,7 +108,7 @@ async function confirmDeleteItem(): Promise<void> {
 }
 
 const ASSIGNMENT_STATUSES: AssignmentStatus[] = ['未开始', '进行中', '待反馈', '已阻塞', '已完成'];
-const SOURCE_TYPES: SourceRef['type'][] = ['手工记录', '客户反馈', '会议原文', '合同条款', '本地文件'];
+const SOURCE_TYPES: SourceRef['type'][] = ['手工记录', '客户反馈', '会议原文', '会议关联', '合同条款', '本地文件'];
 const titleDraft = ref('');
 const summaryDraft = ref('');
 const plannedAtDraft = ref('');
@@ -155,8 +155,16 @@ const activeItem = computed<WorkItem | null>(() => {
   if (store.inspector?.type !== 'item') return null;
   return store.workItems.find((w) => w.id === store.inspector?.id) ?? null;
 });
+const includeChildMeetings = ref(true);
+const itemMeetingLinks = computed(() => {
+  const item = activeItem.value;
+  if (!item) return [];
+  return linkedMeetingsForItems(store.meetings, store.workItems,
+    meetingItemScope(store.workItems, item.id, item.type === '需求' && includeChildMeetings.value));
+});
 watch([() => activeItem.value?.id, () => store.activeWorkspaceNamespace], () => {
   deleteItemPreview.value = null;
+  includeChildMeetings.value = true;
 });
 const itemDraftRecoveries = ref<ItemDraftRecovery[]>([]);
 watch([() => activeItem.value, () => store.activeWorkspaceNamespace, () => store.isSampleMode], () => {
@@ -200,7 +208,6 @@ function describeRecoveredItemDraft(entry: ItemDraftRecovery): string {
 
 const {
   activePerson,
-  personMentionTodos,
   personMemberships,
   personOwnedItems,
   personActiveItemCount,
@@ -285,12 +292,6 @@ const itemRollupBucket = computed<RollupBucket>(() => {
       directLogCount: itemWorklogs.value.length,
     }
   );
-});
-
-const itemMentionTodos = computed<MentionTodo[]>(() => {
-  const item = activeItem.value;
-  if (!item) return [];
-  return store.mentionTodos.filter((t) => t.targetItemId === item.id);
 });
 
 const stagedAttachments = computed<LocalFileRef[]>(() =>
@@ -868,13 +869,17 @@ watch(sourceTypeDraft, () => {
   sourceRefIdDraft.value = '';
 });
 
+function isMeetingSourceType(type: SourceRef['type']): boolean {
+  return type === '会议原文' || type === '会议关联';
+}
+
 watch(editSourceType, (nextType) => {
   if (!editSourceRefId.value) return;
-  if (nextType === '会议原文' && !store.meetings.some((m) => m.id === editSourceRefId.value)) {
+  if (isMeetingSourceType(nextType) && !store.meetings.some((m) => m.id === editSourceRefId.value)) {
     editSourceRefId.value = '';
   } else if (nextType === '本地文件' && !store.files.some((f) => f.id === editSourceRefId.value)) {
     editSourceRefId.value = '';
-  } else if (nextType !== '会议原文' && nextType !== '本地文件' && nextType !== '合同条款') {
+  } else if (!isMeetingSourceType(nextType) && nextType !== '本地文件' && nextType !== '合同条款') {
     editSourceRefId.value = '';
   }
 });
@@ -882,7 +887,7 @@ watch(editSourceType, (nextType) => {
 function handleNewSourceObjectPick(): void {
   const refId = sourceRefIdDraft.value;
   if (!refId) return;
-  if (sourceTypeDraft.value === '会议原文') {
+  if (isMeetingSourceType(sourceTypeDraft.value)) {
     const mtg = store.meetings.find((m) => m.id === refId);
     if (mtg && !sourceLabelDraft.value.trim()) {
       sourceLabelDraft.value = `${mtg.title} · ${mtg.date}`;
@@ -913,7 +918,7 @@ function cancelEditSource(): void {
 function handleEditSourceObjectPick(): void {
   const refId = editSourceRefId.value;
   if (!refId) return;
-  if (editSourceType.value === '会议原文') {
+  if (isMeetingSourceType(editSourceType.value)) {
     const mtg = store.meetings.find((m) => m.id === refId);
     if (mtg && !editSourceLabel.value.trim()) {
       editSourceLabel.value = `${mtg.title} · ${mtg.date}`;
@@ -931,7 +936,7 @@ function saveEditSource(idx: number): void {
   if (!item) return;
   const rawRefId = editSourceRefId.value.trim();
   const refId =
-    editSourceType.value === '会议原文'
+    isMeetingSourceType(editSourceType.value)
       ? store.meetings.some((m) => m.id === rawRefId)
         ? rawRefId
         : ''
@@ -945,7 +950,7 @@ function saveEditSource(idx: number): void {
   let label = String(editSourceLabel.value ?? '').trim();
   const quote = String(editSourceQuote.value ?? '').trim();
   if (!label && refId) {
-    if (editSourceType.value === '会议原文') {
+    if (isMeetingSourceType(editSourceType.value)) {
       const mtg = store.meetings.find((m) => m.id === refId);
       if (mtg) label = `${mtg.title} · ${mtg.date}`;
     } else if (editSourceType.value === '本地文件') {
@@ -965,7 +970,7 @@ function saveEditSource(idx: number): void {
 
 function canJumpSource(src: SourceRef): 'meeting' | 'file' | null {
   if (!src.refId) return null;
-  if (src.type === '会议原文' && store.meetings.some((m) => m.id === src.refId)) return 'meeting';
+  if (isMeetingSourceType(src.type) && store.meetings.some((m) => m.id === src.refId)) return 'meeting';
   if (src.type === '本地文件' && store.files.some((f) => f.id === src.refId)) return 'file';
   return null;
 }
@@ -1042,13 +1047,13 @@ function submitWorkItemSource(): void {
   const item = activeItem.value;
   if (!item) return;
   const refId =
-    sourceTypeDraft.value === '会议原文' || sourceTypeDraft.value === '本地文件'
+    isMeetingSourceType(sourceTypeDraft.value) || sourceTypeDraft.value === '本地文件'
       ? sourceRefIdDraft.value.trim()
       : '';
   let label = String(sourceLabelDraft.value ?? '').trim();
   const quote = String(sourceQuoteDraft.value ?? '').trim();
   if (!label && refId) {
-    if (sourceTypeDraft.value === '会议原文') {
+    if (isMeetingSourceType(sourceTypeDraft.value)) {
       const mtg = store.meetings.find((m) => m.id === refId);
       if (mtg) label = `${mtg.title} · ${mtg.date}`;
     } else if (sourceTypeDraft.value === '本地文件') {
@@ -1223,14 +1228,13 @@ function timelineKindClass(kind: ActivityEntry['kind']): string {
 }
 
 function isImageFile(file: LocalFileRef): boolean {
-  if (file.isImage || file.preview?.startsWith('data:image')) return true;
+  if (file.isImage) return true;
   const ext = (file.ext || '').toLowerCase();
   return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext);
 }
 
 function getFileMediaSrc(file: LocalFileRef): string {
   if (file.absolutePath) return `pmbook-media://local?path=${encodeURIComponent(file.absolutePath)}`;
-  if (file.preview?.startsWith('data:image')) return file.preview;
   return '';
 }
 
@@ -1661,14 +1665,6 @@ function removeStagedAttachment(fileId: string): void {
   stagedAttachmentIds.value = stagedAttachmentIds.value.filter((id) => id !== fileId);
 }
 
-function mentionSourceLabel(kind: MentionTodo['sourceKind']): string {
-  if (kind === 'activity') return '推进记录';
-  if (kind === 'meeting') return '会议纪要';
-  if (kind === 'note') return '自由笔记';
-  if (kind === 'risk') return '风险与问题';
-  return '事项正文';
-}
-
 function activityKindLabel(kind: ActivityEntry['kind']): { text: string; tone: string } {
   const map: Record<ActivityEntry['kind'], { text: string; tone: string }> = {
     created: { text: '创建', tone: 'slate' },
@@ -1960,6 +1956,20 @@ onUnmounted(() => {
         <template v-if="store.inspector.tab === 'overview'">
           <p v-if="inspectorDraft.draftWriteFailed.value || assignmentDraftWriteFailed" class="insp-alert-warn" role="alert">草稿未能写入持久存储，关闭页面可能丢失未提交内容，请检查存储权限。</p>
           <p v-if="unconfirmedMentionFields.length" class="insp-alert-warn" role="alert">{{ unconfirmedMentionFields.join('、') }}中的人员可能已变化，请删除 @ 后重新选择，再保存。</p>
+          <details class="section-block" aria-label="关联会议">
+            <summary class="insp-recovery-summary">关联会议（{{ itemMeetingLinks.length }} 场）</summary>
+            <label v-if="activeItem.type === '需求'" class="insp-modal-check">
+              <input v-model="includeChildMeetings" type="checkbox" />
+              <span>包含子需求和任务</span>
+            </label>
+            <div v-if="!itemMeetingLinks.length" class="insp-empty-hint">暂无关联会议，可在会议页面关联需求或任务。</div>
+            <div v-for="entry in itemMeetingLinks" :key="entry.key" class="insp-meeting-link">
+              <button type="button" class="text-btn" @click="store.openMeeting(entry.meeting.id)">{{ entry.meeting.title }}</button>
+              <span>{{ entry.meeting.date.slice(0, 10) }}</span>
+              <span v-if="entry.meeting.cancelledOccurrence" class="pill warn">已取消</span>
+              <span v-else-if="entry.meeting.cancelledSeries" class="pill warn">系列已停止</span>
+            </div>
+          </details>
           <section v-if="inspectorConflicts.length" class="section-block" aria-label="待处理的字段冲突">
             <div class="section-block-title">字段存在不同版本</div>
             <p>其他位置修改了这些字段。自动提交已暂停；如需保留草稿，请先复制内容，再选择数据库内容并重新填写。</p>
@@ -2410,60 +2420,6 @@ onUnmounted(() => {
                   </button>
                 </form>
               </div>
-            </div>
-          </div>
-
-          <!-- Personal @Mention Todos linked to this WorkItem -->
-          <div class="section-block">
-            <div class="section-block-title">
-              <span>事项关联的历史 @待办 ({{ itemMentionTodos.filter((t) => t.status === 'pending').length }} 待处理 / 共 {{ itemMentionTodos.length }})</span>
-            </div>
-            <div v-if="itemMentionTodos.length > 0" class="source-chip-list">
-              <label
-                v-for="todo in itemMentionTodos"
-                :key="todo.id"
-                class="source-row insp-todo-row"
-              >
-                <div class="insp-todo-main">
-                  <input
-                    type="checkbox"
-                    class="insp-todo-check"
-                    :checked="todo.status === 'done'"
-                    @change="store.toggleMentionTodo(todo.id)"
-                  />
-                  <div class="insp-flex-main">
-                    <div class="insp-todo-meta">
-                      <span
-                        class="mention-tag"
-                        @click.stop.prevent="store.openInspector('person', todo.personId)"
-                      >
-                        @{{ store.getPerson(todo.personId).name }}
-                      </span>
-                      <span class="pill slate pill-square insp-pill-xxs">
-                        {{ mentionSourceLabel(todo.sourceKind) }}
-                      </span>
-                      <span v-if="todo.dueDate" class="mono insp-pill-date">
-                        {{ todo.dueDate }}
-                      </span>
-                    </div>
-                    <div
-                      class="insp-todo-text"
-                      :class="{ 'is-done': todo.status === 'done' }"
-                    >
-                      <MentionText :text="todo.text" />
-                    </div>
-                  </div>
-                </div>
-                <span
-                  class="pill insp-no-shrink"
-                  :class="todo.status === 'done' ? 'ok' : 'warn'"
-                >
-                  {{ todo.status === 'done' ? '已处理' : '待处理' }}
-                </span>
-              </label>
-            </div>
-            <div v-else class="insp-empty-hint">
-              暂无历史 @待办；在推进记录或正文中 @人员 会加入事项参与人
             </div>
           </div>
 
@@ -3014,11 +2970,11 @@ onUnmounted(() => {
                 />
               </div>
               <div
-                v-if="sourceTypeDraft === '会议原文' || sourceTypeDraft === '本地文件'"
+                v-if="isMeetingSourceType(sourceTypeDraft) || sourceTypeDraft === '本地文件'"
                 class="insp-source-picker-row"
               >
                 <select
-                  v-if="sourceTypeDraft === '会议原文'"
+                  v-if="isMeetingSourceType(sourceTypeDraft)"
                   v-model="sourceRefIdDraft"
                   class="mini-select insp-ctrl-sm"
                   aria-label="关联已有会议"
@@ -3087,7 +3043,7 @@ onUnmounted(() => {
                         />
                       </div>
                       <select
-                        v-if="editSourceType === '会议原文'"
+                        v-if="isMeetingSourceType(editSourceType)"
                         v-model="editSourceRefId"
                         class="mini-select insp-ctrl-sm"
                         aria-label="编辑关联会议"
@@ -3141,6 +3097,7 @@ onUnmounted(() => {
                       <span class="insp-source-label">
                         {{ src.label }}
                       </span>
+                      <span v-if="isMeetingSourceType(src.type) && src.refId && !canJumpSource(src)" class="pill warn">会议已删除</span>
                       <button
                         v-if="canJumpSource(src)"
                         type="button"
@@ -3732,63 +3689,6 @@ onUnmounted(() => {
               </div>
             </template>
             <div v-else class="insp-empty-hint">暂未关联到任何项目</div>
-          </div>
-        </div>
-
-        <div class="section-block">
-          <div class="section-block-title">
-            <span>
-              历史 @待办清单 (待处理 {{ personMentionTodos.filter((t) => t.status === 'pending').length }} / 共 {{ personMentionTodos.length }})
-            </span>
-          </div>
-          <div class="source-chip-list">
-            <template v-if="personMentionTodos.length > 0">
-              <label
-                v-for="todo in personMentionTodos"
-                :key="todo.id"
-                class="source-row insp-todo-row"
-              >
-                <div class="insp-todo-main">
-                  <input
-                    type="checkbox"
-                    class="insp-todo-check"
-                    :checked="todo.status === 'done'"
-                    @change="store.toggleMentionTodo(todo.id)"
-                  />
-                  <div class="insp-flex-main">
-                    <div class="insp-todo-meta">
-                      <span class="pill slate pill-square insp-pill-xxs">
-                        {{ mentionSourceLabel(todo.sourceKind) }}
-                      </span>
-                      <button
-                        v-if="todo.targetItemId"
-                        type="button"
-                        class="text-btn insp-link-xs"
-                        @click.stop.prevent="store.openInspector('item', todo.targetItemId)"
-                      >
-                        {{ todo.targetItemId }} →
-                      </button>
-                      <span v-if="todo.dueDate" class="mono insp-pill-date">
-                        {{ todo.dueDate }}
-                      </span>
-                    </div>
-                    <div
-                      class="insp-todo-text"
-                      :class="{ 'is-done': todo.status === 'done' }"
-                    >
-                      <MentionText :text="todo.text" />
-                    </div>
-                  </div>
-                </div>
-                <span
-                  class="pill insp-no-shrink"
-                  :class="todo.status === 'done' ? 'ok' : 'warn'"
-                >
-                  {{ todo.status === 'done' ? '已处理' : '待处理' }}
-                </span>
-              </label>
-            </template>
-            <div v-else class="insp-empty-hint">暂无名下历史 @待办记录</div>
           </div>
         </div>
 
@@ -4888,6 +4788,15 @@ onUnmounted(() => {
   border-radius: var(--radius-sm);
   background: var(--bg-surface-2);
   border: 1px solid var(--border-hairline);
+}
+.insp-meeting-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .insp-source-edit-wrap {

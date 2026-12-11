@@ -103,7 +103,7 @@ test('relational backup import and reset preserve valid backups', () => {
     const src = path.join(f.dir, 'source.db');
     const target = path.join(f.dir, 'target.db');
     const source = openDatabase(src);
-    writeWorkspaceToDb(source, { projects: [], people: [cliPerson], workItems: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(source, { projects: [], people: [cliPerson], workItems: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     source.close();
     db = openDatabase(target);
     db.close();

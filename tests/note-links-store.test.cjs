@@ -28,7 +28,7 @@ test('real Pinia note links roundtrip through SQLite and meeting deletion keeps 
     ], meetings: [
       { id: 'M-1', title: '会议一', projectId: '', date: '2028-01-01', location: '', attendees: [], relatedProjectIds: [], mediaFiles: [], notesHtml: ['原纪要'], candidates: [], transcriptSnippet: '' },
       { id: 'M-2', title: '会议二', projectId: '', date: '2028-01-02', location: '', attendees: [], relatedProjectIds: [], mediaFiles: [], notesHtml: [], candidates: [], transcriptSnippet: '' },
-    ], worklogs: [], signals: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    ], worklogs: [], signals: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     const { createServer } = await import('vite');
     server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const { setActivePinia, createPinia } = await import('pinia');

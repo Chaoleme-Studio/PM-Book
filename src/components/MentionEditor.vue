@@ -24,6 +24,11 @@ const composing = ref(false);
 const editorState = ref(decodeMentionEditorText(props.modelValue || '', store.people));
 let beforeEdit: { start: number; end: number; inputType: string } | undefined;
 const segments = computed(() => splitMentionText(encodeMentionEditorText(editorState.value), store.people));
+// The mirror duplicates layout work for the entire document.  A normal textarea
+// can render long transcripts directly until there is an actual mention to color.
+const hasHighlightedMentions = computed(() => segments.value.some((part) => part.mentioned));
+const maxMentionQueryLength = computed(() => store.activePeople.reduce((max, person) =>
+  Math.max(max, (person.name || '').length, (person.short || '').length, (person.dept || '').length, (person.id || '').length), 80));
 watch(() => props.modelValue, (value) => {
   if ((value || '') !== encodeMentionEditorText(editorState.value)) {
     editorState.value = decodeMentionEditorText(value || '', store.people);
@@ -65,6 +70,10 @@ function copyTextStyle(): void {
   mirror.value.scrollLeft = input.value.scrollLeft;
 }
 
+watch(hasHighlightedMentions, (visible) => {
+  if (visible) void nextTick(copyTextStyle);
+});
+
 function updateQuery(): void {
   const el = input.value;
   if (!el || composing.value || el.selectionStart !== el.selectionEnd) {
@@ -72,21 +81,26 @@ function updateQuery(): void {
     return;
   }
   const end = el.selectionStart;
-  const before = el.value.slice(0, end);
+  // A usable query cannot exceed the longest searchable person field (or the
+  // 80-character temporary-name limit). Avoid rescanning a whole transcript
+  // before the caret for every keypress.
+  const offset = Math.max(0, end - maxMentionQueryLength.value - 1);
+  const before = el.value.slice(offset, end);
   const found = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]*)$/.exec(before);
-  if (!found || (found.index > 0 && /[a-zA-Z0-9._%+-]/.test(before[found.index - 1]))) {
+  const start = found ? offset + found.index : -1;
+  if (!found || (start > 0 && /[a-zA-Z0-9._%+-]/.test(el.value[start - 1]))) {
     match.value = null;
     dismissed = null;
     return;
   }
-  if (dismissed && dismissed.start === found.index && dismissed.end === end && dismissed.query === found[1]) return;
+  if (dismissed && dismissed.start === start && dismissed.end === end && dismissed.query === found[1]) return;
   dismissed = null;
   const previous = match.value;
-  if (!previous || previous.start !== found.index || previous.end !== end || previous.query !== found[1]) {
+  if (!previous || previous.start !== start || previous.end !== end || previous.query !== found[1]) {
     highlighted.value = 0;
     explicitlyNavigated.value = false;
   }
-  match.value = { start: found.index, end, query: found[1] };
+  match.value = { start, end, query: found[1] };
 }
 
 function rememberEdit(event: InputEvent): void {
@@ -203,11 +217,12 @@ defineExpose({ focus: () => input.value?.focus() });
 
 <template>
   <div class="mention-editor" :class="{ 'mention-editor--compact': compact, 'mention-editor--surface': hasSurfaceClass }">
-    <div ref="mirror" class="mention-editor__mirror" aria-hidden="true"><template v-for="(part, index) in segments" :key="index"><span :class="{ 'mention-editor__mention': part.mentioned }">{{ part.display || part.text }}</span></template>{{ '\n' }}</div>
+    <div v-if="hasHighlightedMentions" ref="mirror" class="mention-editor__mirror" aria-hidden="true"><template v-for="(part, index) in segments" :key="index"><span :class="{ 'mention-editor__mention': part.mentioned }">{{ part.display || part.text }}</span></template>{{ '\n' }}</div>
     <textarea
       ref="input"
       :value="editorState.text"
       class="mention-editor__input"
+      :class="{ 'mention-editor__input--overlaid': hasHighlightedMentions }"
       autocomplete="off"
       :aria-expanded="Boolean(match && (suggestions.length || temporaryName))"
       aria-autocomplete="list"
@@ -249,7 +264,8 @@ defineExpose({ focus: () => input.value?.focus() });
 .mention-editor--surface { background-color: var(--bg-surface); border-radius: var(--radius-sm); }
 .mention-editor__mirror { position: absolute; inset: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; border: solid transparent; color: var(--text-primary); pointer-events: none; }
 .mention-editor__mention { color: var(--accent); }
-.mention-editor__input { position: relative; display: block; width: 100%; background: transparent !important; color: transparent !important; caret-color: var(--text-primary); }
+.mention-editor__input { position: relative; display: block; width: 100%; background: transparent !important; color: var(--text-primary) !important; caret-color: var(--text-primary); }
+.mention-editor__input--overlaid { color: transparent !important; }
 .mention-editor__input.mini-input[rows="1"] { padding-top: 4px; padding-bottom: 4px; line-height: 18px; min-height: 28px; }
 .mention-editor__input[rows="1"] { resize: none; }
 .mention-editor__input::selection { background: var(--accent-soft); }

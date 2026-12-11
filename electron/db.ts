@@ -43,8 +43,8 @@ export function openDatabase(dbPath: string): DatabaseSync {
     const hasMeta = conn.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'meta'").get();
     if (hasMeta) assertDatabaseNotRetired(conn, dbPath);
   };
-  // Check retirement and interrupted migrations before opening the file for
-  // writes, changing its journal mode or creating a schema backup.
+  // Check retirement and interrupted directory moves before opening for writes
+  // or changing the journal mode.
   if (existing) {
     const probe = new DatabaseSync(dbPath, { readOnly: true });
     try { checkWritable(probe); } finally { probe.close(); }
@@ -54,13 +54,10 @@ export function openDatabase(dbPath: string): DatabaseSync {
   try {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     if (!existing) db.exec('PRAGMA journal_mode = WAL;');
-    const { beginWriteWithSchemaBackup } = createRequire(__filename)(
+    const { beginWorkspaceWrite } = createRequire(__filename)(
       path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'schema-open.cjs')
-    ) as { beginWriteWithSchemaBackup(db: DatabaseSync, dbPath: string, guard: (conn: DatabaseSync) => void): void };
-    beginWriteWithSchemaBackup(db, dbPath, checkWritable);
-    if (getMeta(db, 'initialized') === '1' && !(getMeta(db, 'workspace_uid') || '').trim()) {
-      setMeta(db, 'workspace_uid', generateWorkspaceUid());
-    }
+    ) as { beginWorkspaceWrite(db: DatabaseSync, dbPath: string, guard: (conn: DatabaseSync) => void): void };
+    beginWorkspaceWrite(db, dbPath, checkWritable);
     db.exec('COMMIT');
   } catch (error) {
     try { if (db.isTransaction) db.exec('ROLLBACK'); } catch { /* retain the original error */ }
@@ -87,6 +84,13 @@ function setMeta(db: DatabaseSync, key: string, value: string): void {
     key,
     value
   );
+}
+
+function assertWorkspaceIdentity(db: DatabaseSync): void {
+  const schema = createRequire(__filename)(
+    path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'migrations.cjs')
+  ) as { assertWorkspaceIdentity(db: DatabaseSync): void };
+  schema.assertWorkspaceIdentity(db);
 }
 
 interface PeopleRepository {
@@ -179,10 +183,14 @@ export interface AnalyticsQueryInput {
   personId?: string;
   startDate?: string;
   endDate?: string;
+  asOf?: string;
   sampleMode?: boolean;
 }
 
 export interface WorkspaceAnalyticsSummary {
+  /** Identity and revision of the same database snapshot used for the totals. */
+  workspaceUid?: string;
+  revision?: number;
   hoursSummary: {
     totalActualHours: number;
     totalPlannedHours: number;
@@ -276,8 +284,13 @@ interface SearchFtsRepository {
 interface AnalyticsQueriesRepository {
   queryWorkspaceAnalytics(
     db: DatabaseSync,
-    options?: { projectId?: string; personId?: string; startDate?: string; endDate?: string }
+    options?: { projectId?: string; personId?: string; startDate?: string; endDate?: string; asOf?: string }
   ): WorkspaceAnalyticsSummary;
+}
+
+interface NoteMediaRepository {
+  readAllNoteMedia(db: DatabaseSync): Array<Record<string, unknown>>;
+  replaceAllNoteMedia(db: DatabaseSync, assets: Array<Record<string, unknown>>): void;
 }
 
 interface SchemaValidator<T> {
@@ -286,7 +299,7 @@ interface SchemaValidator<T> {
 
 interface CoreValidationModule {
   ftsQueryInputSchema: SchemaValidator<{ query: string; projectId?: string; limit?: number }>;
-  analyticsQueryInputSchema: SchemaValidator<{ projectId?: string; personId?: string; startDate?: string; endDate?: string }>;
+  analyticsQueryInputSchema: SchemaValidator<{ projectId?: string; personId?: string; startDate?: string; endDate?: string; asOf?: string }>;
   worklogSaveCommandSchema: SchemaValidator<{
     expectedWorkspaceUid: string;
     expectedRevision: number;
@@ -335,6 +348,7 @@ let filesRepository: FilesRepository | undefined;
 let milestonesRepository: MilestonesRepository | undefined;
 let searchFtsRepository: SearchFtsRepository | undefined;
 let analyticsQueriesRepository: AnalyticsQueriesRepository | undefined;
+let noteMediaRepository: NoteMediaRepository | undefined;
 let coreValidationModule: CoreValidationModule | undefined;
 
 function getPeopleRepository(): PeopleRepository {
@@ -371,6 +385,15 @@ function getAnalyticsQueriesRepository(): AnalyticsQueriesRepository {
     ) as AnalyticsQueriesRepository;
   }
   return analyticsQueriesRepository;
+}
+
+function getNoteMediaRepository(): NoteMediaRepository {
+  if (!noteMediaRepository) {
+    noteMediaRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'note-media.cjs')
+    ) as NoteMediaRepository;
+  }
+  return noteMediaRepository;
 }
 
 function getCoreValidation(): CoreValidationModule {
@@ -471,7 +494,6 @@ function syncSequencesFromData(db: DatabaseSync, data: Record<string, unknown>):
     ['NOTE', data.notes, 3],
     ['MS', data.milestones, 3],
     ['RSK', data.risks, 3],
-    ['MTD', data.mentionTodos, 3],
   ];
   for (const [prefix, list] of pairs) {
     if (!Array.isArray(list)) continue;
@@ -528,10 +550,9 @@ function stableJson(val: unknown): string {
   return JSON.stringify(val ?? null);
 }
 
-// Relation migration reconstructs records in a different key order and turns
-// a few legacy omissions into explicit domain defaults. Compare only those
-// migrated entity types semantically; keep other collections' merge policy intact.
-const RELATIONAL_ENTITY_KEYS = new Set(['projects', 'people', 'workItems', 'worklogs', 'meetings', 'contracts', 'files', 'milestones', 'signals', 'notes', 'notifications', 'mentionTodos', 'risks', 'reportSnapshots']);
+// The renderer and repositories can represent current optional fields with
+// different empty defaults. Compare them semantically during concurrent merge.
+const RELATIONAL_ENTITY_KEYS = new Set(['projects', 'people', 'workItems', 'worklogs', 'meetings', 'contracts', 'files', 'milestones', 'signals', 'notes', 'notifications', 'risks', 'reportSnapshots']);
 const WORK_ITEM_RELATIONS = new Set([
   'relatedProjectIds', 'participantIds', 'assignments', 'linkedItemIds', 'sources',
   'actions', 'activities', 'fileIds', 'recurringCompletions',
@@ -570,7 +591,7 @@ function normalizeMeetingRecurrenceForMerge(value: unknown): unknown {
   return recurrence;
 }
 const CONTRACT_COLLECTIONS = new Set(['modules', 'clauses', 'teams', 'attachments', 'installments']);
-const INSTALLMENT_COLLECTIONS = new Set(['conditions', 'applyMaterials', 'extraMaterials', 'invoiceFiles', 'attachments', 'payments', 'receipts']);
+const INSTALLMENT_COLLECTIONS = new Set(['conditions', 'applyMaterials', 'extraMaterials', 'attachments', 'payments']);
 function contractIdForMerge(recordId: string): string {
   const childIndex = recordId.search(/\.(?:modules|clauses|teams|installments|attachments)\[/);
   return childIndex < 0 ? recordId : recordId.slice(0, childIndex);
@@ -713,7 +734,6 @@ const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }
   notes: { prefix: 'NOTE', padWidth: 3 },
   milestones: { prefix: 'MS', padWidth: 3 },
   risks: { prefix: 'RSK', padWidth: 3 },
-  mentionTodos: { prefix: 'MTD', padWidth: 3 },
 };
 
 const APPENDABLE_SUBARRAY_KEYS = new Set([
@@ -728,8 +748,6 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'conditions',
   'applyMaterials',
   'extraMaterials',
-  'invoiceFiles',
-  'receipts',
   'modules',
   'clauses',
   'installments',
@@ -1171,7 +1189,6 @@ function remapDesktopCloneReferences(
   const worklogMap = remappedByCollection.get('worklogs') ?? new Map<string, string>();
   const milestoneMap = remappedByCollection.get('milestones') ?? new Map<string, string>();
   const riskMap = remappedByCollection.get('risks') ?? new Map<string, string>();
-  const mentionTodoMap = remappedByCollection.get('mentionTodos') ?? new Map<string, string>();
   const allIdMap = new Map<string, string>([
     ...projMap,
     ...personMap,
@@ -1185,7 +1202,6 @@ function remapDesktopCloneReferences(
     ...worklogMap,
     ...milestoneMap,
     ...riskMap,
-    ...mentionTodoMap,
   ]);
   if (allIdMap.size === 0) {
     return;
@@ -1211,7 +1227,7 @@ function remapDesktopCloneReferences(
   if (personMap.size > 0) {
     const fields: Record<string, string[]> = {
       workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'summary', 'notesHtml', 'chapters', 'transcriptSnippet', 'candidates'],
-      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
+      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], worklogs: ['note'], signals: ['raw'],
     };
     for (const [collection, names] of Object.entries(fields)) {
       if (!Array.isArray(nextClone[collection])) continue;
@@ -1460,36 +1476,6 @@ function remapDesktopCloneReferences(
     }
   }
 
-  if (Array.isArray(nextClone.mentionTodos)) {
-    for (const mt of nextClone.mentionTodos as Array<Record<string, unknown>>) {
-      if (personMap.size > 0 && isNewOrFieldChanged('mentionTodos', mt, 'personId')) {
-        mt.personId = remapIdValue(mt.personId, personMap);
-      }
-      if (projMap.size > 0 && isNewOrFieldChanged('mentionTodos', mt, 'projectId')) {
-        mt.projectId = remapIdValue(mt.projectId, projMap);
-      }
-      if (itemMap.size > 0 && typeof mt.targetItemId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'targetItemId')) {
-        mt.targetItemId = remapIdValue(mt.targetItemId, itemMap);
-      }
-      if (meetingMap.size > 0 && typeof mt.meetingId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'meetingId')) {
-        mt.meetingId = remapIdValue(mt.meetingId, meetingMap);
-      }
-      if (typeof mt.sourceRefId === 'string' && isNewOrFieldChanged('mentionTodos', mt, 'sourceRefId')) {
-        if (mt.sourceKind === 'item_body' && itemMap.size > 0) {
-          mt.sourceRefId = remapIdValue(mt.sourceRefId, itemMap);
-        } else if (mt.sourceKind === 'meeting' && meetingMap.size > 0) {
-          mt.sourceRefId = remapIdValue(mt.sourceRefId, meetingMap);
-        } else if (mt.sourceKind === 'note' && noteMap.size > 0) {
-          mt.sourceRefId = remapIdValue(mt.sourceRefId, noteMap);
-        } else if (mt.sourceKind === 'risk' && riskMap.size > 0) {
-          mt.sourceRefId = remapIdValue(mt.sourceRefId, riskMap);
-        } else if (mt.sourceKind === 'signal' && signalMap.size > 0) {
-          mt.sourceRefId = remapIdValue(mt.sourceRefId, signalMap);
-        }
-      }
-    }
-  }
-
   for (const simpleKey of ['notes', 'signals']) {
     if (Array.isArray(nextClone[simpleKey])) {
       for (const rec of nextClone[simpleKey] as Array<Record<string, unknown>>) {
@@ -1686,7 +1672,6 @@ export function mergeWorkspacesThreeWay(
     'notes',
     'milestones',
     'risks',
-    'mentionTodos',
   ];
 
   const conflicts: MergeConflict[] = outConflicts ?? [];
@@ -1821,7 +1806,6 @@ export function mergeWorkspacesThreeWay(
   // collisions before combining the arrays and preserve their references.
   const currentMeetings = new Map(((Array.isArray(currData.meetings) ? currData.meetings : []) as Array<Record<string, unknown>>).map((meeting) => [meeting.id, meeting]));
   const baseMeetings = new Map(((Array.isArray(baseData.meetings) ? baseData.meetings : []) as Array<Record<string, unknown>>).map((meeting) => [meeting.id, meeting]));
-  const baseTodos = new Map(((Array.isArray(baseData.mentionTodos) ? baseData.mentionTodos : []) as Array<Record<string, unknown>>).map((todo) => [todo.id, todo]));
   for (const meeting of (Array.isArray(nextClone.meetings) ? nextClone.meetings : []) as Array<Record<string, unknown>>) {
     if (typeof meeting.id !== 'string') continue;
     const current = currentMeetings.get(meeting.id);
@@ -1845,13 +1829,6 @@ export function mergeWorkspacesThreeWay(
         used.add(newId);
         child.id = newId;
         if (outIdRemaps) (outIdRemaps[remapCollection] ??= {})[`${meeting.id}|${oldId}`] = newId;
-        if (field === 'candidates') {
-          for (const todo of (Array.isArray(nextClone.mentionTodos) ? nextClone.mentionTodos : []) as Array<Record<string, unknown>>) {
-            if (todo.meetingId !== meeting.id || todo.sourceKind !== 'meeting' || stableJson(todo) === stableJson(baseTodos.get(todo.id))) continue;
-            if (todo.sourceRefId === oldId) todo.sourceRefId = newId;
-            else if (todo.sourceRefId === `cand:${oldId}`) todo.sourceRefId = `cand:${newId}`;
-          }
-        }
       }
     }
   }
@@ -2189,6 +2166,7 @@ export function saveWorkspaceSafe(
   db.exec('BEGIN IMMEDIATE');
   try {
     assertDatabaseNotRetired(db);
+    assertWorkspaceIdentity(db);
     const currentRev = getDbRevision(db);
     const initialized = getMeta(db, 'initialized') === '1';
     const currentDbUid = (getMeta(db, 'workspace_uid') || '').trim();
@@ -2387,7 +2365,7 @@ function withoutUndefined(input: Record<string, unknown>): Record<string, unknow
   return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 }
 
-function indexRelationalRows(db: DatabaseSync, table: 'projects' | 'people' | 'worklogs' | 'work_items' | 'meetings' | 'contracts' | 'files' | 'milestones' | 'signals' | 'report_snapshots' | 'notifications' | 'notes' | 'risks' | 'mention_todos', rows: Array<{ id: string }>) {
+function indexRelationalRows(db: DatabaseSync, table: 'projects' | 'people' | 'worklogs' | 'work_items' | 'meetings' | 'contracts' | 'files' | 'milestones' | 'signals' | 'report_snapshots' | 'notifications' | 'notes' | 'risks', rows: Array<{ id: string }>) {
   const records = new Map(rows.map((row) => [row.id, row]));
   const orders = new Map((db.prepare(`SELECT id, sort_order FROM ${table}`).all() as Array<{ id: string; sort_order: number }>)
     .map((row) => [row.id, row.sort_order]));
@@ -2416,6 +2394,7 @@ function assertWorklogChangeInTransaction(db: DatabaseSync, worklog: unknown, de
 
 function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown>,
   options: { importedExistingWorklogs?: boolean } = {}): void {
+    assertWorkspaceIdentity(db);
     const ftsChanges: Record<string, string[]> = {};
     const markFts = (table: string, id: string) => (ftsChanges[table] ??= []).push(id);
     const projectRepository = getProjectsRepository();
@@ -2600,7 +2579,7 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
     const collections = [
       ['signals', data.signals], ['report_snapshots', data.reportSnapshots],
       ['notifications', Array.isArray(data.notifications) ? data.notifications.slice(0, 200) : data.notifications],
-      ['notes', data.notes], ['risks', data.risks], ['mention_todos', data.mentionTodos],
+      ['notes', data.notes], ['risks', data.risks],
     ] as const;
     for (const [table, input] of collections) {
       const previous = ancillary.readAncillary(db, table) as Array<{ id: string }>;
@@ -2672,6 +2651,7 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
 }
 
 function readWorkspaceSnapshot(db: DatabaseSync): Record<string, unknown> | null {
+  assertWorkspaceIdentity(db);
   if (getMeta(db, 'initialized') !== '1') {
     return null;
   }
@@ -2734,11 +2714,9 @@ function readWorkspaceSnapshot(db: DatabaseSync): Record<string, unknown> | null
   });
 
   const wsUid = getMeta(db, 'workspace_uid') || '';
-  const wsUidRotated = getMeta(db, 'workspace_uid_rotated') === '1';
 
   return {
     workspaceUid: wsUid,
-    workspaceUidRotated: wsUidRotated,
     projects: tableExists('projects') ? getProjectsRepository().readProjects(db) : [],
     people: tableExists('people') ? getPeopleRepository().readPeople(db) : [],
     workItems,
@@ -2752,7 +2730,6 @@ function readWorkspaceSnapshot(db: DatabaseSync): Record<string, unknown> | null
     notes: readRows('notes'),
     milestones: tableExists('milestones') ? getMilestonesRepository().readMilestones(db) : [],
     risks: readRows('risks'),
-    mentionTodos: readRows('mention_todos'),
     workspaceConfig,
     theme: uiState.theme === 'dark' ? 'dark' : 'light',
     tabs: Array.isArray(uiState.tabs) ? uiState.tabs : undefined,
@@ -2856,6 +2833,7 @@ export function queryWorkspaceAnalyticsSummary(
     ...(parsed.personId ? { personId: parsed.personId } : {}),
     ...(parsed.startDate ? { startDate: parsed.startDate } : {}),
     ...(parsed.endDate ? { endDate: parsed.endDate } : {}),
+    ...(parsed.asOf ? { asOf: parsed.asOf } : {}),
   });
 }
 
@@ -3384,12 +3362,16 @@ export function replaceDatabaseContentsInPlace(params: {
   const { targetDbPath, validatedSourceDbPath, currentBackupPath } = params;
   let importedData: Record<string, unknown> | null;
   let importedRev: number;
+  let importedMedia: Array<Record<string, unknown>>;
 
   let sourceDb: DatabaseSync | null = null;
   try {
     sourceDb = new DatabaseSync(validatedSourceDbPath, { readOnly: true });
+    sourceDb.exec('BEGIN');
     importedData = readWorkspaceFromDb(sourceDb);
     importedRev = getDbRevision(sourceDb);
+    importedMedia = getNoteMediaRepository().readAllNoteMedia(sourceDb);
+    sourceDb.exec('COMMIT');
   } finally {
     if (sourceDb) {
       try {
@@ -3450,9 +3432,11 @@ export function replaceDatabaseContentsInPlace(params: {
     // The source database already owns these rows; its historical references
     // may legitimately outlive a deleted person, project, item or meeting.
     writeWorkspaceTablesInTx(targetDb, importedData, { importedExistingWorklogs: true });
+    // Media is indexed separately from the workspace snapshot. Replace its
+    // index in the same transaction after restoring the owning notes/reports.
+    getNoteMediaRepository().replaceAllNoteMedia(targetDb, importedMedia);
     const nextWorkspaceUid = generateWorkspaceUid();
     setMeta(targetDb, 'workspace_uid', nextWorkspaceUid);
-    setMeta(targetDb, 'workspace_uid_rotated', '1');
     const nextRev = Math.max(revLocked, importedRev) + 1;
     setMeta(targetDb, 'revision', String(nextRev));
     setMeta(targetDb, 'initialized', '1');
@@ -3525,7 +3509,6 @@ export function resetDatabaseContentsInPlace(params: {
           notes: [],
           milestones: [],
           risks: [],
-          mentionTodos: [],
           theme: 'light',
           tabs: [{ id: 'T-1', title: '全局驾驶舱', route: 'cockpit', projectId: null, closable: false }],
           activeTabId: 'T-1',
@@ -3608,9 +3591,11 @@ export function resetDatabaseContentsInPlace(params: {
 
     targetDb.exec("DELETE FROM meta WHERE key = 'workspace_config' OR key LIKE 'seq:%'");
     writeWorkspaceTablesInTx(targetDb, emptyData);
+    // Media files may be shared by copied notes or older backups. Reset only
+    // removes this workspace's index; physical files remain untouched.
+    getNoteMediaRepository().replaceAllNoteMedia(targetDb, []);
     const nextWorkspaceUid = generateWorkspaceUid();
     setMeta(targetDb, 'workspace_uid', nextWorkspaceUid);
-    setMeta(targetDb, 'workspace_uid_rotated', '1');
     const nextRev = revLocked + 1;
     setMeta(targetDb, 'revision', String(nextRev));
     setMeta(targetDb, 'initialized', '1');

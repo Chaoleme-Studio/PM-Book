@@ -3,18 +3,13 @@ import type { usePmBookStore } from '@/stores/pmbook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { isRecurringTaskEnded } from '@/utils/recurringTasks';
 import { isDateInWeek } from '@/utils/week';
-import type { MentionTodo, Person, Project, WorkItem, Worklog } from '@/types/pmbook';
+import type { Person, Project, WorkItem, Worklog } from '@/types/pmbook';
 
 /** Person-specific projections used by the shared inspector drawer. */
 export function usePersonInspector(store: ReturnType<typeof usePmBookStore>) {
   const activePerson = computed<Person | null>(() => {
     if (store.inspector?.type !== 'person') return null;
     return store.people.find((person) => person.id === store.inspector?.id) ?? null;
-  });
-
-  const personMentionTodos = computed<MentionTodo[]>(() => {
-    const person = activePerson.value;
-    return person ? store.mentionTodos.filter((todo) => todo.personId === person.id) : [];
   });
 
   const personMemberships = computed(() => {
@@ -80,7 +75,6 @@ export function usePersonInspector(store: ReturnType<typeof usePmBookStore>) {
 
   return {
     activePerson,
-    personMentionTodos,
     personMemberships,
     personOwnedItems,
     personActiveItemCount,

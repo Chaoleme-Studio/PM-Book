@@ -281,16 +281,19 @@ test('calendar and worklog views keep recurring occurrences separate and preserv
     assert.equal(preselectExistingTask.recurringCompletions[0].completedAt, '2028-02-18T08:00:00+08:00', '只修改说明时保留已有完成时间');
     assert.equal(preselectExistingTask.recurringCompletions[0].note, '只调整说明');
 
-    const legacyTask = store.createRecurringTask({ title: '单期旧草稿', ownerId: 'U-ME', frequency: 'weekly', startDate: '2028-02-04' });
-    saveFormDraft(`item-recurring-editor:${legacyTask.id}`, { completion: { occurrenceDate: '2028-02-25', completedAt: '2028-02-24', completedTime: '11:20', note: '旧格式草稿' } });
-    store.openInspector('item', legacyTask.id); await vue.nextTick();
-    assert.equal(target.querySelector('[aria-label="周期任务完成说明"]').value, '旧格式草稿', '兼容旧版单期草稿');
+    const restoredTask = store.createRecurringTask({ title: '恢复期次草稿', ownerId: 'U-ME', frequency: 'weekly', startDate: '2028-02-04' });
+    saveFormDraft(`item-recurring-editor:${restoredTask.id}`, {
+      selectedCompletionDate: '2028-02-25',
+      completions: { '2028-02-25': { completedAt: '2028-02-24', completedTime: '11:20', note: '待保存草稿' } },
+    });
+    store.openInspector('item', restoredTask.id); await vue.nextTick();
+    assert.equal(target.querySelector('[aria-label="周期任务完成说明"]').value, '待保存草稿', '恢复当前期次草稿');
     await choose(target.querySelector('[aria-label="完成期次"]'), '2028-02-18');
     await choose(target.querySelector('[aria-label="完成期次"]'), '2028-02-25');
-    assert.equal(target.querySelector('[aria-label="周期任务完成说明"]').value, '旧格式草稿');
-    saveFormDraft(`item-draft-recovery:${legacyTask.id}`, [{ id: 'conflict-1', kind: 'progress', originalItemId: legacyTask.id, payload: { text: '保留的目标推进', hoursInput: '2', attachmentIds: [] } }]);
+    assert.equal(target.querySelector('[aria-label="周期任务完成说明"]').value, '待保存草稿');
+    saveFormDraft(`item-draft-recovery:${restoredTask.id}`, [{ id: 'conflict-1', kind: 'progress', originalItemId: restoredTask.id, payload: { text: '保留的目标推进', hoursInput: '2', attachmentIds: [] } }]);
     store.openInspector('item', weekly.id); await vue.nextTick();
-    store.openInspector('item', legacyTask.id); await vue.nextTick();
+    store.openInspector('item', restoredTask.id); await vue.nextTick();
     const preserved = target.querySelector('[aria-label="保留的冲突草稿"]');
     assert.ok(preserved); assert.match(preserved.textContent, /保留的目标推进/);
   } finally {

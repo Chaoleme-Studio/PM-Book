@@ -551,134 +551,6 @@ export function appendMigrationLog(homeDir: string, logTitle: string, logDetails
 }
 
 /**
- * Safely backs up, compacts via VACUUM INTO, verifies integrity, and atomically switches
- * a SQLite database into `~/.pmbook/pmbook.db`.
- */
-export function migrateDatabaseFileToHome(params: {
-  homeDir: string;
-  sourceDbPath: string;
-  targetDbPath: string;
-  migratedSettings: Settings;
-  backupPrefix: string;
-  logTitle: string;
-  logDetails: string[];
-  allowOverwriteTarget?: boolean;
-}): { backupPath: string; alreadyExisted?: boolean } {
-  const {
-    homeDir,
-    sourceDbPath,
-    targetDbPath,
-    migratedSettings,
-    backupPrefix,
-    logTitle,
-    logDetails,
-    allowOverwriteTarget = false,
-  } = params;
-  if (!hasSqliteFileHeader(sourceDbPath)) {
-    throw new Error(`所选文件不是有效的 SQLite 数据库文件（缺少 SQLite 文件头）：${sourceDbPath}`);
-  }
-  const migratingPath = path.join(homeDir, `${DB_FILENAME}.migrating`);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = path.join(homeDir, 'backups', `${backupPrefix}${stamp}.db`);
-  let oldDb: DatabaseSync | null = null;
-  let verifyDb: DatabaseSync | null = null;
-  let targetCommitted = false;
-
-  try {
-    oldDb = new DatabaseSync(sourceDbPath);
-    // Step 1: Safety backup of the source database before migrating
-    exportDatabaseBackup(oldDb, backupPath);
-
-    // Step 2: Export via VACUUM INTO to compact WAL into a clean single-file migrating DB
-    if (fs.existsSync(migratingPath)) fs.unlinkSync(migratingPath);
-    exportDatabaseBackup(oldDb, migratingPath);
-    oldDb.close();
-    oldDb = null;
-
-    verifyDb = new DatabaseSync(migratingPath, { readOnly: true });
-    const quickCheck = verifyDb.prepare('PRAGMA quick_check').get() as { quick_check?: unknown } | undefined;
-    if (quickCheck?.quick_check !== 'ok') {
-      throw new Error(`PRAGMA quick_check 校验失败: ${String(quickCheck?.quick_check ?? 'unknown')}`);
-    }
-    const workspaceData = readWorkspaceFromDb(verifyDb);
-    if (!workspaceData || typeof workspaceData !== 'object') {
-      throw new Error('所选数据库工作区数据尚未初始化或无法读取');
-    }
-    verifyDb.close();
-    verifyDb = null;
-
-    // Step 3: Switch migrating DB into targetDbPath without overwriting a concurrently created target
-    if (allowOverwriteTarget) {
-      fs.renameSync(migratingPath, targetDbPath);
-      targetCommitted = true;
-    } else {
-      try {
-        fs.copyFileSync(migratingPath, targetDbPath, fs.constants.COPYFILE_EXCL);
-        targetCommitted = true;
-        safeUnlinkPostCommit(migratingPath);
-      } catch (copyErr) {
-        if ((copyErr as NodeJS.ErrnoException)?.code === 'EEXIST') {
-          try {
-            if (fs.existsSync(migratingPath)) fs.unlinkSync(migratingPath);
-          } catch {
-            // Ignore cleanup error
-          }
-          try {
-            if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
-          } catch {
-            // Ignore cleanup error
-          }
-          return { backupPath: '', alreadyExisted: true };
-        }
-        throw copyErr;
-      }
-    }
-
-    try {
-      writeMigratedConfig(homeDir, migratedSettings, sourceDbPath);
-    } catch (configErr) {
-      console.warn('写入迁移配置失败（数据库已成功导入且备份已完整保留）:', configErr);
-    }
-
-    appendMigrationLog(homeDir, logTitle, [
-      ...logDetails,
-      `  backupPath: ${backupPath}`,
-      `  targetDbPath: ${targetDbPath}`,
-    ]);
-
-    return { backupPath };
-  } catch (err) {
-    if (verifyDb) {
-      try {
-        verifyDb.close();
-      } catch {
-        // Ignore close error
-      }
-    }
-    if (oldDb) {
-      try {
-        oldDb.close();
-      } catch {
-        // Ignore close error
-      }
-    }
-    try {
-      if (fs.existsSync(migratingPath)) fs.unlinkSync(migratingPath);
-    } catch {
-      // Ignore cleanup error
-    }
-    if (!targetCommitted) {
-      try {
-        if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
-      } catch {
-        // Ignore cleanup error
-      }
-    }
-    throw err;
-  }
-}
-
-/**
  * Imports a user-selected SQLite database file into `~/.pmbook/pmbook.db` (or the active custom `dbDir`),
  * backing up any existing target database and the selected source database first,
  * and replacing an existing target database in place to preserve open SQLite inodes.
@@ -781,7 +653,6 @@ export function importSpecificDatabaseToHome(
           'INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
         );
         upsertMeta.run('workspace_uid', generateWorkspaceUid());
-        upsertMeta.run('workspace_uid_rotated', '1');
       } finally {
         prepDb.close();
       }
@@ -896,14 +767,11 @@ function readExistingDraftMeta(filePath: string): { updatedAtMs: number; deleted
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
       updatedAtMs?: unknown;
-      updatedAt?: unknown;
       deleted?: unknown;
     };
     let updatedAtMs = 0;
     if (typeof parsed?.updatedAtMs === 'number' && Number.isFinite(parsed.updatedAtMs)) {
       updatedAtMs = parsed.updatedAtMs;
-    } else if (typeof parsed?.updatedAt === 'string') {
-      updatedAtMs = Date.parse(parsed.updatedAt) || 0;
     }
     return {
       updatedAtMs,
@@ -967,7 +835,8 @@ export function saveDraftFile(
 export function clearDraftFile(
   draftKey: string,
   homeDir = getPmbookHomeDir(),
-  clientClearedAtMs?: number
+  clientClearedAtMs?: number,
+  expectedUpdatedAtMs?: number
 ): { ok: true; skippedStale?: boolean } {
   const filePath = resolveDraftFilePath(draftKey, homeDir);
   return withFilePathLock(`${filePath}.lock`, () => {
@@ -975,7 +844,17 @@ export function clearDraftFile(
       typeof clientClearedAtMs === 'number' && Number.isFinite(clientClearedAtMs) && clientClearedAtMs > 0
         ? clientClearedAtMs
         : Date.now();
-    if (fs.existsSync(filePath)) {
+    const exists = fs.existsSync(filePath);
+    if (expectedUpdatedAtMs !== undefined) {
+      if (!Number.isSafeInteger(expectedUpdatedAtMs) || expectedUpdatedAtMs <= 0 || !exists) {
+        return { ok: true, skippedStale: true };
+      }
+      const existing = readExistingDraftMeta(filePath);
+      if (existing.deleted || existing.updatedAtMs !== expectedUpdatedAtMs) {
+        return { ok: true, skippedStale: true };
+      }
+    }
+    if (exists) {
       const existing = readExistingDraftMeta(filePath);
       if (existing.updatedAtMs > incomingTs) {
         return { ok: true, skippedStale: true };
@@ -1012,6 +891,19 @@ export function clearDraftFile(
   });
 }
 
+/** Run cleanup only while the exact draft tombstone still exists on disk. */
+export function withCurrentDraftTombstone<T>(
+  draftKey: string, clearedAtMs: number, homeDir: string, action: () => T
+): T | undefined {
+  if (!Number.isSafeInteger(clearedAtMs) || clearedAtMs <= 0) return undefined;
+  const filePath = resolveDraftFilePath(draftKey, homeDir);
+  return withFilePathLock(`${filePath}.lock`, () => {
+    const current = readExistingDraftMeta(filePath);
+    if (!current.deleted || current.updatedAtMs !== clearedAtMs) return undefined;
+    return action();
+  });
+}
+
 export interface DraftFileEnvelope {
   __pmbookDraftEnvelope: 1;
   updatedAtMs: number;
@@ -1036,7 +928,6 @@ function readDraftEntries(
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
         key?: unknown;
-        updatedAt?: unknown;
         updatedAtMs?: unknown;
         deleted?: unknown;
         payload?: unknown;
@@ -1046,14 +937,12 @@ function readDraftEntries(
         typeof parsed === 'object' &&
         typeof parsed.key === 'string' &&
         parsed.key.trim() &&
+        typeof parsed.updatedAtMs === 'number' &&
+        Number.isFinite(parsed.updatedAtMs) &&
+        parsed.updatedAtMs > 0 &&
         ('payload' in parsed || Boolean(parsed.deleted))
       ) {
-        const ts =
-          typeof parsed.updatedAtMs === 'number' && Number.isFinite(parsed.updatedAtMs)
-            ? parsed.updatedAtMs
-            : typeof parsed.updatedAt === 'string'
-              ? Date.parse(parsed.updatedAt) || 0
-              : 0;
+        const ts = parsed.updatedAtMs;
         const isDeleted = Boolean(parsed.deleted);
         const prev = byKey.get(parsed.key);
         if (!prev || ts > prev.updatedAtMs || (ts === prev.updatedAtMs && isDeleted)) {

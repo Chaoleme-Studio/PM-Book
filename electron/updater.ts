@@ -35,7 +35,6 @@ export interface UpdateCheckResult {
   downloadUrl: string;
   assetName: string;
   sha256: string;
-  shaWarning?: string;
   notes: string;
   manifestValidated: boolean;
   error?: string;
@@ -234,23 +233,6 @@ export function validateUpdateManifest(
     releaseNotes: typeof obj.releaseNotes === 'string' ? obj.releaseNotes : '',
     assets,
   };
-}
-
-export function inferPlatformArchFromAssetName(
-  name: string
-): { platform: 'darwin' | 'win32' | 'linux'; arch: 'arm64' | 'x64' } | null {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.sha256') || lower === 'update.json') return null;
-  if (lower.includes('macos') || lower.includes('darwin')) {
-    return { platform: 'darwin', arch: lower.includes('x64') ? 'x64' : 'arm64' };
-  }
-  if (lower.includes('windows') || lower.includes('win32')) {
-    return { platform: 'win32', arch: lower.includes('arm64') ? 'arm64' : 'x64' };
-  }
-  if (lower.includes('linux')) {
-    return { platform: 'linux', arch: lower.includes('arm64') ? 'arm64' : 'x64' };
-  }
-  return null;
 }
 
 export function selectPlatformAsset(
@@ -597,16 +579,13 @@ export async function checkForUpdates(options: {
     const latestVersion = normalizeVersion(latestTag);
     const releaseAssets = Array.isArray(latest.assets) ? latest.assets : [];
     const manifestAsset = releaseAssets.find((a) => a.name === 'update.json' && (a.url || a.browser_download_url));
-
-    let manifestValidated = false;
-    let matchedAsset: UpdateAsset | null = null;
-    let releaseUrl = latest.html_url || `https://github.com/${repo}/releases/tag/${latestTag}`;
-    let notes = typeof latest.body === 'string' ? latest.body : '';
-    let publishedAt = typeof latest.published_at === 'string' ? latest.published_at : '';
+    if (!manifestAsset) {
+      return { ...baseEmpty, error: `发布版本 ${latestTag} 缺少 update.json 更新清单，无法验证更新。` };
+    }
 
     const fetchReleaseAssetBody = async <T,>(
       asset: GithubReleaseAsset,
-      kind: 'json' | 'text'
+      kind: 'json'
     ): Promise<{ ok: boolean; status: number; body?: T }> => {
       if (activeToken && asset.url) {
         return fetchBodyWithTimeout<T>(
@@ -632,67 +611,21 @@ export async function checkForUpdates(options: {
       );
     };
 
-    let shaWarning: string | undefined;
-    if (manifestAsset) {
-      const mResp = await fetchReleaseAssetBody<unknown>(manifestAsset, 'json');
-      if (!mResp.ok) {
-        return { ...baseEmpty, error: `读取更新清单 update.json 失败（HTTP ${mResp.status}）` };
-      }
-      const manifest = validateUpdateManifest(mResp.body, { expectedTag: latestTag, repo });
-      if (manifest.version !== latestVersion) {
-        return {
-          ...baseEmpty,
-          error: `更新清单版本号（${manifest.version}）与发布标签（${latestTag}）不完全一致，已拒绝采信。`,
-        };
-      }
-      manifestValidated = true;
-      matchedAsset = selectPlatformAsset(manifest.assets, platform, arch);
-      releaseUrl = manifest.releaseUrl;
-      if (manifest.releaseNotes) notes = manifest.releaseNotes;
-      if (manifest.publishedAt) publishedAt = manifest.publishedAt;
-    } else {
-      const fallbackAssets: UpdateAsset[] = [];
-      for (const ra of releaseAssets) {
-        if (!ra.name || !ra.browser_download_url) continue;
-        const inferred = inferPlatformArchFromAssetName(ra.name);
-        if (!inferred) continue;
-        fallbackAssets.push({
-          name: ra.name,
-          platform: inferred.platform,
-          arch: inferred.arch,
-          url: ra.browser_download_url,
-          sha256: '',
-          size: ra.size,
-        });
-      }
-      matchedAsset = selectPlatformAsset(fallbackAssets, platform, arch);
-      if (matchedAsset) {
-        const shaAsset = releaseAssets.find(
-          (a) => a.name === `${matchedAsset!.name}.sha256` && (a.url || a.browser_download_url)
-        );
-        if (shaAsset) {
-          try {
-            const sResp = await fetchReleaseAssetBody<string>(shaAsset, 'text');
-            if (sResp.ok && typeof sResp.body === 'string') {
-              const rawText = sResp.body.trim();
-              const hashToken = rawText.split(/\s+/)[0] || '';
-              if (SHA256_RE.test(hashToken) && !ZERO_SHA256_RE.test(hashToken)) {
-                matchedAsset.sha256 = hashToken.toLowerCase();
-              } else {
-                shaWarning = '未能从旧版 .sha256 资产解析出有效的 SHA-256 哈希，下载安装包后请手动核对。';
-              }
-            } else {
-              shaWarning = `未能获取旧版 .sha256 校验文件（HTTP ${sResp.status}），下载安装包后请手动核对。`;
-            }
-          } catch (shaErr) {
-            const msg = shaErr instanceof Error ? shaErr.message : String(shaErr);
-            shaWarning = `获取旧版 .sha256 校验文件失败（${msg}），下载安装包后请手动核对。`;
-          }
-        } else {
-          shaWarning = '该旧版 Release 未附带 .sha256 校验文件，下载安装包后请自行核对来源。';
-        }
-      }
+    const mResp = await fetchReleaseAssetBody<unknown>(manifestAsset, 'json');
+    if (!mResp.ok) {
+      return { ...baseEmpty, error: `读取更新清单 update.json 失败（HTTP ${mResp.status}）` };
     }
+    const manifest = validateUpdateManifest(mResp.body, { expectedTag: latestTag, repo });
+    if (manifest.version !== latestVersion) {
+      return {
+        ...baseEmpty,
+        error: `更新清单版本号（${manifest.version}）与发布标签（${latestTag}）不完全一致，已拒绝采信。`,
+      };
+    }
+    const matchedAsset = selectPlatformAsset(manifest.assets, platform, arch);
+    const releaseUrl = manifest.releaseUrl;
+    const notes = manifest.releaseNotes || (typeof latest.body === 'string' ? latest.body : '');
+    const publishedAt = manifest.publishedAt || (typeof latest.published_at === 'string' ? latest.published_at : '');
 
     const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
     return {
@@ -708,9 +641,8 @@ export async function checkForUpdates(options: {
       downloadUrl: matchedAsset?.url || releaseUrl,
       assetName: matchedAsset?.name || '',
       sha256: matchedAsset?.sha256 || '',
-      ...(shaWarning ? { shaWarning } : {}),
       notes,
-      manifestValidated,
+      manifestValidated: true,
     };
   } catch (err) {
     return {

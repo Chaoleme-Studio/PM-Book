@@ -46,7 +46,7 @@ test('meeting draft remapping preserves both editors, chained IDs, destination c
     drafts.saveFormDraft('meeting-transcript:MTG-001', { text: 'A 的转写' });
     drafts.saveFormDraft('meeting-metadata:MTG-001', { title: 'A 的会议', summary: '未保存摘要' });
     drafts.saveFormDraft('meeting-notes:MTG-002', { text: 'B 的纪要' });
-    drafts.saveFormDraft('meeting-transcript:MTG-002', 'B 的转写');
+    drafts.saveFormDraft('meeting-transcript:MTG-002', { text: 'B 的转写' });
     drafts.saveFormDraft('meeting-notes:MTG-003', { text: '目标已有纪要' });
     drafts.saveFormDraft('meeting-transcript:MTG-003', { text: '目标已有转写' });
     drafts.saveFormDraft('meeting-draft-recovery:MTG-003', [{ id: 'prior', kind: 'meeting-notes', originalItemId: 'MTG-003', payload: { text: '已有留档' } }]);
@@ -63,7 +63,7 @@ test('meeting draft remapping preserves both editors, chained IDs, destination c
     assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-002').text, 'A 的转写');
     assert.equal(drafts.loadFormDraft('meeting-metadata:MTG-002').summary, '未保存摘要');
     assert.equal(drafts.loadFormDraft('meeting-notes:MTG-003').text, 'B 的纪要');
-    assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-003'), 'B 的转写');
+    assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-003').text, 'B 的转写');
     const recovery = drafts.loadFormDraft('meeting-draft-recovery:MTG-003');
     assert.equal(recovery.length, 3);
     assert.ok(recovery.some((entry) => entry.id === 'prior'));
@@ -90,7 +90,7 @@ test('meeting draft remapping preserves both editors, chained IDs, destination c
     assert.equal(disk['prod:meeting-workspace::meeting-transcript:MTG-001'].payload.text, '新会议转写');
     assert.equal(disk['prod:meeting-workspace::meeting-notes:MTG-002'].payload.text, 'A 的纪要');
     assert.equal(disk['prod:meeting-workspace::meeting-metadata:MTG-002'].payload.summary, '未保存摘要');
-    assert.equal(disk['prod:meeting-workspace::meeting-transcript:MTG-003'].payload, 'B 的转写');
+    assert.equal(disk['prod:meeting-workspace::meeting-transcript:MTG-003'].payload.text, 'B 的转写');
     assert.equal(disk['prod:meeting-workspace::meeting-draft-recovery:MTG-003'].payload.length, 3);
     drafts.resetDraftCacheForTests();
     storage.clear();
@@ -152,8 +152,8 @@ test('meeting draft remapping retries a failed target write before clearing the 
   }
 });
 
-test('meeting remapping moves legacy fallback drafts while respecting primary tombstones', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-meeting-draft-legacy-'));
+test('meeting drafts stay in their workspace through remapping and restart', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-meeting-draft-workspace-'));
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const oldStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const storage = createStorage();
@@ -166,27 +166,42 @@ test('meeting remapping moves legacy fallback drafts while respecting primary to
   const drafts = await import('../src/utils/drafts.ts');
   try {
     drafts.resetDraftCacheForTests();
-    drafts.setActiveDraftNamespace('prod');
-    drafts.saveFormDraft('meeting-notes:MTG-001', { text: '旧版纪要草稿' });
-    drafts.saveFormDraft('meeting-transcript:MTG-001', '旧版转写草稿');
-    drafts.saveFormDraft('meeting-notes:MTG-003', { text: '不应恢复的旧草稿' });
-    drafts.setActiveDraftNamespace('prod:meeting-uid', { legacyFallbackNamespace: null });
-    drafts.clearFormDraft('meeting-notes:MTG-003');
-    drafts.setActiveDraftNamespace('prod:meeting-uid', { legacyFallbackNamespace: 'prod' });
-    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-001').text, '旧版纪要草稿');
-    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-003'), null);
+    // Older unscoped entries are not imported into a new workspace.
+    storage.setItem('pmbook_v2_draft:meeting-notes:MTG-001', JSON.stringify({
+      __pmbookDraftEnvelope: 1, updatedAtMs: 100, payload: { text: '无工作区草稿' },
+    }));
+    saveDraftFile('meeting-transcript:MTG-001', '无工作区转写', dir, 100);
+    storage.setItem('pmbook_v2_draft:prod:meeting-uid::meeting-notes:MTG-005', JSON.stringify({ text: '无时间戳草稿' }));
+    const obsolete = saveDraftFile('prod:meeting-uid::meeting-notes:MTG-006', { text: '占位' }, dir, 100);
+    fs.writeFileSync(obsolete.filePath, JSON.stringify({
+      key: 'prod:meeting-uid::meeting-notes:MTG-006', updatedAt: '2099-01-01T00:00:00.000Z', payload: '无毫秒时间戳',
+    }));
+    assert.equal(loadAllDraftFilesWithMeta(dir)['prod:meeting-uid::meeting-notes:MTG-006'], undefined);
+    assert.equal(saveDraftFile('prod:meeting-uid::meeting-notes:MTG-006', { text: '当前格式' }, dir, 100).skippedStale, undefined);
+    await drafts.hydrateDraftsFromDesktop({ force: true });
+    drafts.setActiveDraftNamespace('prod:meeting-uid');
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-001'), null);
+    assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-001'), null);
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-005'), null);
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-006').text, '当前格式');
+    drafts.saveFormDraft('meeting-notes:MTG-003', { text: '本工作区纪要草稿' });
+    drafts.saveFormDraft('meeting-transcript:MTG-003', { text: '本工作区转写草稿' });
     const result = drafts.remapMeetingFormDrafts({ 'MTG-001': 'MTG-002', 'MTG-003': 'MTG-004' });
     assert.equal(await result.diskPersisted, true);
     assert.equal(drafts.loadFormDraft('meeting-notes:MTG-001'), null);
-    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-002').text, '旧版纪要草稿');
-    assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-002'), '旧版转写草稿');
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-002'), null);
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-004').text, '本工作区纪要草稿');
+    assert.equal(drafts.loadFormDraft('meeting-transcript:MTG-004').text, '本工作区转写草稿');
+    drafts.setActiveDraftNamespace('sample:meeting-uid');
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-004'), null);
+    drafts.setActiveDraftNamespace('prod:replacement-uid');
     assert.equal(drafts.loadFormDraft('meeting-notes:MTG-004'), null);
     drafts.resetDraftCacheForTests();
     storage.clear();
     await drafts.hydrateDraftsFromDesktop({ force: true });
-    drafts.setActiveDraftNamespace('prod:meeting-uid', { legacyFallbackNamespace: 'prod' });
-    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-001'), null, 'primary tombstone prevents legacy source from resurfacing');
-    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-002').text, '旧版纪要草稿');
+    drafts.setActiveDraftNamespace('prod:meeting-uid');
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-001'), null);
+    assert.equal(drafts.loadFormDraft('meeting-notes:MTG-004').text, '本工作区纪要草稿');
   } finally {
     drafts.resetDraftCacheForTests();
     if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else delete globalThis.window;

@@ -7,7 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { ensureWorkspaceSchema, needsSchemaBackup } = require('../packages/sqlite/src/migrations.cjs');
 const { readAncillary, upsertAncillary } = require('../packages/sqlite/src/relational-ancillary.cjs');
 const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb, mergeWorkspacesThreeWay } = require('../build/dist-electron/db.js');
 
@@ -22,40 +21,36 @@ function cli(file, ...args) {
 }
 function ok(file, ...args) { const result = cli(file, ...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); }
 
-test('fresh and existing relational databases preserve links; old read-only backup remains unchanged', () => {
+test('current schema preserves links and rejects missing link tables without changing the database', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'note-links-schema-'));
-  const file = path.join(dir, 'old.db');
+  const file = path.join(dir, 'workspace.db');
+  let db;
   try {
-    let db = new DatabaseSync(file);
-    ensureWorkspaceSchema(db);
+    db = openDatabase(file);
     db.prepare('insert into meta(key,value) values(?,?)').run('initialized', '1');
     db.prepare('insert into meta(key,value) values(?,?)').run('workspace_uid', 'ws-existing');
     upsertAncillary(db, 'notes', basicNote(), 0);
-    // Reproduce a relational backup made before this additive feature.
-    db.exec("DROP TABLE note_meetings; DROP TABLE note_items; DELETE FROM schema_migrations WHERE name='note_links_v1'");
-    db.close();
-    const before = hash(file);
-    db = new DatabaseSync(file, { readOnly: true });
-    const oldRead = readAncillary(db, 'notes');
-    assert.deepEqual(oldRead[0].linkedMeetingIds, []);
-    assert.deepEqual(oldRead[0].linkedItemIds, []);
-    assert.equal(oldRead[0].contentHtml, basicNote().contentHtml);
-    db.close();
-    assert.equal(hash(file), before, '只读导入源不得被修改');
-    db = openDatabase(file);
-    assert.ok(db.prepare("select 1 from schema_migrations where name='note_links_v1'").get());
-    assert.equal(needsSchemaBackup(db), false);
-    assert.ok(fs.readdirSync(path.join(dir, 'backups')).some((name) => name.startsWith('before-schema-migration-')));
+    const { upsertMeeting } = require('../packages/sqlite/src/meetings.cjs');
+    const { upsertWorkItem } = require('../packages/sqlite/src/work-items.cjs');
+    db.exec('BEGIN IMMEDIATE');
+    for (const [index, id] of ['M-1', 'M-2'].entries()) upsertMeeting(db, { id, title: id }, index);
+    for (const [index, id] of ['WI-1', 'WI-2'].entries()) upsertWorkItem(db, { id, type: '任务', title: id }, index);
+    db.exec('COMMIT');
     upsertAncillary(db, 'notes', { ...basicNote(), linkedMeetingIds: ['M-2', 'M-1'], linkedItemIds: ['WI-2', 'WI-1'] }, 0);
     assert.deepEqual(readAncillary(db, 'notes')[0].linkedMeetingIds, ['M-2', 'M-1']);
     assert.deepEqual(readAncillary(db, 'notes')[0].linkedItemIds, ['WI-2', 'WI-1']);
     assert.deepEqual(db.prepare('pragma foreign_key_check').all(), []);
-    db.close();
+    db.close(); db = null;
     db = new DatabaseSync(file);
     db.exec('DROP TABLE note_items');
-    db.close();
-    assert.throws(() => openDatabase(file), /笔记关联表不完整/);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    db.close(); db = null;
+    const before = hash(file);
+    db = new DatabaseSync(file, { readOnly: true });
+    assert.throws(() => readAncillary(db, 'notes'), /笔记关联表不完整/);
+    db.close(); db = null;
+    assert.throws(() => openDatabase(file), /缺少 note_items/);
+    assert.equal(hash(file), before, '缺表时不能自动重建或改写已有数据');
+  } finally { db?.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('CLI creates, filters and changes links; deleting a task unlinks but retains the same note', () => {
@@ -68,7 +63,7 @@ test('CLI creates, filters and changes links; deleting a task unlinks but retain
     ], meetings: [
       { id: 'M-1', title: '会议一', projectId: '', date: '2028-01-01', attendees: [], mediaFiles: [], notesHtml: ['原纪要'], candidates: [] },
       { id: 'M-2', title: '会议二', projectId: '', date: '2028-01-02', attendees: [], mediaFiles: [], notesHtml: [], candidates: [] },
-    ], worklogs: [], signals: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] };
+    ], worklogs: [], signals: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] };
     writeWorkspaceToDb(db, base); db.close(); db = null;
     const created = ok(file, 'notes', 'create', '--title', '笔记', '--content', '文字', '--meetings', 'M-1,M-2', '--items', 'WI-1,WI-2').note;
     assert.deepEqual(created.linkedMeetingIds, ['M-1', 'M-2']);

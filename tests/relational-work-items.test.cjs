@@ -12,7 +12,7 @@ const base = {
   contractRef: { contractId: 'CT-1', version: 'V1', clause: '第 1 条' },
   recurrence: { frequency: 'weekly', startDate: '2026-12-03', showOnCalendar: false },
   recurringCompletions: [{ id: 'RC-1', occurrenceDate: '2026-12-03', completedAt: '2026-12-04', note: '完成' }],
-  participantIds: ['U-2', 'U-1', 'U-2'], mentionParticipantsMigrated: true,
+  participantIds: ['U-2', 'U-1', 'U-2'],
   assignments: [{ id: 'ASG-1', personId: 'U-2', task: '对接', status: '进行中', dueDate: '2027-01-01' }],
   linkedItemIds: ['WI-2', 'WI-missing'], sources: [{ type: '会议原文', refId: 'MTG-1', label: '会议', quote: '确定调研' }],
   actions: [{ id: 'A-1', title: '核实', ownerId: 'U-1', done: false }, { id: 'A-1', title: '补充', ownerId: 'U-2', done: true }],
@@ -44,7 +44,7 @@ test('relational roundtrip preserves scalar fields and ordered relations while r
     db.exec('COMMIT');
 
     const [first, next, other] = readWorkItems(db);
-    for (const key of ['id', 'projectId', 'relatedProjectIds', 'type', 'title', 'parentId', 'status', 'ownerId', 'endDate', 'priority', 'contractId', 'contractModuleId', 'contractScope', 'riskFlag', 'contractRef', 'recurrence', 'recurringCompletions', 'participantIds', 'mentionParticipantsMigrated', 'assignments', 'linkedItemIds', 'sources', 'actions', 'fileIds', 'summary', 'createdBy', 'updatedBy', 'source']) {
+    for (const key of ['id', 'projectId', 'relatedProjectIds', 'type', 'title', 'parentId', 'status', 'ownerId', 'endDate', 'priority', 'contractId', 'contractModuleId', 'contractScope', 'riskFlag', 'contractRef', 'recurrence', 'recurringCompletions', 'participantIds', 'assignments', 'linkedItemIds', 'sources', 'actions', 'fileIds', 'summary', 'createdBy', 'updatedBy', 'source']) {
       assert.deepEqual(first[key], base[key], key);
     }
     assert.equal(first.activities[0].id, undefined);
@@ -62,6 +62,8 @@ test('relational roundtrip preserves scalar fields and ordered relations while r
     assert.equal(first.__itemsQuickCreateToken, base.__itemsQuickCreateToken);
     assert.equal(first.__quickCaptureToken, base.__quickCaptureToken);
     assert.ok(!cols.includes('payload') && !cols.includes('present_json') && !cols.includes('extra_json'));
+    assert.ok(!cols.includes('mention_participants_migrated'));
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='mention_todos'").get().n, 0);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 
     db.exec('BEGIN IMMEDIATE');

@@ -13,15 +13,20 @@ test('note links follow meeting and item ID remaps during an in-flight save', as
   const desktopDb = openDatabase(file), externalDb = openDatabase(file);
   try {
     writeWorkspaceToDb(desktopDb, { workspaceUid: 'note-id-remap', projects: [], people: [], workItems: [], meetings: [],
-      signals: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], notifications: [], milestones: [], risks: [], mentionTodos: [],
-      notes: [
+      signals: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], notifications: [], milestones: [], risks: [], notes: [
         { id: 'NOTE-1', title: '首个关联', projectId: '', contentHtml: '正文一', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [] },
         { id: 'NOTE-2', title: '后建关联', projectId: '', contentHtml: '正文二', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [] },
-        { id: 'NOTE-4', title: '历史失联引用', projectId: '', contentHtml: '原始正文', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [],
-          linkedItemIds: ['WI-001'], linkedMeetingIds: ['MTG-001'] },
-        { id: 'NOTE-5', title: '首轮历史失联引用', projectId: '', contentHtml: '正文五', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [],
-          linkedItemIds: ['WI-001'], linkedMeetingIds: ['MTG-001'] },
+        { id: 'NOTE-4', title: '历史失联引用', projectId: '', contentHtml: '原始正文', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [] },
+        { id: 'NOTE-5', title: '首轮历史失联引用', projectId: '', contentHtml: '正文五', pinned: false, createdAt: '2026', updatedAt: '2026', tags: [] },
       ] });
+    // Simulate historical dangling references already present before current
+    // write-time validation; new links still go through the repository.
+    const historicItem = desktopDb.prepare('INSERT INTO note_items(note_id, position, item_id) VALUES (?, 0, ?)');
+    const historicMeeting = desktopDb.prepare('INSERT INTO note_meetings(note_id, position, meeting_id) VALUES (?, 0, ?)');
+    for (const id of ['NOTE-4', 'NOTE-5']) {
+      historicItem.run(id, 'WI-001');
+      historicMeeting.run(id, 'MTG-001');
+    }
     const base = readWorkspaceFromDb(desktopDb);
     const external = structuredClone(base);
     external.workItems.push({ id: 'WI-001', title: '外部任务', type: '任务' });

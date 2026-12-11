@@ -104,7 +104,9 @@ test('historical worklog without date remains visible in all-history view', { ti
       row.querySelector('[title="编辑该条工作记录"]').click(); await flush();
       await fill('[aria-label="编辑工作内容"]', `仅修改正文 ${id}`);
       root.querySelector('[title="保存修改"]').click(); await flush();
-      assert.equal(getLog(id).note, `仅修改正文 ${id}`);
+      assert.equal(getLog(id).note, before.note, '修改记录前应先补全有效日期');
+      assert.ok(root.querySelector('[aria-label="编辑工作内容"]'), '校验失败时编辑框应保留');
+      root.querySelector('[title="取消编辑"]').click(); await flush();
       assert.equal(Object.prototype.hasOwnProperty.call(getLog(id), 'date'), Object.prototype.hasOwnProperty.call(before, 'date'));
       assert.equal(getLog(id).date, before.date);
       assert.equal(await store.flushPendingPersistence(), true);

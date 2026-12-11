@@ -17,7 +17,7 @@ const textFields = [
   'contractModuleId', 'contractScope', 'riskNote', 'boundFolderPath', 'expectedFolderPath',
   'summary', 'terminationReason', 'createdBy', 'updatedBy', 'source', '__itemsQuickCreateToken', '__quickCaptureToken',
 ];
-const booleanFields = ['pinned', 'mentionParticipantsMigrated', 'attributionBoundary', 'riskFlag'];
+const booleanFields = ['pinned', 'attributionBoundary', 'riskFlag'];
 const numberFields = ['estimatedHours'];
 const itemCollections = [
   'relatedProjectIds', 'participantIds', 'assignments', 'linkedItemIds',
@@ -404,11 +404,13 @@ function upsertWorkItem(db, item, sortOrder, options = {}) {
 function deleteWorkItem(db, id) {
   assertRelationalWorkItems(db);
   if (!db.isTransaction) throw new Error('事项删除需要调用方事务。');
+  require('./relational-ancillary.cjs').unlinkNoteTarget(db, 'linkedItemIds', id);
   deleteChildren(db, id);
   drizzleNodeSqlite(db).delete(items).where(eq(items.id, id)).run();
 }
 
 module.exports = {
+  workItemsTable: items,
   workItemsCreateDDL,
   workItemsTableState,
   readWorkItems,

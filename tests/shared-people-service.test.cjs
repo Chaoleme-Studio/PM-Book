@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const emptyHistory = () => ({ worklogs: [], workItems: [], projects: [], meetings: [], milestones: [], risks: [], contracts: [], signals: [], mentionTodos: [] });
+const emptyHistory = () => ({ worklogs: [], workItems: [], projects: [], meetings: [], milestones: [], risks: [], contracts: [], signals: [] });
 
 test('person domain applies editor rules and visibility consistently', async () => {
   const { createPersonRecord, updatePersonRecord, selectPeople, setPersonArchived } = await import('../packages/core/src/people.ts');
@@ -49,7 +49,7 @@ test('deletion decision protects self and recognizes every existing history rela
     { meetings:[{attendees:[],candidates:[{ownerId:'U-X'}]}] }, { milestones:[{ownerId:'U-X'}] },
     { risks:[{ownerId:'U-X'}] }, { contracts:[{teams:[{leadId:'U-X',memberIds:[]}]}] },
     { contracts:[{teams:[{leadId:'U-Y',memberIds:['U-X']}]}] },
-    { signals:[{mentions:['U-X']}] }, { mentionTodos:[{personId:'U-X'}] },
+    { signals:[{mentions:['U-X']}] },
   ];
   for (const variant of variants) assert.equal(personRemoval('U-X', { ...emptyHistory(), ...variant }), 'archive', JSON.stringify(variant));
   assert.equal(personRemoval('U-X', { ...emptyHistory(), workItems:[{ownerId:'U-Y'}], projects:[{}], meetings:[{}] }), 'delete');
@@ -79,7 +79,7 @@ test('Pinia and CLI share visibility while concurrent edits and the save queue r
   let server; let store;
   try {
     writeWorkspaceToDb(db, { workspaceUid:'ws-people-test', projects:[], people:[{id:'U-ME',name:'我',short:'我',title:'',dept:'',capacityHours:40,tags:[]}],
-      workItems:[],signals:[],meetings:[],files:[],contracts:[],worklogs:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[],theme:'light',tabs:[],activeTabId:'T-1' });
+      workItems:[],signals:[],meetings:[],files:[],contracts:[],worklogs:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],theme:'light',tabs:[],activeTabId:'T-1' });
     const { createServer } = await import('vite'); const { createPinia, setActivePinia } = await import('pinia');
     server = await createServer({configFile:path.resolve('vite.config.ts'),cacheDir:path.join(dir,'vite'),server:{middlewareMode:true},appType:'custom',logLevel:'silent'});
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');

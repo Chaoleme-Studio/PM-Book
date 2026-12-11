@@ -220,7 +220,7 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
         verified: true,
       },
     ];
-    ct.installments[1].invoiceFiles = ['04 工作记录/试运行与初验交付/13_试运行计划与保障方案_已审批.docx'];
+    ct.installments[1].attachments = [{ id: 'BATT-TEST-1', name: '13_试运行计划与保障方案_已审批.docx', category: '发票', path: '04 工作记录/试运行与初验交付/13_试运行计划与保障方案_已审批.docx', verified: false }];
   });
 
   try {

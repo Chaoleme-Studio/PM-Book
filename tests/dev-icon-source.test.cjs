@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-test('development icon generation finds the current and legacy source without overwriting existing assets', async () => {
+test('development icon generation uses the public source without overwriting existing assets', async () => {
   const { findIconSourcePath, shouldGenerateAppIcons } = await import('../scripts/icon-paths.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-icon-paths-'));
   const publicDir = path.join(root, 'public');
@@ -26,11 +26,11 @@ test('development icon generation finds the current and legacy source without ov
     fs.unlinkSync(appIcon);
     fs.unlinkSync(currentSource);
     fs.writeFileSync(legacySource, 'legacy fixture');
-    assert.equal(findIconSourcePath(root), legacySource);
-    assert.equal(shouldGenerateAppIcons(root), true, 'legacy projects remain supported');
+    assert.equal(findIconSourcePath(root), undefined);
+    assert.equal(shouldGenerateAppIcons(root), false, 'a root-level image is not an icon source');
 
     fs.writeFileSync(currentSource, 'new fixture');
-    assert.equal(findIconSourcePath(root), legacySource, 'preserve legacy source preference when both exist');
+    assert.equal(findIconSourcePath(root), currentSource);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

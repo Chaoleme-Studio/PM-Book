@@ -76,12 +76,6 @@ test('person inspector reacts to people, memberships, task states, worklogs and 
         { id: 'WL-4', date: '2026-12-10', personId: 'U-A', projectId: 'P-1', itemId: 'WI-OWNER', hours: null, note: '待补工时' },
         { id: 'WL-5', date: '2026-12-10', personId: 'U-B', projectId: 'P-2', itemId: 'WI-ASSIGN', hours: 6, note: '乙工作' },
       ],
-      mentionTodos: [
-        { id: 'MTD-1', personId: 'U-A', projectId: 'P-1', sourceKind: 'meeting', sourceRefId: 'M-1',
-          targetItemId: 'WI-OWNER', text: '@林嘉 一起确认', status: 'pending', createdAt: '2026-12-10' },
-        { id: 'MTD-2', personId: 'U-A', projectId: 'P-1', sourceKind: 'activity', sourceRefId: 'A-1',
-          text: '已完成事项', status: 'done', createdAt: '2026-12-09' },
-      ],
     });
     store.openInspector('person', 'U-A');
     const target = browser.document.createElement('div');
@@ -98,15 +92,9 @@ test('person inspector reacts to people, memberships, task states, worklogs and 
     assert.match(contents(), /参与项目数\s*1 个项目/);
     assert.match(contents(), /本周已登记工时\s*2\.5h \(0\.31人天\).*计划\/预填 5\.0h.*累计 6\.5h/);
     assert.match(contents(), /活跃 3 \/ 共 6/);
-    assert.match(contents(), /历史 @待办清单 \(待处理 1 \/ 共 2\)/);
+    assert.match(contents(), /WI-PARTICIPANT/, '直接参与的任务仍显示在人员名片中');
+    assert.doesNotMatch(contents(), /历史 @待办/);
     assert.match(contents(), /待补工时/);
-
-    const pending = target.querySelector('.insp-todo-check');
-    pending.checked = true;
-    pending.dispatchEvent(new browser.Event('change', { bubbles: true }));
-    await vue.nextTick();
-    assert.equal(store.mentionTodos[0].status, 'done');
-    assert.match(contents(), /待处理 0 \/ 共 2/);
 
     store.worklogs.push({ id: 'WL-6', date: '2026-12-10', personId: 'U-A', projectId: 'P-1', itemId: 'WI-OWNER', hours: 1.5, note: '实时补充' });
     store.projects[1].members.push({ personId: 'U-A', role: '协作', since: '2026-12-10' });
@@ -122,7 +110,7 @@ test('person inspector reacts to people, memberships, task states, worklogs and 
     assert.match(contents(), /邮箱：b@example.com/);
     assert.doesNotMatch(contents(), /电话：12345/);
     assert.match(contents(), /本周已登记工时\s*6\.0h/);
-    assert.match(contents(), /暂无名下历史 @待办记录/);
+    assert.doesNotMatch(contents(), /历史 @待办/);
 
     store.openInspector('person', 'U-A');
     await vue.nextTick();

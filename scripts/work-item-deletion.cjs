@@ -145,10 +145,6 @@ function deleteWorkItemFromWorkspace(original, itemId, options) {
     if (Array.isArray(note.linkedItemIds)) note.linkedItemIds = note.linkedItemIds.filter((id) => !deleted.has(id));
   }
   for (const risk of data.risks || []) if (deleted.has(risk.linkedItemId)) delete risk.linkedItemId;
-  data.mentionTodos = (data.mentionTodos || []).filter((todo) =>
-    !(todo.sourceKind === 'item_body' && deleted.has(todo.sourceRefId)) &&
-    !(todo.sourceKind === 'activity' && (removedActivities.has(todo.activityId) || removedActivities.has(todo.sourceRefId))));
-  for (const todo of data.mentionTodos) if (deleted.has(todo.targetItemId)) delete todo.targetItemId;
   const hoursPerDay = Number(data.hoursPerDay) > 0 ? Number(data.hoursPerDay) : 8;
   for (const project of data.projects || []) {
     if (!affectedProjects.has(project.id)) continue;

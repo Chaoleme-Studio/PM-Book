@@ -9,8 +9,7 @@ const { openDatabase, readWorkspaceFromDb, saveWorkspaceSafe, writeWorkspaceToDb
 function initial() {
   return {
     workspaceUid: 'uid-a', projects: [], people: [], workItems: [], worklogs: [], signals: [], files: [],
-    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [],
-    contracts: [{ id: 'CT-1', projectId: '', direction: 'receivable', code: 'C', version: 'v1', name: '原合同', vendor: '原供应商', totalAmount: 10, paidAmount: 0, signDate: '2026-01-01', modules: [], clauses: [{ no: 'A', title: '原条款', linkedItemIds: [] }], teams: [], installments: [], attachments: [] }],
+    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], contracts: [{ id: 'CT-1', projectId: '', direction: 'receivable', code: 'C', version: 'v1', name: '原合同', vendor: '原供应商', totalAmount: 10, paidAmount: 0, signDate: '2026-01-01', modules: [], clauses: [{ no: 'A', title: '原条款', linkedItemIds: [] }], teams: [], installments: [], attachments: [] }],
     meetings: [{ id: 'MTG-1', title: '会议', projectId: '', date: '2026-01-01 09:00', location: '', attendees: [], mediaFiles: [], notesHtml: ['原纪要'], transcriptSnippet: '原转写', chapters: [{ id: 'C1', title: '原章节', timestamp: '', summary: '' }], candidates: [] }],
   };
 }

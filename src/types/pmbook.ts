@@ -1,5 +1,5 @@
 import type {
-  AppNotification, Contract, FreeNote, LocalFileRef, Meeting, MentionTodo, Milestone,
+  AppNotification, Contract, FreeNote, LocalFileRef, Meeting, Milestone,
   NotificationLevel, Person, Project, ReportSnapshot, RiskItem, SignalCapture, WorkItem, Worklog, WorkspaceConfig,
 } from '../../packages/core/src/types/pmbook.ts';
 export * from '../../packages/core/src/types/pmbook.ts';
@@ -78,7 +78,6 @@ export interface PersistedWorkspaceData {
   notes?: FreeNote[];
   milestones?: Milestone[];
   risks?: RiskItem[];
-  mentionTodos?: MentionTodo[];
   workspaceConfig?: WorkspaceConfig;
   hoursPerDay?: number;
   idSequences?: Record<string, number>;

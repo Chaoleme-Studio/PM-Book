@@ -21,6 +21,7 @@ CREATE INDEX idx_file_linked_item ON file_linked_items(item_id,file_id);`,
 });
 
 module.exports = {
+  filesTable: repository.table,
   filesCreateDDL: repository.createDDL,
   filesTableState: repository.tableState,
   readFiles: repository.read,

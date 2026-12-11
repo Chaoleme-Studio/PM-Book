@@ -35,9 +35,12 @@ test('new relational workspaces support normal UI, CLI, statistics and sample sw
   const {usePmBookStore,todayStr}=await server.ssrLoadModule('/src/stores/pmbook.ts');
   const prod=createEmptyWorkspace();prod.workspaceUid='fresh-prod-uid';writeWorkspaceToDb(db,prod);
   const sample=createEmptyWorkspace();sample.workspaceUid='fresh-sample-uid';writeWorkspaceToDb(sampleDb,sample);
-  for(const table of ['projects','people','work_items','signals','meetings','files','contracts','worklogs','report_snapshots','notifications','notes','milestones','risks','mention_todos']) {
+  for(const table of ['projects','people','work_items','signals','meetings','files','contracts','worklogs','report_snapshots','notifications','notes','milestones','risks']) {
    const columns=db.prepare(`PRAGMA table_info(${table})`).all().map((entry)=>entry.name);
    assert.ok(columns.length,table);assert.equal(columns.includes('payload'),false,`${table} must use structured storage`);
+  }
+  for(const table of ['mention_todos','installment_invoice_files','installment_receipts']) {
+   assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table).n,0,`${table} must not exist in a new database`);
   }
   watcher=watchWorkspaceVersion(file,()=>getWorkspaceVersion(db),(info)=>listener?.({sampleMode:false,...info}),30);
   const pinia=createPinia();setActivePinia(pinia);store=usePmBookStore();assert.equal(await store.hydrate(),true);

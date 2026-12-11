@@ -10,6 +10,9 @@ const { filesCreateDDL } = require('./files.cjs');
 const { milestonesCreateDDL } = require('./milestones.cjs');
 const { ancillaryCreateDDL } = require('./relational-ancillary.cjs');
 const { FTS_SCHEMA_SQL } = require('./search-fts.cjs');
+const { noteMediaDDL } = require('./note-media.cjs');
+
+const CURRENT_SCHEMA = 'workspace_schema_v2';
 
 function ensureIfNotExists(ddl) {
   return ddl
@@ -58,13 +61,17 @@ const WORKSPACE_SCHEMA = `
 
   ${ensureIfNotExists(ancillaryCreateDDL.notes)};
 
+  ${ensureIfNotExists(noteMediaDDL)};
+
   ${ensureIfNotExists(milestonesCreateDDL)};
 
   ${ensureIfNotExists(ancillaryCreateDDL.risks)};
 
-  ${ensureIfNotExists(ancillaryCreateDDL.mention_todos)};
 
   ${ensureIfNotExists(FTS_SCHEMA_SQL)}
+
+  INSERT OR IGNORE INTO schema_migrations(name, applied_at)
+  VALUES ('${CURRENT_SCHEMA}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 `;
 
-module.exports = { WORKSPACE_SCHEMA };
+module.exports = { WORKSPACE_SCHEMA, CURRENT_SCHEMA };

@@ -78,46 +78,8 @@ const includePrerelease = ref<boolean>(false);
 const checkingUpdate = ref<boolean>(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
 
-interface MigrationCandidateEntry {
-  path?: string;
-  filePath?: string;
-  label?: string;
-  name?: string;
-  sizeBytes?: number;
-}
-
-const storeAnyForMigration = store as unknown as {
-  importDatabase?: (
-    targetPath?: string,
-    options?: { allowRestoreMissingCustomDb?: boolean }
-  ) => Promise<unknown> | void;
-  importLegacyDatabase?: (
-    targetPath?: string,
-    options?: { allowRestoreMissingCustomDb?: boolean }
-  ) => Promise<unknown> | void;
-  migrationCandidates?: Array<string | MigrationCandidateEntry>;
-};
-
-const migrationCandidateList = computed(() => {
-  const raw = storeAnyForMigration.migrationCandidates;
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((entry) => {
-      if (typeof entry === 'string') {
-        return { path: entry, label: entry, sizeBytes: undefined };
-      }
-      const p = entry.path || entry.filePath || '';
-      return {
-        path: p,
-        label: entry.label || entry.name || p,
-        sizeBytes: entry.sizeBytes,
-      };
-    })
-    .filter((item) => Boolean(item.path));
-});
-
 function needsStorageRecovery(): boolean {
-  return migrationCandidateList.value.length > 0 || store.saveError.includes('自定义数据库目录');
+  return store.saveError.includes('自定义数据库目录');
 }
 
 const activeTab = ref<SettingsTabKey>(needsStorageRecovery() ? 'storage' : rememberedSettingsTab);
@@ -508,7 +470,7 @@ async function handleClearWorkspace(): Promise<void> {
   confirmClear.value = false;
 }
 
-function handleImportDatabase(targetPath?: string): void {
+function handleImportDatabase(): void {
   if (store.workspaceTransitionLabel) {
     store.pushToast(`正在${store.workspaceTransitionLabel}，请等待完成后再操作`, 'warn');
     return;
@@ -517,18 +479,11 @@ function handleImportDatabase(targetPath?: string): void {
     store.pushToast('当前处于示例隔离工作区，为保护正式库数据请先切回正式工作区后再执行此操作', 'warn');
     return;
   }
-  const importFn = storeAnyForMigration.importDatabase ?? storeAnyForMigration.importLegacyDatabase;
-  if (typeof importFn !== 'function') {
-    store.pushToast('当前版本暂未启用数据库手动导入接口，请更新主程序后重试', 'warn');
-    return;
-  }
   const isMissingCustomDb = store.saveError.includes('自定义数据库目录');
   const customDbNotice = isMissingCustomDb
     ? `当前配置的自定义数据库目录（${store.storagePath}）缺少 pmbook.db。请先确认外置磁盘或同步目录已正常挂载，确认后将向该自定义数据库目录导入并恢复 pmbook.db。\n\n`
     : '';
-  const baseMessage = targetPath
-    ? `即将导入「${targetPath}」并替换当前工作区数据库。系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份，确认继续吗？`
-    : '选择备份或外部数据库 (.db) 文件后，将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份）。确认继续选择文件吗？';
+  const baseMessage = '选择备份或外部数据库 (.db) 文件后，将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份）。确认继续选择文件吗？';
 
   store.openConfirmDialog({
     title: isMissingCustomDb
@@ -539,11 +494,11 @@ function handleImportDatabase(targetPath?: string): void {
     danger: true,
     onConfirm: () => {
       if (isMissingCustomDb) {
-        void importFn(targetPath, {
+        void store.importDatabase(undefined, {
           allowRestoreMissingCustomDb: true,
         });
       } else {
-        void importFn(targetPath);
+        void store.importDatabase();
       }
     },
   });
@@ -1381,44 +1336,9 @@ function handleImportDatabase(targetPath?: string): void {
 
             <div class="db-footnote">
               默认存放于用户主目录 <code>~/.pmbook</code>，与各项目本地业务资料文件夹严格物理分离；导入或迁移前均自动在 <code>backups/</code> 生成安全备份。
+              导出的 .db 仅包含数据库与媒体索引，不包含笔记图片及项目资料文件；请同时备份 <code>~/.pmbook/媒体资料</code> 和各项目的 <code>媒体资料</code> 文件夹。
             </div>
 
-            <div
-              v-if="migrationCandidateList.length > 0"
-              class="migration-list-box"
-            >
-              <div class="migration-list-title">
-                检测到以下备份或外部数据库候选路径（多库并存时可按需指定为主库导入）：
-              </div>
-              <div
-                v-for="cand in migrationCandidateList"
-                :key="cand.path"
-                class="migration-candidate-row"
-              >
-                <div class="flex-1-min0">
-                  <div
-                    class="mono migration-cand-label"
-                    :title="cand.path"
-                  >
-                    {{ cand.label }}
-                  </div>
-                  <div
-                    v-if="cand.label !== cand.path || cand.sizeBytes"
-                    class="mono tabular migration-cand-path"
-                  >
-                    {{ cand.path }}{{ cand.sizeBytes ? ` · ${formatBytes(cand.sizeBytes)}` : '' }}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="btn-secondary btn-import-cand"
-                  :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
-                  @click="handleImportDatabase(cand.path)"
-                >
-                  导入此库
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       </section>
@@ -1622,7 +1542,7 @@ function handleImportDatabase(targetPath?: string): void {
                 </span>
                 <span v-if="updateResult.prerelease" class="pill warn">预发布</span>
                 <span v-if="updateResult.ok && !updateResult.noStableRelease" class="pill slate">
-                  {{ updateResult.manifestValidated ? 'update.json 元数据已校验（未下载安装包）' : 'GitHub Releases 资产' }}
+                  update.json 元数据已校验（未下载安装包）
                 </span>
                 <span v-if="updateResult.publishedAt" class="mono update-published-at">
                   发布于 {{ updateResult.publishedAt.slice(0, 10) }}
@@ -1647,9 +1567,6 @@ function handleImportDatabase(targetPath?: string): void {
             </div>
             <div v-if="updateResult.sha256" class="mono update-sha-text">
               SHA-256: {{ updateResult.sha256 }}
-            </div>
-            <div v-else-if="updateResult.shaWarning" class="update-sha-warn">
-              {{ updateResult.shaWarning }}
             </div>
             <div
               v-if="updateResult.notes"
@@ -2132,54 +2049,6 @@ function handleImportDatabase(targetPath?: string): void {
   line-height: 1.5;
 }
 
-.migration-list-box {
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border-hairline);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.migration-list-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.migration-candidate-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-}
-
-.migration-cand-label {
-  font-size: 11px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.migration-cand-path {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  word-break: break-all;
-}
-
-.btn-import-cand {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
 .section-row-head-wrap {
   display: flex;
   align-items: center;
@@ -2532,11 +2401,6 @@ function handleImportDatabase(targetPath?: string): void {
   font-size: 11px;
   color: var(--text-muted);
   word-break: break-all;
-}
-
-.update-sha-warn {
-  font-size: 11.5px;
-  color: var(--warn);
 }
 
 .update-notes-box {

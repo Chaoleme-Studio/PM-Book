@@ -5,7 +5,6 @@ import MentionText from '@/components/MentionText.vue';
 import MeetingChaptersPanel from '@/features/meetings/MeetingChaptersPanel.vue';
 import NotesView from '@/views/NotesView.vue';
 import {
-  ArrowRight,
   Check,
   ExternalLink,
   FileAudio,
@@ -23,13 +22,13 @@ import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, gu
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { isValidCalendarDate } from '@/utils/meetingSchedule';
 import { isRecurringTaskEnded } from '@/utils/recurringTasks';
+import { linkedMeetingsForItems, meetingBelongsToProject, meetingItemScope, meetingOccurrenceKey } from '@/utils/meetingItemLinks';
 import type {
   CanonicalWorkItemType,
   ContractModule,
   Meeting,
   MeetingCandidate,
   MeetingMediaFile,
-  MentionTodo,
   Person,
   WorkItem,
 } from '@/types/pmbook';
@@ -72,6 +71,9 @@ onBeforeUnmount(() => {
 
 // Explicit in-view project filter ('ALL' or projectId)
 const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
+const selectedWorkItemFilter = ref('');
+const includeFilteredItemChildren = ref(true);
+const meetingItemToLink = ref('');
 
 const showCreateForm = ref(false);
 const newTitle = ref('');
@@ -246,8 +248,7 @@ function meetingChapterDraftKey(meetingId: string): string {
 }
 
 function readMeetingTranscriptDraft(meetingId: string): { text: string; baseline?: string } | null {
-  const raw = loadFormDraft<string | { text?: string; baseline?: string }>(meetingTranscriptDraftKey(meetingId));
-  if (typeof raw === 'string') return { text: raw };
+  const raw = loadFormDraft<{ text?: string; baseline?: string }>(meetingTranscriptDraftKey(meetingId));
   if (raw && typeof raw === 'object' && typeof raw.text === 'string') {
     return { text: raw.text, ...(typeof raw.baseline === 'string' ? { baseline: raw.baseline } : {}) };
   }
@@ -259,8 +260,7 @@ function getMeetingBaselineNotesText(mtg: Meeting): string {
 }
 
 function readMeetingNotesDraft(meetingId: string): { text: string; baseline?: string } | null {
-  const raw = loadFormDraft<string | { text?: string; baseline?: string }>(meetingNotesDraftKey(meetingId));
-  if (typeof raw === 'string') return { text: raw };
+  const raw = loadFormDraft<{ text?: string; baseline?: string }>(meetingNotesDraftKey(meetingId));
   if (raw && typeof raw === 'object' && typeof raw.text === 'string') {
     return { text: raw.text, ...(typeof raw.baseline === 'string' ? { baseline: raw.baseline } : {}) };
   }
@@ -354,8 +354,13 @@ watch(
 
 const scopedMeetings = computed<Meeting[]>(() => {
   const pid = selectedProjectFilter.value;
-  if (!pid || pid === 'ALL') return store.meetings;
-  return store.meetings.filter((m) => m.projectId === pid || m.relatedProjectIds.includes(pid));
+  const projectMeetings = store.meetings.filter((meeting) => meetingBelongsToProject(meeting, pid));
+  if (!selectedWorkItemFilter.value) return projectMeetings;
+  const selected = store.workItems.find((item) => item.id === selectedWorkItemFilter.value);
+  if (!selected) return [];
+  const scope = meetingItemScope(store.workItems, selected.id, selected.type === '需求' && includeFilteredItemChildren.value);
+  const links = linkedMeetingsForItems(projectMeetings, store.workItems, scope);
+  return links.map((link) => link.meeting);
 });
 
 const currentMeeting = computed<Meeting | null>(() => {
@@ -365,6 +370,47 @@ const currentMeeting = computed<Meeting | null>(() => {
     null
   );
 });
+
+const allMeetingItemLinks = computed(() => linkedMeetingsForItems(store.meetings, store.workItems));
+const currentMeetingItemLinks = computed(() => {
+  const meeting = currentMeeting.value;
+  return meeting ? allMeetingItemLinks.value.find((link) => link.key === meetingOccurrenceKey(meeting)) : undefined;
+});
+const currentMeetingItems = computed(() => {
+  const ids = new Set(currentMeetingItemLinks.value?.evidence.map((entry) => entry.itemId) ?? []);
+  return store.workItems.filter((item) => ids.has(item.id));
+});
+const availableMeetingItems = computed(() => {
+  const linked = new Set(currentMeetingItems.value.map((item) => item.id));
+  return store.workItems.filter((item) => !linked.has(item.id));
+});
+const selectedFilterItem = computed(() => store.workItems.find((item) => item.id === selectedWorkItemFilter.value));
+watch(selectedWorkItemFilter, () => { includeFilteredItemChildren.value = true; });
+watch(() => currentMeeting.value?.id, () => { meetingItemToLink.value = ''; });
+
+function meetingItemLinkLabels(itemId: string): string[] {
+  const kinds = new Set(currentMeetingItemLinks.value?.evidence.filter((entry) => entry.itemId === itemId).map((entry) => entry.kind));
+  return [
+    ...(kinds.has('manual') ? ['手工关联'] : []),
+    ...(kinds.has('source') ? ['会议来源'] : []),
+    ...(kinds.has('action') ? ['会议行动'] : []),
+  ];
+}
+
+function linkMeetingItem(): void {
+  const meeting = currentMeeting.value;
+  const item = store.workItems.find((entry) => entry.id === meetingItemToLink.value);
+  if (!meeting || !item || currentMeetingItems.value.some((entry) => entry.id === item.id)) return;
+  store.addWorkItemSource(item.id, { type: '会议关联', refId: meeting.id, label: meeting.title, quote: '' });
+  meetingItemToLink.value = '';
+}
+
+function unlinkManualMeetingItem(itemId: string): void {
+  const meetingIds = currentMeetingItemLinks.value?.evidence
+    .filter((entry) => entry.itemId === itemId && entry.kind === 'manual')
+    .map((entry) => entry.meetingId) ?? [];
+  store.unlinkManualMeetingItem(itemId, meetingIds);
+}
 
 const meetingDraftRecoveries = ref<ItemDraftRecovery[]>([]);
 watch([() => currentMeeting.value, () => store.isSampleMode], ([meeting]) => {
@@ -459,16 +505,6 @@ function contractModuleGroupsForProject(projectId: string): Array<{
 const selectableWorkItems = computed(() => selectableWorkItemsForProject(candProjectId.value));
 const inlineParentOptions = computed(() => parentOptionsForProject(candProjectId.value));
 const inlineContractModuleGroups = computed(() => contractModuleGroupsForProject(candProjectId.value));
-
-const meetingMentionTodos = computed<MentionTodo[]>(() => {
-  const mtg = currentMeeting.value;
-  if (!mtg) return [];
-  return store.mentionTodos.filter((t) => t.meetingId === mtg.id);
-});
-
-const pendingMeetingMentionCount = computed<number>(
-  () => meetingMentionTodos.value.filter((t) => t.status === 'pending').length
-);
 
 function detectMediaKind(fileNameOrPath: string): MeetingMediaFile['kind'] {
   const clean = fileNameOrPath.split(/[?#]/)[0];
@@ -1294,6 +1330,15 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             {{ p.name }}
           </option>
         </select>
+        <select v-model="selectedWorkItemFilter" class="mini-select" aria-label="按需求或任务筛选会议">
+          <option value="">全部需求 / 任务</option>
+          <option v-for="item in store.workItems" :key="item.id" :value="item.id">
+            {{ item.type }} · {{ item.title }} · {{ store.getProject(item.projectId)?.name || '未归属项目' }}
+          </option>
+        </select>
+        <label v-if="selectedFilterItem?.type === '需求'" class="meeting-filter-children">
+          <input v-model="includeFilteredItemChildren" type="checkbox" />包含子项
+        </label>
         <button
           type="button"
           class="btn-primary"
@@ -1425,12 +1470,20 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
     <div v-if="scopedMeetings.length === 0" class="panel-card">
       <div class="panel-body padded meeting-empty-state">
         <div class="meeting-empty-title">
-          {{ selectedProjectFilter === 'ALL' ? '尚无会议纪要记录' : '当前筛选项目下暂无会议记录' }}
+          {{ selectedWorkItemFilter ? '当前需求或任务暂无关联会议' : selectedProjectFilter === 'ALL' ? '尚无会议纪要记录' : '当前筛选项目下暂无会议记录' }}
         </div>
         <div class="meeting-empty-desc">
           记录项目周例会、评审会或甲方沟通会，可挂接本地录音/录屏视频直接内嵌播放，并将待确认行动项一键写入事项台账。
         </div>
         <div class="meeting-empty-actions">
+          <button
+            v-if="selectedWorkItemFilter"
+            type="button"
+            class="btn-secondary"
+            @click="selectedWorkItemFilter = ''"
+          >
+            清除需求 / 任务筛选
+          </button>
           <button
             v-if="selectedProjectFilter !== 'ALL'"
             type="button"
@@ -1471,7 +1524,8 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             <span v-if="unresolvedCount(m) > 0" class="pill warn tabular">
               {{ unresolvedCount(m) }} 项未关闭
             </span>
-            <span v-else-if="m.candidates.length" class="pill ok">行动项已全部关闭</span>
+            <span v-else-if="m.candidates.some((entry) => entry.confirmed || entry.targetItemId || !deletedCandidateItemTitle(entry))" class="pill ok">行动项已全部关闭</span>
+            <span v-else-if="m.candidates.length" class="pill slate">原关联事项已删除</span>
             <span v-else class="pill slate">暂无行动项</span>
           </div>
         </div>
@@ -1779,6 +1833,27 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               </div>
             </details>
 
+            <section class="section-block meeting-associated-items" aria-label="本会议关联需求与任务">
+              <div class="section-block-title">关联需求 / 任务（{{ currentMeetingItems.length }}）</div>
+              <div v-if="!currentMeetingItems.length" class="meeting-muted-text">暂无关联，可直接选择需求或任务。</div>
+              <div v-for="item in currentMeetingItems" :key="item.id" class="meeting-associated-row">
+                <button type="button" class="text-btn" @click="store.openInspector('item', item.id)">{{ item.type }} · {{ item.title }}</button>
+                <span class="meeting-muted-text">{{ meetingItemLinkLabels(item.id).join('、') }}</span>
+                <button v-if="meetingItemLinkLabels(item.id).includes('手工关联')" type="button" class="text-btn"
+                  :aria-label="`解除 ${item.title} 的手工会议关联`" title="仅解除手工关联，保留会议行动和原文来源"
+                  @click="unlinkManualMeetingItem(item.id)">解除手工关联</button>
+              </div>
+              <div class="meeting-associated-picker">
+                <select v-model="meetingItemToLink" class="mini-select" aria-label="选择关联需求或任务">
+                  <option value="">选择需求 / 任务</option>
+                  <option v-for="item in availableMeetingItems" :key="item.id" :value="item.id">
+                    {{ item.type }} · {{ item.title }} · {{ store.getProject(item.projectId)?.name || '未归属项目' }}
+                  </option>
+                </select>
+                <button type="button" class="btn-secondary meeting-mini-btn" :disabled="!meetingItemToLink" @click="linkMeetingItem">关联</button>
+              </div>
+            </section>
+
             <div class="meeting-detail-tabs" role="tablist" aria-label="会议内容">
               <button
                 v-for="tab in meetingDetailTabs"
@@ -1953,6 +2028,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         打开详情
                       </button>
                       <button
+                        v-else-if="!cand.confirmed && deletedCandidateItemTitle(cand) && !store.isDeletedMeetingCandidateBeingHandled(currentMeeting.id, cand.id)"
+                        type="button"
+                        class="btn-secondary meeting-mini-btn"
+                        @click="store.resumeDeletedMeetingCandidate(currentMeeting.id, cand.id)"
+                      >
+                        重新处理
+                      </button>
+                      <button
                         v-else-if="!cand.confirmed"
                         type="button"
                         class="btn-primary meeting-mini-btn"
@@ -1978,7 +2061,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 
                   <!-- Pre-Confirmation Attribute Configuration -->
                   <div
-                    v-if="!cand.confirmed"
+                    v-if="!cand.confirmed && (!deletedCandidateItemTitle(cand) || store.isDeletedMeetingCandidateBeingHandled(currentMeeting.id, cand.id))"
                     class="meeting-cand-config-row"
                   >
                     <select
@@ -2230,92 +2313,6 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               </form>
             </div>
 
-            <!-- MentionTodos Generated From This Meeting -->
-            <div class="section-block meeting-mentions-block">
-              <div class="section-block-title meeting-block-head-spaced">
-                <span>
-                  📌 本场会议历史 @待办（{{ pendingMeetingMentionCount }} 待处理 / 共 {{ meetingMentionTodos.length }} 条）
-                </span>
-                <span class="meeting-subhint">
-                  历史记录会保留；新提及在行动转为任务时加入参与人
-                </span>
-              </div>
-              <div
-                v-if="meetingMentionTodos.length > 0"
-                class="meeting-mentions-list"
-              >
-                <div
-                  v-for="todo in meetingMentionTodos"
-                  :key="todo.id"
-                  class="source-row meeting-mention-row"
-                >
-                  <div class="meeting-mention-lead">
-                    <button
-                      type="button"
-                      class="row-icon-btn meeting-todo-check-btn"
-                      :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
-                      @click="store.toggleMentionTodo(todo.id)"
-                    >
-                      <Check v-if="todo.status === 'done'" :size="12" class="meeting-check-done" />
-                      <span
-                        v-else
-                        class="meeting-todo-box"
-                      />
-                    </button>
-                    <div class="meeting-mention-content">
-                      <div class="meeting-mention-badges">
-                        <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
-                          @{{ store.getPerson(todo.personId).name }}
-                        </span>
-                        <span
-                          class="pill meeting-todo-status-pill"
-                          :class="todo.status === 'done' ? 'ok' : 'warn'"
-                          @click="store.toggleMentionTodo(todo.id)"
-                        >
-                          {{ todo.status === 'done' ? '已处理' : '待处理' }}
-                        </span>
-                        <span
-                          v-if="todo.targetItemId"
-                          class="item-ref-tag"
-                          @click="store.openInspector('item', todo.targetItemId)"
-                        >
-                          #{{ todo.targetItemId }}
-                        </span>
-                      </div>
-                      <div
-                        class="meeting-mention-text"
-                        :class="{ 'is-done': todo.status === 'done' }"
-                      >
-                        <MentionText :text="todo.text" />
-                      </div>
-                    </div>
-                  </div>
-                  <div class="meeting-mention-cta">
-                    <button
-                      v-if="!todo.targetItemId"
-                      type="button"
-                      class="btn-secondary meeting-mini-btn"
-                      @click="store.promoteMentionTodoToTask(todo.id)"
-                    >
-                      <ArrowRight :size="12" />
-                      <span>转为正式任务</span>
-                    </button>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn-ghost meeting-mini-btn"
-                      @click="store.openInspector('item', todo.targetItemId)"
-                    >
-                      查看任务
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <div v-else class="meeting-muted-text">
-                暂无历史 @待办。纪要中的 @人员 在相应行动转为任务时加入参与人。
-              </div>
-            </div>
-
             <!-- Structured Online Minutes -->
             <div>
               <div class="section-block-title meeting-notes-head">
@@ -2425,6 +2422,19 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 </template>
 
 <style scoped>
+.meeting-filter-children,
+.meeting-associated-row,
+.meeting-associated-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.meeting-filter-children { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.meeting-associated-items { margin: 0 0 12px; }
+.meeting-associated-row { padding: 4px 0; }
+.meeting-associated-picker { margin-top: 8px; }
+.meeting-associated-picker select { flex: 1; min-width: 180px; }
 .meeting-form-body {
   display: flex;
   flex-direction: column;

@@ -335,11 +335,14 @@ function upsertMeeting(db, meeting, sortOrder, options = {}) {
 function deleteMeeting(db, id) {
   assertRelationalMeetings(db);
   if (!db.isTransaction) throw new Error('删除会议需要调用方事务。');
+  require('./relational-ancillary.cjs').unlinkNoteTarget(db, 'linkedMeetingIds', id);
   deleteRelations(db, id);
   drizzleNodeSqlite(db).delete(meetings).where(eq(meetings.id, id)).run();
 }
 
 module.exports = {
+  meetingsTable: meetings,
+  meetings,
   meetingsCreateDDL,
   meetingsTableState,
   readMeetings,

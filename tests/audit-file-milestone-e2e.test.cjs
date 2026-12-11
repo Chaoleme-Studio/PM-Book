@@ -43,7 +43,7 @@ test('relational file/milestone concurrent changes do not revive deleted entries
   const files=[{id:'F-1',projectId:'P-1',folder:'资料',relativePath:'a.txt',name:'a.txt',size:'1 B',updatedAt:'2026-12-10',ext:'txt',status:'ok',acceptanceCode:'',absolutePath:physical,preview:''},{id:'F-2',projectId:'P-1',folder:'资料',relativePath:'b.txt',name:'b.txt',size:'1 B',updatedAt:'2026-12-10',ext:'txt',status:'ok',acceptanceCode:'',preview:''}];
   const milestones=[{id:'MS-1',projectId:'P-1',phase:'上线',title:'待删节点',targetDate:'2027-01-01',status:'未开始',ownerId:'U-ME',deliverables:'',note:''},{id:'MS-2',projectId:'P-1',phase:'验收',title:'待更新节点',targetDate:'2027-02-01',status:'未开始',ownerId:'U-ME',deliverables:'',note:''}];
   db=openDatabase(dbPath);
-  writeWorkspaceToDb(db,{workspaceUid:'old-assets',projects:[],people:[],workItems:[],worklogs:[],signals:[],meetings:[],files,contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones,risks:[],mentionTodos:[]});
+  writeWorkspaceToDb(db,{workspaceUid:'old-assets',projects:[],people:[],workItems:[],worklogs:[],signals:[],meetings:[],files,contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones,risks:[]});
   const base=readWorkspaceFromDb(db);db.close();db=null;
   const desktop=structuredClone(base);desktop.files=desktop.files.filter((x)=>x.id!=='F-1');desktop.milestones=desktop.milestones.filter((x)=>x.id!=='MS-1');
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'local'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),XDG_CACHE_HOME:path.join(dir,'cache'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
@@ -70,7 +70,7 @@ test('concurrent file associations persist both directions and preserve physical
   fs.writeFileSync(physical,'不可删除');db=openDatabase(dbPath);
   const file={id:'F',projectId:'P',folder:'资料',relativePath:'source.txt',name:'source.txt',size:'1 B',updatedAt:'2026-12-10',ext:'txt',status:'ok',acceptanceCode:'',linkedItems:[],absolutePath:physical,preview:''};
   const items=['A','B'].map((id)=>({id,title:id,projectId:'P',type:'任务',status:'未开始',fileIds:[],activities:[]}));
-  writeWorkspaceToDb(db,{workspaceUid:'file-link-merge',projects:[{id:'P',name:'项目',members:[]}],people:[],workItems:items,worklogs:[],signals:[],meetings:[],files:[file],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  writeWorkspaceToDb(db,{workspaceUid:'file-link-merge',projects:[{id:'P',name:'项目',members:[]}],people:[],workItems:items,worklogs:[],signals:[],meetings:[],files:[file],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db),next=structuredClone(base),current=structuredClone(base);
   next.files[0].linkedItems=['A'];next.files[0].name='桌面.txt';next.workItems.find((x)=>x.id==='A').fileIds=['F'];
   current.files[0].linkedItems=['B'];current.files[0].name='外部.txt';current.workItems.find((x)=>x.id==='B').fileIds=['F'];

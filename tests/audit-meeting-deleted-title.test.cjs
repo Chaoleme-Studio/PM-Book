@@ -4,7 +4,7 @@ const {WORKSPACE_SCHEMA}=require('../packages/sqlite/src/schema.cjs');
 const {openDatabase,writeWorkspaceToDb,readWorkspaceFromDb,deleteWorkItemAtomic}=require('../build/dist-electron/db.js');
 const item={id:'WI-1',title:'商品标准化需求',projectId:'',type:'任务',status:'未开始',ownerId:'U-ME',activities:[],fileIds:[]};
 const meeting={id:'MTG-1',projectId:'',title:'会议',date:'2026-12-10',location:'',attendees:[],mediaFiles:[],notesHtml:[],candidates:[{id:'C-1',text:'会议结论',ownerId:'U-ME',targetItemId:'WI-1',mode:'append',confirmed:true}]};
-function workspace(){return {workspaceUid:'audit-deletion',projects:[],people:[],workItems:[item],signals:[],meetings:[meeting],files:[],contracts:[],worklogs:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]};}
+function workspace(){return {workspaceUid:'audit-deletion',projects:[],people:[],workItems:[item],signals:[],meetings:[meeting],files:[],contracts:[],worklogs:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]};}
 function expectDeleted(data){const candidate=data.meetings[0].candidates[0];assert.equal(data.workItems.length,0);assert.equal(candidate.targetItemId,'');assert.equal(candidate.confirmed,false);assert.equal(candidate.deletedTargetItemTitle,'商品标准化需求');}
 test('GUI transaction and real CLI delete retain meeting candidate historical title after SQLite reopen',()=>{
  for(const mode of ['gui','cli']){

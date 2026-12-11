@@ -37,8 +37,8 @@ function loadMeetingMinutes(meeting: Meeting | undefined): void {
       return;
     }
     const latest = meetingMinutesValue(meeting);
-    const saved = loadFormDraft<string | MeetingMinutesDraft>(meetingMinutesDraftKey(meeting.id));
-    const text = typeof saved === 'string' ? saved : saved?.text;
+    const saved = loadFormDraft<MeetingMinutesDraft>(meetingMinutesDraftKey(meeting.id));
+    const text = saved && typeof saved === 'object' ? saved.text : undefined;
     if (typeof text === 'string' && text !== latest) {
       meetingMinutesText.value = text;
       meetingMinutesBaseline.value = typeof saved === 'object' && typeof saved?.baseline === 'string' ? saved.baseline : null;

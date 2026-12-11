@@ -37,7 +37,7 @@ test('desktop and CLI apply the same completion, reopen and termination rules', 
   const fixture = {
     workspaceUid: 'ws-status-test', projects: [], people: [{ id: 'U-ME', name: '我自己', short: '我', title: '', dept: '', capacityHours: 40, tags: [] }],
     workItems: [projectItem], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [],
-    notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [], theme: 'light', tabs: [], activeTabId: 'T-1',
+    notifications: [], notes: [], milestones: [], risks: [], theme: 'light', tabs: [], activeTabId: 'T-1',
   };
   const comparable = (item) => ({
     status: item.status, completedAt: item.completedAt, statusUpdatedAt: item.statusUpdatedAt,

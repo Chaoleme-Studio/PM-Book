@@ -15,7 +15,7 @@ test('canonical normalized fields preserve concurrent changes and explicit clear
   try {
     first = openDatabase(file);
     const item = { id: 'WI-001', title: '原事项', type: '任务', riskFlag: true, status: '未开始', contractId: 'CT-A', dueDate: '2026-12-31' };
-    writeWorkspaceToDb(first, { workspaceUid: 'ws-race', projects: [], people: [], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(first, { workspaceUid: 'ws-race', projects: [], people: [], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     second = openDatabase(file);
     const snapshot = (db) => readWorkspaceFromDb(db);
     const save = (db, base, next) => saveWorkspaceSafe(db, next, { baseRevision: base.revision, baseSnapshot: base, expectedWorkspaceUid: base.workspaceUid });

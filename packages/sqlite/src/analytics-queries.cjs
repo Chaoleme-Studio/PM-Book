@@ -1,9 +1,15 @@
 'use strict';
 
 const { resolveWorklogAttribution } = require('../../core/src/hierarchyRollup.ts');
-const { readWorkItems } = require('./work-items.cjs');
-const { readContracts } = require('./relational-contracts.cjs');
-const { queryWorklogs } = require('./worklogs.cjs');
+const { isRecurringTaskEnded } = require('../../core/src/recurringTasks.ts');
+const { isValidCalendarDate } = require('../../core/src/meetingSchedule.ts');
+const { and, asc, desc, eq, gte, lt, lte, isNotNull, sql } = require('drizzle-orm');
+const { drizzleNodeSqlite } = require('./node-sqlite-driver.cjs');
+const { workItemsTable: items } = require('./work-items.cjs');
+const { worklogsTable: worklogs, queryWorklogAttributionGroups } = require('./worklogs.cjs');
+const { projectsTable: projects } = require('./projects.cjs');
+const { peopleTable: people } = require('./people.cjs');
+const { loadAttributionContext } = require('./analytics-attribution.cjs');
 
 function tableExists(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name));
@@ -17,56 +23,70 @@ function localTodayStr() {
   return `${y}-${m}-${d}`;
 }
 
-function buildWorklogFilters(options, alias = '') {
-  const prefix = alias ? `${alias}.` : '';
-  const clauses = [];
-  const params = [];
-  if (options.projectId) {
-    clauses.push(`${prefix}project_id = ?`);
-    params.push(options.projectId);
-  }
-  if (options.personId) {
-    clauses.push(`${prefix}person_id = ?`);
-    params.push(options.personId);
-  }
-  if (options.startDate) {
-    clauses.push(`${prefix}date >= ?`);
-    params.push(options.startDate);
-  }
-  if (options.endDate) {
-    clauses.push(`${prefix}date <= ?`);
-    params.push(options.endDate);
-  }
-  return {
-    whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
-    params,
-  };
+function nextCalendarDate(value) {
+  if (!value || !isValidCalendarDate(value)) return undefined;
+  return new Date(Date.parse(`${value}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
 }
 
-const ACTUAL_CASE = "CASE WHEN COALESCE(entry_type, '') NOT IN ('planned', 'prefill') THEN COALESCE(hours, 0) ELSE 0 END";
-const PLANNED_CASE = "CASE WHEN entry_type IN ('planned', 'prefill') THEN COALESCE(hours, 0) ELSE 0 END";
+function worklogConditions(options) {
+  const before = nextCalendarDate(options.endDate);
+  return [
+    options.projectId ? eq(worklogs.projectId, options.projectId) : undefined,
+    options.personId ? eq(worklogs.personId, options.personId) : undefined,
+    options.startDate ? gte(worklogs.date, options.startDate) : undefined,
+    before ? lt(worklogs.date, before) : options.endDate ? lte(worklogs.date, options.endDate) : undefined,
+  ];
+}
+
+const actualHours = sql`coalesce(sum(case when coalesce(${worklogs.entryType}, '') not in ('planned', 'prefill') and ${worklogs.hours} > 0 then ${worklogs.hours} else 0 end), 0)`.mapWith(Number);
+const plannedHours = sql`coalesce(sum(case when ${worklogs.entryType} in ('planned', 'prefill') and ${worklogs.hours} > 0 then ${worklogs.hours} else 0 end), 0)`.mapWith(Number);
+const rowCount = sql`count(*)`.mapWith(Number);
 
 function queryWorkspaceAnalyticsSnapshot(db, options = {}) {
   const hasWorklogs = tableExists(db, 'worklogs');
   const hasProjects = tableExists(db, 'projects');
   const hasPeople = tableExists(db, 'people');
   const hasWorkItems = tableExists(db, 'work_items');
-  const hasContractModules = tableExists(db, 'contract_modules');
 
-  const wlFilter = buildWorklogFilters(options);
-  const wlAliasedFilter = buildWorklogFilters(options, 'w');
-  const today = localTodayStr();
+  const orm = drizzleNodeSqlite(db);
+  const wlConditions = worklogConditions(options);
+  const itemConditions = options.projectId ? [eq(items.projectId, options.projectId)] : [];
+  const today = options.asOf || localTodayStr();
+
+  // Recurring series do not use the ordinary status machine. Reuse the domain
+  // rule so an ended series is not counted as active or overdue.
+  const recurringRows = hasWorkItems
+    ? orm.select({
+        projectId: items.projectId, status: items.status, dueDate: items.dueDate,
+        frequency: items.recurrenceFrequency, startDate: items.recurrenceStartDate,
+        until: items.recurrenceUntil,
+      }).from(items).where(and(isNotNull(items.recurrenceFrequency),
+        options.projectId ? eq(items.projectId, options.projectId) : undefined)).all()
+    : [];
+  const recurringAdjustment = { active: 0, done: 0, terminated: 0, waiting: 0, overdue: 0 };
+  const recurringByProject = new Map();
+  for (const row of recurringRows) {
+    const oldActive = row.status !== '已完成' && row.status !== '已终止';
+    const active = !isRecurringTaskEnded({ frequency: row.frequency, startDate: row.startDate, until: row.until }, today);
+    const diff = Number(active) - Number(oldActive);
+    recurringAdjustment.active += diff;
+    recurringAdjustment.done -= Number(row.status === '已完成');
+    recurringAdjustment.terminated -= Number(row.status === '已终止');
+    recurringAdjustment.waiting -= Number(row.status === '待反馈');
+    recurringAdjustment.overdue -= Number(oldActive && Boolean(row.dueDate) && row.dueDate < today);
+    const project = recurringByProject.get(row.projectId) || { active: 0, done: 0 };
+    project.active += diff;
+    project.done -= Number(row.status === '已完成');
+    recurringByProject.set(row.projectId, project);
+  }
 
   const hoursSummary = hasWorklogs
     ? (() => {
-        const row = db.prepare(`
-          SELECT
-            COALESCE(SUM(${ACTUAL_CASE}), 0) AS totalActualHours,
-            COALESCE(SUM(${PLANNED_CASE}), 0) AS totalPlannedHours,
-            COUNT(*) AS worklogCount
-          FROM worklogs
-          ${wlFilter.whereSql}
-        `).get(...wlFilter.params);
+        const row = orm.select({
+          totalActualHours: actualHours.as('totalActualHours'),
+          totalPlannedHours: plannedHours.as('totalPlannedHours'),
+          worklogCount: rowCount,
+        }).from(worklogs).where(and(...wlConditions)).get();
         return {
           totalActualHours: Number(row?.totalActualHours ?? 0),
           totalPlannedHours: Number(row?.totalPlannedHours ?? 0),
@@ -77,89 +97,47 @@ function queryWorkspaceAnalyticsSnapshot(db, options = {}) {
 
   const byProject = hasProjects
     ? (() => {
-        const projectWhere = options.projectId ? 'WHERE p.id = ?' : '';
-        const projectParams = options.projectId ? [options.projectId] : [];
-        const wiWhere = options.projectId ? 'WHERE project_id = ?' : '';
-        const wiParams = options.projectId ? [options.projectId] : [];
-
-        const wlSubquery = hasWorklogs
-          ? `SELECT
-               project_id,
-               COALESCE(SUM(${ACTUAL_CASE}), 0) AS actual_hours,
-               COALESCE(SUM(${PLANNED_CASE}), 0) AS planned_hours,
-               COUNT(*) AS worklog_count
-             FROM worklogs
-             ${wlFilter.whereSql}
-             GROUP BY project_id`
-          : `SELECT NULL AS project_id, 0 AS actual_hours, 0 AS planned_hours, 0 AS worklog_count WHERE 0`;
-
-        const wiSubquery = hasWorkItems
-          ? `SELECT
-               project_id,
-               COALESCE(SUM(CASE WHEN COALESCE(status, '') NOT IN ('已完成', '已终止') THEN 1 ELSE 0 END), 0) AS open_item_count,
-               COALESCE(SUM(CASE WHEN status = '已完成' THEN 1 ELSE 0 END), 0) AS done_item_count
-             FROM work_items
-             ${wiWhere}
-             GROUP BY project_id`
-          : `SELECT NULL AS project_id, 0 AS open_item_count, 0 AS done_item_count WHERE 0`;
-
-        const rows = db.prepare(`
-          SELECT
-            p.id AS projectId,
-            p.name AS projectName,
-            p.budget_days AS budgetDays,
-            COALESCE(wl.actual_hours, 0) AS actualHours,
-            COALESCE(wl.planned_hours, 0) AS plannedHours,
-            COALESCE(wl.worklog_count, 0) AS worklogCount,
-            COALESCE(wi.open_item_count, 0) AS openItemCount,
-            COALESCE(wi.done_item_count, 0) AS doneItemCount
-          FROM projects p
-          LEFT JOIN (${wlSubquery}) wl ON wl.project_id = p.id
-          LEFT JOIN (${wiSubquery}) wi ON wi.project_id = p.id
-          ${projectWhere}
-          ORDER BY actualHours DESC, p.sort_order ASC
-        `).all(
-          ...(hasWorklogs ? wlFilter.params : []),
-          ...(hasWorkItems ? wiParams : []),
-          ...projectParams
-        );
-
-        return rows.map((row) => ({
-          projectId: row.projectId,
-          projectName: row.projectName,
-          budgetDays: row.budgetDays ?? null,
-          actualHours: Number(row.actualHours ?? 0),
-          plannedHours: Number(row.plannedHours ?? 0),
-          worklogCount: Number(row.worklogCount ?? 0),
-          openItemCount: Number(row.openItemCount ?? 0),
-          doneItemCount: Number(row.doneItemCount ?? 0),
-        }));
+        const worklogRows = hasWorklogs ? orm.select({
+          projectId: worklogs.projectId, actualHours, plannedHours, worklogCount: rowCount,
+        }).from(worklogs).where(and(...wlConditions)).groupBy(worklogs.projectId).all() : [];
+        const itemRows = hasWorkItems ? orm.select({
+          projectId: items.projectId,
+          openItemCount: sql`coalesce(sum(case when coalesce(${items.status}, '') not in ('已完成', '已终止') then 1 else 0 end), 0)`.mapWith(Number),
+          doneItemCount: sql`coalesce(sum(case when ${items.status} = '已完成' then 1 else 0 end), 0)`.mapWith(Number),
+        }).from(items).where(and(...itemConditions)).groupBy(items.projectId).all() : [];
+        const worklogsByProject = new Map(worklogRows.map((row) => [row.projectId, row]));
+        const itemsByProject = new Map(itemRows.map((row) => [row.projectId, row]));
+        const rows = orm.select({
+          projectId: projects.id, projectName: projects.name,
+          budgetDays: projects.budgetDays, sortOrder: projects.sortOrder,
+        }).from(projects).where(options.projectId ? eq(projects.id, options.projectId) : undefined)
+          .orderBy(asc(projects.sortOrder), sql`rowid`).all();
+        return rows.map((row) => {
+          const logs = worklogsByProject.get(row.projectId);
+          const workItems = itemsByProject.get(row.projectId);
+          const correction = recurringByProject.get(row.projectId);
+          return {
+            projectId: row.projectId, projectName: row.projectName, budgetDays: row.budgetDays ?? null,
+            actualHours: logs?.actualHours ?? 0, plannedHours: logs?.plannedHours ?? 0,
+            worklogCount: logs?.worklogCount ?? 0,
+            openItemCount: (workItems?.openItemCount ?? 0) + (correction?.active || 0),
+            doneItemCount: (workItems?.doneItemCount ?? 0) + (correction?.done || 0),
+          };
+        }).sort((a, b) => b.actualHours - a.actualHours);
       })()
     : [];
 
   const byPerson = hasWorklogs
     ? (() => {
-        const joinPeople = hasPeople ? 'LEFT JOIN people p ON p.id = w.person_id' : '';
-        const nameExpr = hasPeople ? "COALESCE(p.name, w.person_id, '')" : "COALESCE(w.person_id, '')";
-        const rows = db.prepare(`
-          SELECT
-            COALESCE(w.person_id, '') AS personId,
-            ${nameExpr} AS personName,
-            COALESCE(SUM(CASE WHEN COALESCE(w.entry_type, '') NOT IN ('planned', 'prefill') THEN COALESCE(w.hours, 0) ELSE 0 END), 0) AS actualHours,
-            COALESCE(SUM(CASE WHEN w.entry_type IN ('planned', 'prefill') THEN COALESCE(w.hours, 0) ELSE 0 END), 0) AS plannedHours,
-            COUNT(*) AS worklogCount
-          FROM worklogs w
-          ${joinPeople}
-          ${wlAliasedFilter.whereSql}
-          GROUP BY COALESCE(w.person_id, '')
-          ORDER BY actualHours DESC, worklogCount DESC, personId ASC
-        `).all(...wlAliasedFilter.params);
-
+        const personId = sql`coalesce(${worklogs.personId}, '')`;
+        const personName = hasPeople ? sql`coalesce(${people.name}, ${worklogs.personId}, '')` : personId;
+        const base = orm.select({ personId, personName, actualHours, plannedHours, worklogCount: rowCount }).from(worklogs);
+        const source = hasPeople ? base.leftJoin(people, eq(people.id, worklogs.personId)) : base;
+        const rows = source.where(and(...wlConditions)).groupBy(personId)
+          .orderBy(desc(actualHours), desc(rowCount), asc(personId)).all();
         return rows.map((row) => ({
-          personId: row.personId,
-          personName: row.personName,
-          actualHours: Number(row.actualHours ?? 0),
-          plannedHours: Number(row.plannedHours ?? 0),
+          personId: row.personId, personName: row.personName,
+          actualHours: Number(row.actualHours ?? 0), plannedHours: Number(row.plannedHours ?? 0),
           worklogCount: Number(row.worklogCount ?? 0),
         }));
       })()
@@ -167,17 +145,22 @@ function queryWorkspaceAnalyticsSnapshot(db, options = {}) {
 
   const byContractScope = hasWorklogs
     ? (() => {
-        const items = hasWorkItems ? readWorkItems(db) : [];
-        const contracts = hasContractModules ? readContracts(db) : [];
-        const itemById = new Map(items.map((item) => [item.id, item]));
-        const logs = queryWorklogs(db, { project: options.projectId, from: options.startDate, to: options.endDate });
+        const groups = queryWorklogAttributionGroups(db, {
+          project: options.projectId, person: options.personId,
+          from: options.startDate, before: nextCalendarDate(options.endDate),
+          to: nextCalendarDate(options.endDate) ? undefined : options.endDate,
+        });
+        const context = loadAttributionContext(db, groups);
+        const itemById = new Map(context.workItems.map((item) => [item.id, item]));
         const totals = new Map();
-        for (const log of logs) {
-          if (options.personId && log.personId !== options.personId) continue;
-          const scope = resolveWorklogAttribution(log, itemById, contracts).contractScope;
+        for (const group of groups) {
+          // fromRow omits absent values; undefined attributionMode is meaningful
+          // to the shared attribution resolver and must not become null.
+          const log = Object.fromEntries(Object.entries(group).filter(([, value]) => value !== null));
+          const scope = resolveWorklogAttribution(log, itemById, context.contracts).contractScope;
           const row = totals.get(scope) || { scope, actualHours: 0, worklogCount: 0 };
-          if (log.entryType !== 'planned' && log.entryType !== 'prefill') row.actualHours += Number(log.hours || 0);
-          row.worklogCount += 1;
+          row.actualHours += group.actualHours;
+          row.worklogCount += group.worklogCount;
           totals.set(scope, row);
         }
         return [...totals.values()].sort((a, b) => b.actualHours - a.actualHours || b.worklogCount - a.worklogCount || a.scope.localeCompare(b.scope));
@@ -186,21 +169,12 @@ function queryWorkspaceAnalyticsSnapshot(db, options = {}) {
 
   const byWorkCategory = hasWorklogs
     ? (() => {
-        const categoryExpr = "COALESCE(NULLIF(TRIM(work_category), ''), '未分类')";
-        const rows = db.prepare(`
-          SELECT
-            ${categoryExpr} AS category,
-            COALESCE(SUM(${ACTUAL_CASE}), 0) AS actualHours,
-            COUNT(*) AS worklogCount
-          FROM worklogs
-          ${wlFilter.whereSql}
-          GROUP BY ${categoryExpr}
-          ORDER BY actualHours DESC, worklogCount DESC, category ASC
-        `).all(...wlFilter.params);
-
+        const category = sql`coalesce(nullif(trim(${worklogs.workCategory}), ''), '未分类')`;
+        const rows = orm.select({ category, actualHours, worklogCount: rowCount }).from(worklogs)
+          .where(and(...wlConditions)).groupBy(category)
+          .orderBy(desc(actualHours), desc(rowCount), asc(category)).all();
         return rows.map((row) => ({
-          category: row.category,
-          actualHours: Number(row.actualHours ?? 0),
+          category: row.category, actualHours: Number(row.actualHours ?? 0),
           worklogCount: Number(row.worklogCount ?? 0),
         }));
       })()
@@ -208,40 +182,40 @@ function queryWorkspaceAnalyticsSnapshot(db, options = {}) {
 
   const itemHealth = hasWorkItems
     ? (() => {
-        const wiWhere = options.projectId ? 'WHERE project_id = ?' : '';
-        const wiParams = options.projectId ? [options.projectId] : [];
-        const row = db.prepare(`
-          SELECT
-            COUNT(*) AS totalItems,
-            COALESCE(SUM(CASE WHEN COALESCE(status, '') NOT IN ('已完成', '已终止') THEN 1 ELSE 0 END), 0) AS activeItems,
-            COALESCE(SUM(CASE WHEN status = '已完成' THEN 1 ELSE 0 END), 0) AS doneItems,
-            COALESCE(SUM(CASE WHEN status = '已终止' THEN 1 ELSE 0 END), 0) AS terminatedItems,
-            COALESCE(SUM(CASE WHEN status = '待反馈' THEN 1 ELSE 0 END), 0) AS waitingFeedbackItems,
-            COALESCE(SUM(CASE WHEN COALESCE(status, '') NOT IN ('已完成', '已终止')
-              AND due_date IS NOT NULL AND due_date <> '' AND due_date < ? THEN 1 ELSE 0 END), 0) AS overdueCount
-          FROM work_items
-          ${wiWhere}
-        `).get(today, ...wiParams);
-
+        const row = orm.select({
+          totalItems: rowCount,
+          activeItems: sql`coalesce(sum(case when coalesce(${items.status}, '') not in ('已完成', '已终止') then 1 else 0 end), 0)`.mapWith(Number),
+          doneItems: sql`coalesce(sum(case when ${items.status} = '已完成' then 1 else 0 end), 0)`.mapWith(Number),
+          terminatedItems: sql`coalesce(sum(case when ${items.status} = '已终止' then 1 else 0 end), 0)`.mapWith(Number),
+          waitingFeedbackItems: sql`coalesce(sum(case when ${items.status} = '待反馈' then 1 else 0 end), 0)`.mapWith(Number),
+          overdueCount: sql`coalesce(sum(case when coalesce(${items.status}, '') not in ('已完成', '已终止') and ${items.dueDate} is not null and ${items.dueDate} <> '' and ${items.dueDate} < ${today} then 1 else 0 end), 0)`.mapWith(Number),
+        }).from(items).where(and(...itemConditions)).get();
         return {
           totalItems: Number(row?.totalItems ?? 0),
-          activeItems: Number(row?.activeItems ?? 0),
-          doneItems: Number(row?.doneItems ?? 0),
-          terminatedItems: Number(row?.terminatedItems ?? 0),
-          waitingFeedbackItems: Number(row?.waitingFeedbackItems ?? 0),
-          overdueCount: Number(row?.overdueCount ?? 0),
+          activeItems: Number(row?.activeItems ?? 0) + recurringAdjustment.active,
+          doneItems: Number(row?.doneItems ?? 0) + recurringAdjustment.done,
+          terminatedItems: Number(row?.terminatedItems ?? 0) + recurringAdjustment.terminated,
+          waitingFeedbackItems: Number(row?.waitingFeedbackItems ?? 0) + recurringAdjustment.waiting,
+          overdueCount: Number(row?.overdueCount ?? 0) + recurringAdjustment.overdue,
         };
       })()
-    : {
-        totalItems: 0,
-        activeItems: 0,
-        doneItems: 0,
-        terminatedItems: 0,
-        waitingFeedbackItems: 0,
-        overdueCount: 0,
-      };
+    : { totalItems: 0, activeItems: 0, doneItems: 0, terminatedItems: 0, waitingFeedbackItems: 0, overdueCount: 0 };
+
+  let workspaceUid;
+  let revision;
+  if (tableExists(db, 'meta')) {
+    const values = db.prepare("SELECT key, value FROM meta WHERE key IN ('workspace_uid', 'revision')").all();
+    const uid = values.find((row) => row.key === 'workspace_uid')?.value;
+    const rawRevision = values.find((row) => row.key === 'revision')?.value;
+    const parsedRevision = Number(rawRevision);
+    if (typeof uid === 'string' && uid.trim() && rawRevision != null && Number.isSafeInteger(parsedRevision) && parsedRevision >= 0) {
+      workspaceUid = uid.trim();
+      revision = parsedRevision;
+    }
+  }
 
   return {
+    ...(workspaceUid !== undefined ? { workspaceUid, revision } : {}),
     hoursSummary,
     byProject,
     byPerson,

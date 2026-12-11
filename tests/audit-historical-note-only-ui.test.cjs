@@ -70,8 +70,9 @@ test('historical worklogs preserve untouched fields through note-only UI edit', 
     data.worklogs.push({ id: 'WL-MISSING', date: today, itemId: 'WI-001', attributionMode: 'inherit', hours: 1, note: '旧记录缺失人员项目' });
     data.worklogs.push({ id: 'WL-MTGEMPTY', date: today, personId: '', projectId: '', itemId: '', meetingId: 'MTG-001', attributionMode: 'inherit', hours: 1, note: '旧会议空人员项目' });
     data.worklogs.push({ id: 'WL-EXPLICIT', date: today, personId: '', projectId: '', itemId: 'WI-001', attributionMode: 'inherit', hours: 1, note: '显式设置人员项目' });
-    data.worklogs.push({ id: 'WL-HOURS25', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', attributionMode: 'inherit', hours: 25.5, note: '历史超限小时但可保留' });
-    data.worklogs.push({ id: 'WL-HOURS0', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', attributionMode: 'inherit', hours: 0, note: '历史零小时但可保留' });
+    data.worklogs.push({ id: 'WL-HOURS25', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', attributionMode: 'inherit', hours: 2.5, note: '已登记小时' });
+    data.worklogs.push({ id: 'WL-HOURS0', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', attributionMode: 'inherit', hours: null, note: '待补小时' });
+    data.worklogs.push({ id: 'WL-INVALID', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', attributionMode: 'inherit', hours: 25.5, note: '需要修正的工时' });
     // Seed the old rows through the repository as pre-existing history; the
     // workspace command now rejects creating these invalid associations anew.
     const historicalRows = data.worklogs;
@@ -153,6 +154,17 @@ test('historical worklogs preserve untouched fields through note-only UI edit', 
         if (JSON.stringify(expected) !== JSON.stringify(relevant(after))) changes.push({id, error: 'CLI changed unrelated business fields', before: expected, after});
       }
     }
+    await edit('WL-INVALID');
+    await fill('[aria-label="编辑工作内容"]', '修改内容');
+    await save();
+    assert.equal(getLog('WL-INVALID').note, '需要修正的工时');
+    assert.equal(getLog('WL-INVALID').hours, 25.5);
+    await fill('[aria-label="编辑工时"]', '3');
+    await save();
+    assert.equal(getLog('WL-INVALID').note, '修改内容');
+    assert.equal(getLog('WL-INVALID').hours, 3);
+    assert.equal(await store.flushPendingPersistence(), true);
+    assert.equal(readWorkspaceFromDb(db).worklogs.find((log) => log.id === 'WL-INVALID').hours, 3);
     await edit('WL-EXPLICIT');
     await pick('[aria-label="编辑归属项目"]', 'P-001');
     await pick('[aria-label="编辑执行人"]', 'U-ME');

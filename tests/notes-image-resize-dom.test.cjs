@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { openDatabase, readWorkspaceFromDb, saveWorkspaceSafe, writeWorkspaceToDb } = require('../build/dist-electron/db.js');
+const { stageNoteMedia, commitStagedNoteMedia, cleanupStagedNoteMedia, resolveNoteMedia, copyNoteMedia, relocateNoteMedia } = require('../build/dist-electron/noteMedia.js');
+const { saveDraftFile, clearDraftFile } = require('../build/dist-electron/pmbookHome.js');
 
 test('notes view safely sanitizes pasted images, resizes via presets/drag, previews in lightbox, and pastes clipboard screenshots', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-notes-img-dom-'));
@@ -39,6 +42,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
   let server;
   let app;
   let store;
+  let db;
   try {
     const { parse, compileScript, compileTemplate, compileStyle } = require('vue/compiler-sfc');
     const ts = require('typescript');
@@ -92,12 +96,9 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
 
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    store = usePmBookStore();
-    store.$patch(createSeedWorkspace());
-
-    store.notes = [
+    const data = createSeedWorkspace();
+    data.workspaceUid = 'notes-image-tests';
+    data.notes = [
       {
         id: 'NOTE-1',
         title: '图片测试笔记一',
@@ -117,6 +118,51 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
         updatedAt: '2028-02-25 09:00',
       },
     ];
+    const home = path.join(dir, 'home');
+    const projectRoot = path.join(dir, 'project');
+    fs.mkdirSync(home); fs.mkdirSync(projectRoot);
+    data.projects.find((project) => project.id === 'P-001').rootPath = projectRoot;
+    const dbPath = path.join(dir, 'workspace.db');
+    db = openDatabase(dbPath); writeWorkspaceToDb(db, data);
+    const savedMedia = [];
+    const cleanupCalls = [];
+    let rejectMediaClear = false;
+    let pauseStage = false;
+    let stagePaused = false;
+    let releaseStage;
+    browser.desktop = {
+      loadWorkspace: async () => ({ data: readWorkspaceFromDb(db), storagePath: dbPath, backups: [] }),
+      saveWorkspace: async (workspace, options) => ({ ok: true, ...saveWorkspaceSafe(db, workspace, options) }),
+      stageNoteMedia: async (request) => {
+        if (pauseStage) {
+          pauseStage = false;
+          stagePaused = true;
+          await new Promise((resolve) => { releaseStage = resolve; });
+        }
+        return stageNoteMedia(db, home, request);
+      },
+      commitStagedNoteMedia: async (request) => {
+        const result = commitStagedNoteMedia(db, home, request);
+        savedMedia.push({ request, ...result });
+        return result;
+      },
+      copyNoteMedia: async (request) => copyNoteMedia(db, home, request),
+      relocateNoteMedia: async (request) => relocateNoteMedia(db, home, request),
+      saveDraftFile: async (key, payload, timestamp) => saveDraftFile(key, payload, home, timestamp),
+      clearDraftFile: async (key, timestamp, expected) => {
+        if (rejectMediaClear && key.includes('note-media-pending:')) return { ok: true, skippedStale: true };
+        return clearDraftFile(key, home, timestamp, expected);
+      },
+      cleanupStagedNoteMedia: async (request) => {
+        const result = cleanupStagedNoteMedia(db, home, request);
+        cleanupCalls.push({ request, result });
+        return result;
+      },
+    };
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    store = usePmBookStore();
+    assert.equal(await store.hydrate(false), true);
     store.selectedNoteId = 'NOTE-1';
 
     const target = browser.document.createElement('div');
@@ -152,7 +198,8 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
           ? '<img src="data:image/png;base64,iVBORw0KGgo=" style="width:9999px" onload="evil()">'
           : '',
     });
-    await vue.nextTick();
+    await waitForPaste(() => Boolean(canvas()?.querySelector('img')), '粘贴 HTML 图片应完成落盘并插入画布');
+    await waitForPaste(() => cleanupCalls.length === 1, '保存成功后应清理本次图片暂存');
 
     let img = canvas().querySelector('img');
     assert.ok(img, '粘贴 HTML 图片应插入到画布');
@@ -248,7 +295,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
     await vue.nextTick();
     assert.equal(target.querySelector('.note-img-toolbar'), null, '点击画布外部应收起图片工具栏');
 
-    // 4. Pasting a clipboard image/png file inserts an <img> and persists it (fallback dataUrl + desktop savePastedImage)
+    // 4. A clipboard image is stored as an indexed asset rather than Base64.
     const pngFile = new browser.File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'shot.png', {
       type: 'image/png',
     });
@@ -258,25 +305,15 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       getData: () => '',
     });
     await waitForPaste(() => canvas().querySelectorAll('img').length === 2, '粘贴剪贴板 PNG 图片文件应插入新图片');
+    await waitForPaste(() => cleanupCalls.length === 2, '第二次粘贴应清理对应暂存');
 
     const imgsAfterPaste = [...canvas().querySelectorAll('img')];
     assert.equal(imgsAfterPaste.length, 2, '粘贴剪贴板 PNG 图片文件应插入新图片');
-    assert.match(imgsAfterPaste[1].getAttribute('src') ?? '', /^data:image\/png;base64,/);
-    assert.match(store.notes[0].contentHtml, /alt="粘贴图片"/);
+    assert.match(imgsAfterPaste[1].getAttribute('src') ?? '', /^pmbook-media:\/\/asset\//);
+    assert.match(store.notes[0].contentHtml, /alt="shot.png"/);
+    assert.doesNotMatch(store.notes[0].contentHtml, /data:image/);
 
-    // Also verify project rootPath + window.desktop.savePastedImage saves via pmbook-media://
-    const project = store.getProject('P-001');
-    project.rootPath = '/tmp/pmbook-test-proj';
-    let savedArgs = null;
-    browser.window.desktop = {
-      savePastedImage: async (rootPath, relDir, dataUrl, suggestedName) => {
-        savedArgs = { rootPath, relDir, dataUrl, suggestedName };
-        return {
-          absolutePath: '/tmp/pmbook-test-proj/04 工作记录/自由笔记插图/shot.png',
-          name: 'shot.png',
-        };
-      },
-    };
+    // A project-bound note stores its image under the project's media directory.
     note2Item.click();
     await vue.nextTick();
     await vue.nextTick();
@@ -285,20 +322,80 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       files: [pngFile],
       getData: () => '',
     });
-    await waitForPaste(() => Boolean(savedArgs && canvas().querySelector('img')), '图片应完成本地保存并插入当前笔记');
-
-    assert.deepEqual(
-      { rootPath: savedArgs?.rootPath, relDir: savedArgs?.relDir, suggestedName: savedArgs?.suggestedName },
-      {
-        rootPath: '/tmp/pmbook-test-proj',
-        relDir: '04 工作记录/自由笔记插图',
-        suggestedName: 'shot.png',
-      }
-    );
+    await waitForPaste(() => Boolean(savedMedia.find((entry) => entry.request.ownerId === 'NOTE-2') && canvas().querySelector('img')), '图片应完成本地保存并插入当前笔记');
+    await waitForPaste(() => cleanupCalls.length === 3, '项目笔记图片应清理对应暂存');
     const note2Img = canvas().querySelector('img');
     assert.ok(note2Img, '关联项目目录时应插入保存后的本地图片');
-    assert.match(note2Img.getAttribute('src') ?? '', /^pmbook-media:\/\/local\?path=/);
-    assert.match(store.notes[1].contentHtml, /pmbook-media:\/\/local\?path=/);
+    assert.match(note2Img.getAttribute('src') ?? '', /^pmbook-media:\/\/asset\//);
+    assert.match(store.notes[1].contentHtml, /pmbook-media:\/\/asset\//);
+    const storedPath = resolveNoteMedia(db, home, new URL(note2Img.getAttribute('src')));
+    assert.ok(storedPath.startsWith(fs.realpathSync(projectRoot) + path.sep));
+    assert.match(storedPath, /媒体资料/);
+    assert.deepEqual(fs.readFileSync(storedPath), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+    // Rich clipboard data can contain an embedded image and separate files.
+    // Identical bytes are inserted once; independent images remain distinct.
+    const duplicate = new browser.File([new Uint8Array([1, 2, 3])], 'duplicate.png', { type: 'image/png' });
+    const independent = new browser.File([new Uint8Array([4, 5, 6])], 'independent.png', { type: 'image/png' });
+    dispatchPaste({
+      items: [duplicate, independent].map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+      files: [duplicate, independent],
+      getData: (type) => type === 'text/html' ? '<p>混合图文</p><img src="data:image/png;base64,AQID">' : '',
+    });
+    await waitForPaste(() => canvas()?.querySelectorAll('img').length === 3 && canvas()?.textContent.includes('混合图文'),
+      '混合图文应保留文字和两张不同图片');
+    await waitForPaste(() => cleanupCalls.length === 4, '混合内容应清理本次所有暂存');
+    assert.equal(cleanupCalls.at(-1).request.stageIds.length, 3, '重复内容产生的暂存也要清理');
+    assert.equal(cleanupCalls.at(-1).result.removed, 3);
+    assert.equal(await store.flushPendingPersistence(), true);
+    const mixedHtml = readWorkspaceFromDb(db).notes.find((note) => note.id === 'NOTE-2').contentHtml;
+    assert.doesNotMatch(mixedHtml, /data:image/);
+    const paths = [...canvas().querySelectorAll('img')].map((element) => resolveNoteMedia(db, home, new URL(element.getAttribute('src'))));
+    assert.deepEqual(paths.slice(1).map((file) => fs.readFileSync(file)), [Buffer.from([1, 2, 3]), Buffer.from([4, 5, 6])]);
+
+    // A remote image and an identical clipboard file produce one persisted asset.
+    const originalFetch = globalThis.fetch;
+    const beforeRemoteAssets = savedMedia.length;
+    try {
+      globalThis.fetch = async () => new Response(new Uint8Array([7, 8, 9]), {
+        status: 200, headers: { 'content-type': 'image/png' },
+      });
+      const sameRemote = new browser.File([new Uint8Array([7, 8, 9])], 'same.png', { type: 'image/png' });
+      dispatchPaste({
+        items: [{ kind: 'file', type: sameRemote.type, getAsFile: () => sameRemote }],
+        files: [sameRemote],
+        getData: (type) => type === 'text/html' ? '<p>远程图片</p><img src="https://example.org/image.png">' : '',
+      });
+      await waitForPaste(() => cleanupCalls.length === 5, '远程图片应落盘并清理暂存');
+      assert.equal(savedMedia.length - beforeRemoteAssets, 1, '同字节图片只产生一个附件');
+      assert.equal(cleanupCalls.at(-1).result.removed, 2, '重复图片的两个暂存副本均应清理');
+    } finally { globalThis.fetch = originalFetch; }
+
+    // Pasting into another note while staging is busy must not fail silently.
+    pauseStage = true;
+    dispatchPaste({ items: [{ kind: 'file', type: pngFile.type, getAsFile: () => pngFile }], files: [pngFile], getData: () => '' });
+    await waitForPaste(() => stagePaused, '第一张图片应进入暂存');
+    note1Item.click(); await vue.nextTick(); await vue.nextTick();
+    dispatchPaste({ items: [{ kind: 'file', type: pngFile.type, getAsFile: () => pngFile }], files: [pngFile], getData: () => '' });
+    assert.ok(store.toasts.some((toast) => toast.message.includes('正在保存，请完成后重新粘贴')));
+    releaseStage();
+    await waitForPaste(() => savedMedia.length === beforeRemoteAssets + 2, '第一张图片应继续完成保存');
+    note2Item.click(); await vue.nextTick(); await vue.nextTick();
+    await waitForPaste(() => [...target.querySelectorAll('button')].some((button) => button.textContent.includes('插入内容')),
+      '切换后原笔记应保留待插入内容');
+    [...target.querySelectorAll('button')].find((button) => button.textContent.includes('插入内容')).click();
+    await waitForPaste(() => cleanupCalls.length === 6, '原笔记成功插入后应清理暂存');
+
+    // A skipped tombstone must leave this paste's stage file available for recovery.
+    rejectMediaClear = true;
+    const savedBeforeFailure = savedMedia.length;
+    dispatchPaste({ items: [{ kind: 'file', type: pngFile.type, getAsFile: () => pngFile }], files: [pngFile], getData: () => '' });
+    await waitForPaste(() => savedMedia.length === savedBeforeFailure + 1 && canvas().querySelectorAll('img').length >= 6,
+      '清除草稿被拒时图片正文仍应保存');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(cleanupCalls.length, 6, '草稿清除未获确认不得清理暂存');
+    const scope = require('node:crypto').createHash('sha256').update('notes-image-tests').digest('hex').slice(0, 24);
+    assert.ok(fs.readdirSync(path.join(home, 'drafts', 'media-staging', scope)).length > 0);
   } finally {
     try {
       app?.unmount();
@@ -306,7 +403,9 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       /* preserve original assertion */
     }
     if (store) await store.flushPendingPersistence();
+    store?.$dispose();
     if (server) await server.close();
+    db?.close();
     await browser.happyDOM.close();
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

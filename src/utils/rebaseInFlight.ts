@@ -15,7 +15,6 @@ const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }
   notes: { prefix: 'NOTE', padWidth: 3 },
   milestones: { prefix: 'MS', padWidth: 3 },
   risks: { prefix: 'RSK', padWidth: 3 },
-  mentionTodos: { prefix: 'MTD', padWidth: 3 },
 };
 
 function remapStr(val: unknown, map: Record<string, string> | undefined): unknown {
@@ -89,7 +88,7 @@ function applyRefRemapsToPayload(
   if (personMap) {
     const fields: Record<string, string[]> = {
       workItems: ['title', 'titleMentionText', 'summary', 'activities'], meetings: ['title', 'notesHtml', 'transcriptSnippet', 'candidates'],
-      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], mentionTodos: ['text'], worklogs: ['note'], signals: ['raw'],
+      notes: ['contentHtml'], reportSnapshots: ['reportContentHtml'], risks: ['mitigation'], worklogs: ['note'], signals: ['raw'],
     };
     for (const [collection, names] of Object.entries(fields)) {
       if (!Array.isArray(payload[collection])) continue;
@@ -285,36 +284,6 @@ function applyRefRemapsToPayload(
     }
   }
 
-  if (Array.isArray(payload.mentionTodos)) {
-    for (const mt of payload.mentionTodos as Array<Record<string, unknown>>) {
-      if (!shouldTouch('mentionTodos', mt)) continue;
-      mt.personId = remapStr(mt.personId, personMap);
-      mt.projectId = remapStr(mt.projectId, projMap);
-      if (typeof mt.targetItemId === 'string') {
-        mt.targetItemId = remapStr(mt.targetItemId, itemMap);
-      }
-      if (typeof mt.meetingId === 'string') {
-        mt.meetingId = remapStr(mt.meetingId, meetingMap);
-      }
-      if (meetingCandidateMap && mt.sourceKind === 'meeting' && typeof mt.meetingId === 'string' && typeof mt.sourceRefId === 'string') {
-        const prefix = mt.sourceRefId.startsWith('cand:') ? 'cand:' : '';
-        const candidateId = prefix ? mt.sourceRefId.slice(prefix.length) : mt.sourceRefId;
-        const remapped = meetingCandidateMap[`${mt.meetingId}|${candidateId}`];
-        if (remapped) mt.sourceRefId = `${prefix}${remapped}`;
-      }
-      if (typeof mt.sourceRefId === 'string') {
-        if (mt.sourceKind === 'item_body') {
-          mt.sourceRefId = remapStr(mt.sourceRefId, itemMap);
-        } else if (mt.sourceKind === 'meeting') {
-          mt.sourceRefId = remapStr(mt.sourceRefId, meetingMap);
-        } else if (mt.sourceKind === 'note') {
-          mt.sourceRefId = remapStr(mt.sourceRefId, remaps.notes);
-        } else if (mt.sourceKind === 'risk') {
-          mt.sourceRefId = remapStr(mt.sourceRefId, remaps.risks);
-        }
-      }
-    }
-  }
 }
 
 /** Only reports created after the common base can refer to the new desktop IDs. */

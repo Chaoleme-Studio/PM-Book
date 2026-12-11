@@ -68,11 +68,7 @@ function installmentPaidAmount(ins: PaymentInstallment): number {
 }
 
 function batchTotalAttachmentCount(ins: PaymentInstallment): number {
-  return (
-    (ins.attachments?.length ?? 0) +
-    (ins.invoiceFiles?.length ?? 0) +
-    (ins.receipts?.length ?? 0)
-  );
+  return ins.attachments?.length ?? 0;
 }
 
 function getBatchAttCategory(batchId: string): AttachmentCategory {
@@ -198,23 +194,6 @@ function confirmRemoveInstallmentAttachment(
   });
 }
 
-function confirmRemoveLegacyInvoice(
-  batch: PaymentInstallment,
-  idx: number,
-  fileLabel: string
-): void {
-  const contractId = currentContract.value.id;
-  store.openConfirmDialog({
-    title: '确认移除发票关联',
-    message: `确定要移除批次「${batch.name}」中的发票记录「${fileLabel}」吗？`,
-    confirmText: '确认移除',
-    danger: true,
-    onConfirm: () => {
-      store.removeInvoiceFileFromInstallment(contractId, batch.id, idx);
-    },
-  });
-}
-
 function submitAddMaterial(batchId: string, kind: 'condition' | 'apply' | 'extra'): void {
   const ct = currentContract.value;
   const map =
@@ -260,23 +239,6 @@ function submitManualBatchAttachment(batchId: string): void {
     category: getBatchAttCategory(batchId),
   });
   batchAttDrafts.value[batchId] = '';
-}
-
-function confirmRemoveLegacyReceipt(
-  batch: PaymentInstallment,
-  idx: number,
-  label: string
-): void {
-  const contractId = currentContract.value.id;
-  store.openConfirmDialog({
-    title: '确认移除回单记录',
-    message: `确定要移除批次「${batch.name}」中的回单记录「${label}」吗？`,
-    confirmText: '确认移除',
-    danger: true,
-    onConfirm: () => {
-      store.removeInstallmentReceipt(contractId, batch.id, idx);
-    },
-  });
 }
 
 function openPaymentForm(batchId: string): void {
@@ -897,70 +859,6 @@ function submitPaymentRecord(batchId: string): void {
                 title="移除该材料关联"
                 aria-label="移除该材料关联"
                 @click="confirmRemoveInstallmentAttachment(pay, att)"
-              >
-                <X :size="11" />
-              </button>
-            </div>
-
-            <!-- Legacy Invoice Files (Seamless Display & Delete) -->
-            <div
-              v-for="(inv, invIdx) in pay.invoiceFiles ?? []"
-              :key="`legacy-inv-${invIdx}`"
-              class="source-row zone-source-row"
-            >
-              <span class="pill accent">发票</span>
-              <span
-                class="mono zone-att-name"
-                :title="inv"
-              >
-                {{ inv }}
-              </span>
-              <button
-                type="button"
-                class="row-icon-btn danger mini-row-icon"
-                title="移除该发票关联"
-                aria-label="移除该发票关联"
-                @click="confirmRemoveLegacyInvoice(pay, invIdx, inv)"
-              >
-                <X :size="11" />
-              </button>
-            </div>
-
-            <!-- Legacy Bank Receipts (Seamless Display, Verify & Delete) -->
-            <div
-              v-for="(v, vIdx) in pay.receipts"
-              :key="`legacy-rec-${vIdx}`"
-              class="source-row zone-source-row zone-source-row--receipt"
-              :class="{ 'is-verified': v.verified }"
-            >
-              <input
-                type="checkbox"
-                class="zone-source-check zone-source-check--top"
-                :checked="v.verified"
-                @change="store.toggleInstallmentReceipt(currentContract.id, pay.id, vIdx)"
-              />
-              <div class="zone-receipt-body">
-                <div class="zone-receipt-head">
-                  <span class="pill ok">银行回单</span>
-                  <span
-                    class="zone-receipt-title"
-                    :class="{ 'is-verified': v.verified }"
-                    :title="v.name"
-                  >
-                    {{ v.name }}
-                  </span>
-                </div>
-                <div class="mono tabular zone-receipt-meta">
-                  剩余应{{ isPayable ? '付' : '收' }}：¥{{ v.remaining.toLocaleString() }} ·
-                  {{ v.verified ? '已核验' : '待核验' }}
-                </div>
-              </div>
-              <button
-                type="button"
-                class="row-icon-btn danger mini-row-icon"
-                title="移除该回单记录"
-                aria-label="移除该回单记录"
-                @click="confirmRemoveLegacyReceipt(pay, vIdx, v.name)"
               >
                 <X :size="11" />
               </button>

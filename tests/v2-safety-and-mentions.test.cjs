@@ -270,7 +270,7 @@ test('concurrent person ID collisions remap explicit mentions in notes and their
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-mention-remap-'));
   const db = openDatabase(path.join(dir, 'pmbook.db'));
   try {
-    writeWorkspaceToDb(db, { projects: [], people: [{ id: 'U-ME', name: '我' }], notes: [], signals: [], mentionTodos: [] });
+    writeWorkspaceToDb(db, { projects: [], people: [{ id: 'U-ME', name: '我' }], notes: [], signals: [] });
     const base = readWorkspaceFromDb(db);
     const unidentified = structuredClone(base);
     delete unidentified.workspaceUid;
@@ -283,23 +283,16 @@ test('concurrent person ID collisions remap explicit mentions in notes and their
     second.people.push({ id: 'U-01', name: '张三', short: '张' });
     second.notes.push({ id: 'NOTE-001', title: '笔记', projectId: '', tags: [], contentHtml: '<p><span class="pm-mention" data-person-id="U-01">@张三(U-01)</span></p>', pinned: false, createdAt: '', updatedAt: '' });
     second.workItems.push({ id: 'WI-001', projectId: '', title: '请 @张三 核实', titleMentionText: '请 @张三(U-01) 核实', summary: '', activities: [], relatedProjectIds: [] });
-    second.mentionTodos.push({ id: 'MTD-001', personId: 'U-01', projectId: '', sourceKind: 'note', sourceRefId: 'NOTE-001', text: '@张三(U-01)', status: 'pending', createdAt: '2026-12-08' });
     second.signals.push({ id: 'SIG-001', projectId: '', raw: '@张三(U-01) 复核', mentions: ['U-01'], sourceHint: '', aiSuggestion: '', createdAt: '' });
-    second.mentionTodos.push({ id: 'MTD-002', personId: 'U-01', projectId: '', sourceKind: 'signal', sourceRefId: 'SIG-001', text: '@张三(U-01) 复核', status: 'pending', createdAt: '2026-12-08' });
     const result = saveWorkspaceSafe(db, second, { baseRevision: base.revision, baseSnapshot: base });
     const newId = result.idRemaps.people['U-01'];
     assert.ok(newId);
     const stored = readWorkspaceFromDb(db);
-    assert.equal(stored.mentionTodos[0].personId, newId);
-    assert.match(stored.mentionTodos[0].text, new RegExp(`\\(${newId}\\)`));
     assert.ok(stored.notes[0].contentHtml.includes(`data-person-id="${newId}"`));
     assert.ok(stored.notes[0].contentHtml.includes(`@张三(${newId})`));
     assert.equal(stored.workItems[0].titleMentionText, `请 @张三(${newId}) 核实`);
     const remappedSignal = stored.signals.find((signal) => signal.raw.includes('复核'));
-    const remappedTodo = stored.mentionTodos.find((todo) => todo.sourceKind === 'signal');
     assert.notEqual(remappedSignal.id, 'SIG-001');
-    assert.equal(remappedTodo.sourceRefId, remappedSignal.id);
-    assert.equal(remappedTodo.personId, newId);
   } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -318,9 +311,9 @@ test('mention picker disambiguates identical names and milestone links survive S
     const { extractMentionedPersonIds } = await server.ssrLoadModule('/src/utils/v2Migration.ts');
     const { parseContractModuleRows } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
     const drafts = await server.ssrLoadModule('/src/utils/drafts.ts');
-    drafts.setActiveDraftNamespace('prod:old-generation', { legacyFallbackNamespace: null });
+    drafts.setActiveDraftNamespace('prod:old-generation');
     drafts.saveFormDraft('item-progress:WI-001', { text: '旧草稿' });
-    drafts.setActiveDraftNamespace('prod:new-generation', { legacyFallbackNamespace: null });
+    drafts.setActiveDraftNamespace('prod:new-generation');
     assert.equal(drafts.loadFormDraft('item-progress:WI-001'), null);
     const people = [{ id: 'U-01', name: '张三', short: '张', dept: '一组' }, { id: 'U-02', name: '张三', short: '张', dept: '二组' }];
     const token = mentionToken(people[1]);
@@ -359,15 +352,9 @@ test('mention picker disambiguates identical names and milestone links survive S
     assert.equal(namedTitle.titleMentionText, `请 ${selectedToken} 补充标题`);
     store.addSignal(`请 ${selectedToken} 和 ${mentionToken(first)} 核实`, project.id, []);
     const signal = store.signals[0];
-    const historical = { id: 'MTD-OLD', personId: second.id, projectId: project.id, sourceKind: 'signal', sourceRefId: signal.id,
-      text: signal.raw, status: 'done', createdAt: '2026-12-01' };
-    store.mentionTodos.push(historical);
     const fromSignal = store.convertSignalToWorkItem(signal.id);
     assert.equal(fromSignal.ownerId, 'U-ME');
     assert.deepEqual([...fromSignal.participantIds].sort(), [first.id, second.id].sort());
-    assert.equal(historical.status, 'done');
-    assert.equal(historical.targetItemId, fromSignal.id);
-    assert.equal(historical.sourceKind, 'signal');
     store.addSignal(`再请 ${selectedToken} 处理`, project.id, []);
     assert.equal(store.appendSignalToExistingItem(store.signals[0].id, fromSignal.id), true);
     const note = store.createNote({ projectId: project.id, contentHtml: `<p>请 <span class="pm-mention" data-person-id="${second.id}">@张三</span> 核实</p>` });
@@ -382,7 +369,6 @@ test('mention picker disambiguates identical names and milestone links survive S
     store.confirmMeetingCandidate(meeting.id, meeting.candidates[0].id);
     const meetingTask = store.workItems.find((item) => item.id === meeting.candidates[0].targetItemId);
     assert.deepEqual([...meetingTask.participantIds].sort(), [wang.id, zhang.id].sort());
-    assert.equal(store.mentionTodos.filter((todo) => todo.meetingId === meeting.id).length, 0);
     const separateMeeting = store.createMeeting({ projectId: project.id, title: '分别核实', notes: '请 @王翔 核实数据，今天完成' });
     store.addMeetingCandidate(separateMeeting.id, wang.id, '请 @王翔 核实数据');
     store.confirmMeetingCandidate(separateMeeting.id, separateMeeting.candidates[0].id);
@@ -406,7 +392,7 @@ test('mention picker disambiguates identical names and milestone links survive S
     assert.equal(JSON.stringify(another.modules), beforeMerge);
     const dbPath = path.join(dir, 'pmbook.db');
     const db = openDatabase(dbPath);
-    writeWorkspaceToDb(db, { projects: store.projects, contracts: store.contracts, milestones: store.milestones, people: store.people, workItems: store.workItems, mentionTodos: store.mentionTodos });
+    writeWorkspaceToDb(db, { projects: store.projects, contracts: store.contracts, milestones: store.milestones, people: store.people, workItems: store.workItems });
     assert.equal(readWorkspaceFromDb(db).milestones.find((ms) => ms.id === milestone.id).contractModuleId, module.id);
     db.close();
     execFileSync(process.execPath, [cliScript, 'items', 'update', '--data', dbPath, '--id', namedTitle.id, '--due', '2027-01-22', '--json'], { encoding: 'utf8' });
@@ -435,11 +421,10 @@ test('mention picker disambiguates identical names and milestone links survive S
       const saved = readWorkspaceFromDb(verifyCli);
       assert.ok(saved.notes.some((entry) => entry.id === cliNote.id && entry.contentHtml.includes(second.id)));
       assert.ok(saved.risks.some((entry) => entry.id === cliRisk.id && entry.mitigation.includes(second.id)));
-      assert.equal(saved.mentionTodos.length, 1, 'only historical todo remains');
     } finally { verifyCli.close(); }
     execFileSync(process.execPath, [cliScript, 'risks', 'update', '--data', dbPath, '--id', cliRisk.id, '--mitigation', '已改为其他措施', '--json'], { encoding: 'utf8' });
     const verifyRemoved = openDatabase(dbPath);
-    try { assert.equal(readWorkspaceFromDb(verifyRemoved).mentionTodos.length, 1); }
+    try { assert.ok(readWorkspaceFromDb(verifyRemoved).risks.some((entry) => entry.id === cliRisk.id && entry.mitigation === '已改为其他措施')); }
     finally { verifyRemoved.close(); }
     store.deleteContractModule(contract.id, module.id);
     assert.equal(milestone.contractModuleId, '');
@@ -504,7 +489,7 @@ test('concurrent workspace saves merge added participants and honor a base parti
   }
 });
 
-test('legacy mentions backfill once through the identity-checked SQLite save and preserve manual removals', async () => {
+test('persisted participants survive workspace reload and manual removal', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-legacy-mentions-'));
   const dbPath = path.join(dir, 'pmbook.db');
   const db = openDatabase(dbPath);
@@ -519,12 +504,8 @@ test('legacy mentions backfill once through the identity-checked SQLite save and
     writeWorkspaceToDb(db, {
       projects: [], people: [{ id: 'U-ME', name: '我' }, { id: 'U-01', name: '张三' }, { id: 'U-02', name: '张三' }, { id: 'U-03', name: '李四' }],
       workItems: [
-        { id: 'WI-001', projectId: '', type: '任务', status: '进行中', title: '请 @张三(U-02) 校对', ownerId: 'U-ME', participantIds: [], summary: '', activities: [{ text: '推进', mentions: ['U-03'] }], actions: [], sources: [], fileIds: [] },
+        { id: 'WI-001', projectId: '', type: '任务', status: '进行中', title: '请 @张三(U-02) 校对', ownerId: 'U-ME', participantIds: ['U-01', 'U-02', 'U-03'], summary: '', activities: [{ text: '推进', mentions: ['U-03'] }], actions: [], sources: [], fileIds: [] },
         { id: 'WI-002', projectId: '', type: '任务', status: '进行中', title: '请 @张三 复核', ownerId: 'U-ME', participantIds: [], summary: '', activities: [], actions: [], sources: [], fileIds: [] },
-      ],
-      mentionTodos: [
-        { id: 'MTD-001', personId: 'U-01', projectId: '', sourceKind: 'meeting', sourceRefId: 'old', targetItemId: 'WI-001', text: '已处理', status: 'done', createdAt: '2026-12-01' },
-        { id: 'MTD-002', personId: 'U-03', projectId: '', sourceKind: 'meeting', sourceRefId: 'unknown', text: '尚未关联任务', status: 'pending', createdAt: '2026-12-01' },
       ],
     });
     globalThis.window = { localStorage: globalThis.localStorage, desktop: {
@@ -541,15 +522,12 @@ test('legacy mentions backfill once through the identity-checked SQLite save and
     assert.deepEqual([...saved.workItems.find((item) => item.id === 'WI-001').participantIds].sort(), ['U-01', 'U-02', 'U-03']);
     assert.deepEqual(saved.workItems.find((item) => item.id === 'WI-002').participantIds, []);
     assert.equal(saved.workItems.find((item) => item.id === 'WI-001').ownerId, 'U-ME');
-    assert.equal(saved.mentionTodos.find((todo) => todo.id === 'MTD-001').status, 'done');
-    assert.equal(saved.mentionTodos.length, 2);
     store.toggleWorkItemParticipant('WI-001', 'U-01');
     assert.equal(await store.flushPendingPersistence(), true);
     assert.equal(await store.hydrate(), true);
     assert.equal(await store.flushPendingPersistence(), true);
     saved = readWorkspaceFromDb(db);
     assert.deepEqual([...saved.workItems.find((item) => item.id === 'WI-001').participantIds].sort(), ['U-02', 'U-03']);
-    assert.equal(saved.mentionTodos.find((todo) => todo.id === 'MTD-001').status, 'done');
   } finally {
     if (server) await server.close();
     db.close();

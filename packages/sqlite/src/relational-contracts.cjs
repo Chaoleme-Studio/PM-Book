@@ -51,11 +51,6 @@ CREATE TABLE installment_materials (
   position INTEGER NOT NULL CHECK(position >= 0), name TEXT, ready INTEGER CHECK(ready IN (0,1)), PRIMARY KEY(contract_id,installment_position,kind,position),
   FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
 );
-CREATE TABLE installment_invoice_files (
-  contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), position INTEGER NOT NULL CHECK(position >= 0), label TEXT NOT NULL,
-  PRIMARY KEY(contract_id,installment_position,position),
-  FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
-);
 CREATE TABLE contract_attachments (
   contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK(position >= 0),
   attachment_id TEXT, name TEXT, category TEXT, path TEXT, verified INTEGER CHECK(verified IN (0,1)), added_at TEXT, PRIMARY KEY(contract_id,position)
@@ -71,11 +66,7 @@ CREATE TABLE installment_payments (
   date TEXT, amount REAL, channel TEXT, note TEXT, PRIMARY KEY(contract_id,installment_position,position),
   FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
 );
-CREATE TABLE installment_receipts (
-  contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), position INTEGER NOT NULL CHECK(position >= 0),
-  name TEXT, verified INTEGER CHECK(verified IN (0,1)), remaining REAL, PRIMARY KEY(contract_id,installment_position,position),
-  FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
-);`;
+`;
 
 const contractIndexesDDL = `
 CREATE INDEX IF NOT EXISTS idx_contracts_project ON contracts(project_id,sort_order);
@@ -94,11 +85,9 @@ const definitions = [
   ['contract_installments', ['contract_id', 'position'], { contract_id: 'text', position: 'int', installment_id: 'text', name: 'text', team_name: 'text', amount: 'real', status: 'text' }],
   ['installment_conditions', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', text: 'text', met: 'int' }],
   ['installment_materials', ['contract_id', 'installment_position', 'kind', 'position'], { contract_id: 'text', installment_position: 'int', kind: 'text', position: 'int', name: 'text', ready: 'int' }],
-  ['installment_invoice_files', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', label: 'text' }],
   ['contract_attachments', ['contract_id', 'position'], { contract_id: 'text', position: 'int', attachment_id: 'text', name: 'text', category: 'text', path: 'text', verified: 'int', added_at: 'text' }],
   ['installment_attachments', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', attachment_id: 'text', name: 'text', category: 'text', path: 'text', verified: 'int', added_at: 'text' }],
   ['installment_payments', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', date: 'text', amount: 'real', channel: 'text', note: 'text' }],
-  ['installment_receipts', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', name: 'text', verified: 'int', remaining: 'real' }],
 ].map(([name, keys, fields]) => {
   const columns = Object.fromEntries(Object.entries(fields).map(([key, type]) => [key,
     name === 'contracts' && key === 'sort_order' ? zeroDefaultInteger(key)
@@ -123,7 +112,7 @@ const teamAllowed = new Set(['id', 'name', 'leadId', 'memberIds', 'scope']);
 const attachmentAllowed = new Set(Object.keys(attachmentFields));
 const installmentAllowed = new Set([
   'id', 'name', 'teamName', 'amount', 'status', 'conditions',
-  'applyMaterials', 'extraMaterials', 'invoiceFiles', 'attachments', 'payments', 'receipts',
+  'applyMaterials', 'extraMaterials', 'attachments', 'payments',
 ]);
 
 function contractTableState(connection) {
@@ -243,18 +232,11 @@ function validateContract(contract, id) {
         checkBoolean(m, ['ready'], label);
       }
     }
-    for (const file of list(installment.invoiceFiles, `${label}发票`)) checkScalar(file, 'string', `${label}发票`);
     for (const att of list(installment.attachments, `${label}附件`)) validateAttachment(att, `${label}附件`);
     for (const pay of list(installment.payments, `${label}流水`)) {
       checkObject(pay, new Set(['date', 'amount', 'channel', 'note']), `${label}流水`);
       checkStrings(pay, ['date', 'channel', 'note'], label);
       checkNumbers(pay, ['amount'], label);
-    }
-    for (const receipt of list(installment.receipts, `${label}回单`)) {
-      checkObject(receipt, new Set(['name', 'verified', 'remaining']), `${label}回单`);
-      checkStrings(receipt, ['name'], label);
-      checkBoolean(receipt, ['verified'], label);
-      checkNumbers(receipt, ['remaining'], label);
     }
   }
   return contract;
@@ -308,12 +290,9 @@ function canonicalContract(contract) {
     entry.applyMaterials = list(installment.applyMaterials, '付款申请材料').map((material) => fromScalars(projectScalars(material, { name: 'name', ready: 'ready' }), { name: 'name', ready: 'ready' }, ['ready']));
     const extra = list(installment.extraMaterials, '额外材料').map((material) => fromScalars(projectScalars(material, { name: 'name', ready: 'ready' }), { name: 'name', ready: 'ready' }, ['ready']));
     if (extra.length) entry.extraMaterials = extra;
-    const invoice = list(installment.invoiceFiles, '发票文件').slice();
-    if (invoice.length) entry.invoiceFiles = invoice;
     const batchAttachments = list(installment.attachments, '批次附件').map((att) => fromScalars(projectScalars(att, attachmentFields), attachmentFields, ['verified']));
     if (batchAttachments.length) entry.attachments = batchAttachments;
     entry.payments = list(installment.payments, '收付款流水').map((payment) => fromScalars(projectScalars(payment, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }), { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
-    entry.receipts = list(installment.receipts, '回单').map((receipt) => fromScalars(projectScalars(receipt, { name: 'name', verified: 'verified', remaining: 'remaining' }), { name: 'name', verified: 'verified', remaining: 'remaining' }, ['verified']));
     return entry;
   });
   return result;
@@ -348,10 +327,8 @@ function contractRows(contract, sortOrder) {
     for (const [key, kind] of [['applyMaterials', 'apply'], ['extraMaterials', 'extra']]) {
       list(ins[key], '付款材料').forEach((entry, index) => grouped.installment_materials.push({ contract_id: id, installment_position: position, kind, position: index, ...projectScalars(entry, { name: 'name', ready: 'ready' }) }));
     }
-    list(ins.invoiceFiles, '发票').forEach((entry, index) => grouped.installment_invoice_files.push({ contract_id: id, installment_position: position, position: index, label: entry }));
     list(ins.attachments, '批次附件').forEach((entry, index) => grouped.installment_attachments.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, attachmentFields) }));
     list(ins.payments, '流水').forEach((entry, index) => grouped.installment_payments.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }) }));
-    list(ins.receipts, '回单').forEach((entry, index) => grouped.installment_receipts.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { name: 'name', verified: 'verified', remaining: 'remaining' }) }));
   });
   return grouped;
 }
@@ -376,11 +353,9 @@ function decodeContracts(rows) {
   const installments = groupRows(rows.contract_installments, ['contract_id']);
   const conditions = groupRows(rows.installment_conditions, ['contract_id', 'installment_position']);
   const materials = groupRows(rows.installment_materials, ['contract_id', 'installment_position', 'kind']);
-  const invoices = groupRows(rows.installment_invoice_files, ['contract_id', 'installment_position']);
   const contractAtts = groupRows(rows.contract_attachments, ['contract_id']);
   const batchAtts = groupRows(rows.installment_attachments, ['contract_id', 'installment_position']);
   const payments = groupRows(rows.installment_payments, ['contract_id', 'installment_position']);
-  const receipts = groupRows(rows.installment_receipts, ['contract_id', 'installment_position']);
   return rows.contracts.sort((a, b) => a.sort_order - b.sort_order).map((row) => {
     const id = row.id;
     const contract = { id, ...fromScalars(row, mainFields) };
@@ -414,12 +389,9 @@ function decodeContracts(rows) {
       entry.applyMaterials = materials(id, ip, 'apply').map((m) => fromScalars(m, { name: 'name', ready: 'ready' }, ['ready']));
       const extra = materials(id, ip, 'extra').map((m) => fromScalars(m, { name: 'name', ready: 'ready' }, ['ready']));
       if (extra.length) entry.extraMaterials = extra;
-      const invoice = invoices(id, ip).map((e) => e.label);
-      if (invoice.length) entry.invoiceFiles = invoice;
       const attachments = batchAtts(id, ip).map((e) => fromScalars(e, attachmentFields, ['verified']));
       if (attachments.length) entry.attachments = attachments;
       entry.payments = payments(id, ip).map((pay) => fromScalars(pay, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
-      entry.receipts = receipts(id, ip).map((rec) => fromScalars(rec, { name: 'name', verified: 'verified', remaining: 'remaining' }, ['verified']));
       return entry;
     });
     return contract;
@@ -513,6 +485,8 @@ function deleteContract(connection, id) {
 }
 
 module.exports = {
+  contractTable: byName.contracts.table,
+  contractModulesTable: byName.contract_modules.table,
   contractsDDL,
   contractRelationsDDL,
   contractIndexesDDL,

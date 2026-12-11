@@ -37,10 +37,12 @@ function fixture(id = 'CT-1') {
       conditions: [{ text: '验收', met: false }, { text: '签字', met: true }],
       applyMaterials: [{ name: '申请单', ready: true }],
       extraMaterials: [{ name: '材料', ready: false }],
-      invoiceFiles: ['一.xlsx', '二.pdf'],
-      attachments: [{ id: 'BA-1', name: '凭证', category: '其他材料', path: '/tmp/only-a-string', verified: true }],
+      attachments: [
+        { id: 'BA-1', name: '凭证', category: '其他材料', path: '/tmp/only-a-string', verified: true },
+        { id: 'INV-1', name: '发票.pdf', category: '发票', path: '/tmp/invoice.pdf', verified: false },
+        { id: 'REC-1', name: '回单.pdf', category: '银行回单', path: '/tmp/receipt.pdf', verified: true },
+      ],
       payments: [{ date: '2026-12-01', amount: 0.1, channel: '银行', note: '首期' }, { date: '2026-12-02', amount: 100.005, channel: '银行', note: '次期' }],
-      receipts: [{ name: '回单', verified: false, remaining: 0.3333333333333333 }],
     }],
   };
 }
@@ -152,7 +154,7 @@ test('deleting a module and promoting its child preserves the original child and
   }
 });
 
-test('large module trees and invoice lists avoid SQLite batch parameter limits', { timeout: 120000 }, () => {
+test('large module trees and attachment lists avoid SQLite batch parameter limits', { timeout: 120000 }, () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec('PRAGMA foreign_keys=ON');
@@ -167,13 +169,13 @@ test('large module trees and invoice lists avoid SQLite batch parameter limits',
       name: `层级${index}`,
       scope: 'in',
     }));
-    c.installments[0].invoiceFiles = Array.from({ length: 12000 }, (_, index) => `票据-${index}.pdf`);
+    c.installments[0].attachments = Array.from({ length: 12000 }, (_, index) => ({ id: `A-${index}`, name: `票据-${index}.pdf` }));
     upsertContract(db, c, 0);
     const read = readContracts(db)[0];
     assert.equal(read.modules.length, 1100);
     assert.equal(read.modules[1099].parentId, 'MOD-1098');
-    assert.equal(read.installments[0].invoiceFiles.length, 12000);
-    assert.equal(read.installments[0].invoiceFiles[11999], '票据-11999.pdf');
+    assert.equal(read.installments[0].attachments.length, 12000);
+    assert.equal(read.installments[0].attachments[11999].name, '票据-11999.pdf');
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
   } finally {
     db.close();

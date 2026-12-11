@@ -22,8 +22,11 @@ import ancillaryRepository from '../packages/sqlite/src/relational-ancillary.cjs
 import worklogsRepository from '../packages/sqlite/src/worklogs.cjs';
 import worklogValidation from '../packages/sqlite/src/worklog-validation.cjs';
 import schemaOpen from '../packages/sqlite/src/schema-open.cjs';
+import schemaMigration from '../packages/sqlite/src/migrations.cjs';
 import searchFtsModule from '../packages/sqlite/src/search-fts.cjs';
+import searchReadModule from '../packages/sqlite/src/search-read.cjs';
 import analyticsQueriesModule from '../packages/sqlite/src/analytics-queries.cjs';
+import analyticsAttributionModule from '../packages/sqlite/src/analytics-attribution.cjs';
 import {
   validateWorkItemParent,
   flattenHierarchyTree,
@@ -33,6 +36,7 @@ import {
   computeExpectedWorkItemRelativeDir,
 } from '../packages/core/src/hierarchyRollup.ts';
 import { meetingOccurrences, meetingWorklogDate } from '../packages/core/src/meetingSchedule.ts';
+import { isMeetingCandidateUnresolved, meetingBelongsToProject } from '../packages/core/src/meetingItemLinks.ts';
 import { getRecurringTaskOccurrences } from '../packages/core/src/recurringTasks.ts';
 import { todayLocalStr, getWeekRange, isDateInWeek } from '../packages/core/src/week.ts';
 import { getEffectiveStaleDays, isPlannedWorklog as isPlannedEntry } from '../packages/core/src/itemActivity.ts';
@@ -49,14 +53,14 @@ import {
   normalizeCliWorkItemV2 as normalizeWorkItemV2,
   normalizeContractV2,
   extractCliMentionedPersonIds as extractMentionedPersonIds,
-  syncItemMentionParticipants,
 } from '../packages/core/src/v2Migration.ts';
 
 const { workItemDeletionPreview, deleteWorkItemFromWorkspace } = deletionHelpers;
 const { readPeople, upsertPerson, deletePerson } = peopleRepository;
-const { readWorklogs, queryWorklogs, upsertWorklog, deleteWorklog } = worklogsRepository;
+const { readWorklogs, queryWorklogs, queryAnalyticsWorklogs, upsertWorklog, deleteWorklog } = worklogsRepository;
 const { assertWorklogChangeInTransaction } = worklogValidation;
-const { beginWriteWithSchemaBackup } = schemaOpen;
+const { beginWorkspaceWrite } = schemaOpen;
+const { assertWorkspaceSchema } = schemaMigration;
 const { readProjects, upsertProject, deleteProject } = projectsRepository;
 const { readWorkItems, queryWorkItems, upsertWorkItem, deleteWorkItem } = workItemsRepository;
 const { readMeetings, upsertMeeting, deleteMeeting } = meetingsRepository;
@@ -65,7 +69,9 @@ const { readMilestones, upsertMilestone, deleteMilestone } = milestonesRepositor
 const { readContracts, upsertContract, deleteContract } = contractsRepository;
 const { ancillaryCreateDDL, readAncillary, upsertAncillary, deleteAncillary } = ancillaryRepository;
 const { syncWorkspaceFts, searchWorkspaceFts } = searchFtsModule;
+const { readSearchMatches } = searchReadModule;
 const { queryWorkspaceAnalytics } = analyticsQueriesModule;
+const { loadAttributionContext, loadAnalyticsNames } = analyticsAttributionModule;
 
 const DB_FILENAME = 'pmbook.db';
 const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
@@ -81,7 +87,6 @@ const PM_LIFECYCLE_FOLDERS = [
 ];
 const VALID_CANONICAL_WORK_ITEM_TYPES = ['需求', '任务'];
 const VALID_CONTRACT_SCOPES = ['in', 'out'];
-const VALID_TODO_STATUSES = ['pending', 'done', 'all'];
 const VALID_LEVELS = ['高', '中', '低'];
 const VALID_WORK_ITEM_STATUSES = ['待梳理', '待确认', '未开始', '进行中', '待反馈', '已阻塞', '已搁置', '已完成', '已终止'];
 const VALID_MILESTONE_STATUSES = ['未开始', '进行中', '已完成', '已延期'];
@@ -270,21 +275,17 @@ function readCliHomeSettingsObject(resolvedHome) {
     closeToTray: true,
     dbDir: '',
   };
-  for (const name of ['config.json', 'settings.json']) {
-    const cfgPath = path.join(resolvedHome, name);
-    if (!fs.existsSync(cfgPath)) continue;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return {
-          ...defaults,
-          ...parsed,
-          dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir.trim() : '',
-        };
-      }
-    } catch {
-      // Fall through to next candidate or defaults
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(resolvedHome, 'config.json'), 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return {
+        ...defaults,
+        ...parsed,
+        dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir.trim() : '',
+      };
     }
+  } catch {
+    // The default configuration applies when config.json is unavailable.
   }
   return defaults;
 }
@@ -609,10 +610,9 @@ function inspectConfiguredDbDir(configFilePath, labelName) {
 }
 
 function formatUnavailableWarning(candidate) {
-  const cfgName = candidate.source.startsWith('config.json') ? 'config.json' : 'settings.json';
   return candidate.dirExists
-    ? `[pmbook] 错误：${candidate.appName} 在 ${cfgName} 中配置了自定义目录 ${candidate.configuredDir}，但其中未找到 ${DB_FILENAME}（已阻止自动新建空库或回退旧库；请确认挂载盘或显式传 --data）`
-    : `[pmbook] 错误：${candidate.appName} 在 ${cfgName} 中配置了自定义目录 ${candidate.configuredDir}，但该目录当前不存在或不可访问（已阻止静默回退到旧默认库）`;
+    ? `[pmbook] 错误：${candidate.appName} 在 config.json 中配置了自定义目录 ${candidate.configuredDir}，但其中未找到 ${DB_FILENAME}（已阻止自动新建空库；请确认挂载盘或显式传 --data）`
+    : `[pmbook] 错误：${candidate.appName} 在 config.json 中配置了自定义目录 ${candidate.configuredDir}，但该目录当前不存在或不可访问（已阻止静默回退到默认库）`;
 }
 
 function resolveTargetStore(explicitArg, { readOnly = false } = {}) {
@@ -653,12 +653,9 @@ function resolveTargetStore(explicitArg, { readOnly = false } = {}) {
     reconcilePendingDirMigrationCli(pmbookHome);
   }
 
-  // 3. Read ~/.pmbook/config.json (fallback to settings.json if config.json missing)
+  // 3. Read ~/.pmbook/config.json.
   const homeConfigPath = path.join(pmbookHome, 'config.json');
-  const homeSettingsPath = path.join(pmbookHome, 'settings.json');
-  const homeConfigured = fs.existsSync(homeConfigPath)
-    ? inspectConfiguredDbDir(homeConfigPath, 'PM Book (~/.pmbook)')
-    : inspectConfiguredDbDir(homeSettingsPath, 'PM Book (~/.pmbook)');
+  const homeConfigured = inspectConfiguredDbDir(homeConfigPath, 'PM Book (~/.pmbook)');
   if (homeConfigured) {
     return {
       dbPath: homeConfigured.dbPath,
@@ -779,14 +776,12 @@ function prepareCliMentionText(ctx, input) {
 function addMentionParticipants(item, ids) {
   if (!item || !ids.length) return;
   item.participantIds = [...new Set([...(item.participantIds || []), ...ids.filter(Boolean)])];
-  item.mentionParticipantsMigrated = true;
 }
 
 function syncCliMentionSource(data, { text, targetItemId }) {
   const item = (data.workItems || []).find((entry) => entry.id === targetItemId);
-  if (item) syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
   addMentionParticipants(item, extractMentionedPersonIds(text, data.people || []));
-  return { changed: [], deleted: [], item };
+  return { item };
 }
 
 function createEmptyData() {
@@ -805,7 +800,6 @@ function createEmptyData() {
     notes: [],
     milestones: [],
     risks: [],
-    mentionTodos: [],
     workspaceConfig: {
       folderTemplates: [...PM_LIFECYCLE_FOLDERS],
       rolePresets: ['项目经理', '项目负责人', '主管', '项目参与者', '技术顾问', '架构师', '产品经理', '交付经理', '测试负责人', '运维负责人', '业务对接人'],
@@ -981,8 +975,6 @@ function readSqliteContext(db, storePath) {
   const revision = Number(revRow?.value || '0') || 0;
   const wsUidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
   const workspaceUid = typeof wsUidRow?.value === 'string' ? wsUidRow.value.trim() : '';
-  const wsUidRotatedRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid_rotated'").get();
-  const workspaceUidRotated = wsUidRotatedRow?.value === '1';
 
   return {
     kind: 'sqlite',
@@ -993,7 +985,6 @@ function readSqliteContext(db, storePath) {
     needsInitSeed: false,
     data: {
       workspaceUid,
-      workspaceUidRotated,
       projects: existingTables.has('projects') ? readProjects(db) : [],
       people: existingTables.has('people') ? readPeople(db) : [],
       workItems: (existingTables.has('work_items') ? readWorkItems(db) : []).map(normalizeWorkItemV2),
@@ -1007,7 +998,6 @@ function readSqliteContext(db, storePath) {
       notes: readRows('notes'),
       milestones: existingTables.has('milestones') ? readMilestones(db) : [],
       risks: readRows('risks'),
-      mentionTodos: readRows('mention_todos'),
       workspaceConfig,
       theme: ui.theme === 'dark' ? 'dark' : 'light',
       tabs: Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : createEmptyData().tabs,
@@ -1017,6 +1007,29 @@ function readSqliteContext(db, storePath) {
       revision,
     },
   };
+}
+
+function analyticsDateBounds(range, today) {
+  if (range === 'all') return {};
+  const nextDay = (value) => {
+    const date = new Date(`${value}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + 1);
+    return date.toISOString().slice(0, 10);
+  };
+  if (range === 'day') return { startDate: today, endDate: today, before: nextDay(today) };
+  if (range === 'week') {
+    const week = getWeekRange(today);
+    return { startDate: week.start, endDate: week.end, before: nextDay(week.end) };
+  }
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  if (range === 'month') {
+    const before = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+    const endDate = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+    return { startDate: `${today.slice(0, 7)}-01`, endDate, before };
+  }
+  if (range === 'year') return { startDate: `${year}-01-01`, endDate: `${year}-12-31`, before: `${year + 1}-01-01` };
+  return {};
 }
 
 function readSqliteListContext(db, storePath, query) {
@@ -1030,6 +1043,27 @@ function readSqliteListContext(db, storePath, query) {
   if (initRow?.value !== '1') return empty;
 
   const isItems = query.kind === 'items';
+  let queryData;
+  let searchHits;
+  if (query.kind === 'analytics') {
+    const flags = query.filters;
+    const bounds = analyticsDateBounds(flags.range || 'week', todayLocalStr());
+    const logs = queryAnalyticsWorklogs(db, {
+      project: flags.project && flags.project !== 'all' ? flags.project : undefined,
+      person: query.personProvided && flags.person && flags.person !== 'all' ? flags.person : undefined,
+      from: bounds.startDate, before: bounds.before,
+    });
+    queryData = { worklogs: logs, ...loadAttributionContext(db, logs, { completeModules: true }),
+      ...loadAnalyticsNames(db, logs) };
+  } else if (query.kind === 'search') {
+    const projectId = query.filters.project || undefined;
+    searchHits = query.keyword ? searchWorkspaceFts(db, query.keyword, { projectId, limit: 200 }) : [];
+    queryData = query.keyword ? readSearchMatches(db, query.keyword, projectId, searchHits) : {};
+  } else {
+    queryData = isItems
+      ? { workItems: queryWorkItems(db, query.filters).map(normalizeWorkItemV2) }
+      : { worklogs: queryWorklogs(db, { project: query.filters.project, from: query.filters.from, to: query.filters.to }) };
+  }
 
   let ui = {};
   try {
@@ -1039,21 +1073,18 @@ function readSqliteListContext(db, storePath, query) {
   // Access theme first as the full reader does, including for malformed null UI.
   const theme = ui.theme === 'dark' ? 'dark' : 'light';
   const uidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
-  const rotatedRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid_rotated'").get();
   const revRow = db.prepare("SELECT value FROM meta WHERE key = 'revision'").get();
   return {
     ...empty,
     initialized: true,
+    ...(searchHits ? { searchHits } : {}),
     data: {
       ...empty.data,
       workspaceUid: typeof uidRow?.value === 'string' ? uidRow.value.trim() : '',
-      workspaceUidRotated: rotatedRow?.value === '1',
       revision: Number(revRow?.value || '0') || 0,
       theme,
       hoursPerDay: typeof ui.hoursPerDay === 'number' && ui.hoursPerDay > 0 ? ui.hoursPerDay : 8,
-      ...(isItems
-        ? { workItems: queryWorkItems(db, query.filters).map(normalizeWorkItemV2) }
-        : { worklogs: queryWorklogs(db, query.filters) }),
+      ...queryData,
     },
   };
 }
@@ -1075,6 +1106,7 @@ function loadStoreForCommand(storePath, isWriteCmd, readOnlyList = null, keepRea
     try {
       db.exec('BEGIN');
       try {
+        assertWorkspaceSchema(db);
         const ctx = (readOnlyList && readSqliteListContext(db, storePath, readOnlyList)) ||
           readSqliteContext(db, storePath);
         if (keepReadTransaction) {
@@ -1095,7 +1127,7 @@ function loadStoreForCommand(storePath, isWriteCmd, readOnlyList = null, keepRea
   }
 
   try {
-    beginWriteWithSchemaBackup(db, storePath, assertWritableWorkspace);
+    beginWorkspaceWrite(db, storePath, assertWritableWorkspace);
     const ctx = readSqliteContext(db, storePath);
     ctx.inTransaction = true;
     ctx.needsInitSeed = !ctx.initialized;
@@ -1119,7 +1151,6 @@ const SQLITE_TABLE_WRITERS = {
   report_snapshots: { defaultPosition: 'prepend' },
   meetings: { defaultPosition: 'prepend' },
   contracts: { defaultPosition: 'prepend' },
-  mention_todos: { defaultPosition: 'prepend' },
 };
 
 const FTS_INDEXED_TABLES = new Set([
@@ -1627,8 +1658,6 @@ function printHelp() {
   contracts list [--project P-001] [--json]    查询合同台账
   contracts modules --contract <CT-001> [--json]
                                                查看合同多级功能模块树
-  todos list [--person U-xx] [--status pending|done|all] [--json]
-                                               查询历史个人 @待办 清单
   milestones list [--project P-001] [--json]   查询里程碑与阶段节点
   risks list [--project P-001] [--json]        查询风险、问题与决策台账 (RAID)
   notes list [--project P-001] [--meeting MTG-001] [--item WI-001] [--json]  查询自由笔记
@@ -1657,7 +1686,6 @@ function printHelp() {
   items progress --id <WI-001> --text <进展说明> [--json]
                                                进展中的 @人员 会加入任务参与人
   items status --id <WI-001> --status <状态> [--reason <终止原因>] [--json]
-  todos done --id <MTD-001> [--json]          仅标记单条历史个人 @待办 为已完成（不改动他人待办及事项状态）
   milestones create --project <P-001> --title <标题> [--contract CT-001] [--module MOD-001] [--phase <阶段>] [--date YYYY-MM-DD] [--owner U-ME] [--deliverables <交付物>] [--note <备注>] [--json]
   milestones update --id <MS-001> [--contract CT-001|none] [--module MOD-001|none] [--title ...] [--status 未开始|进行中|已完成|已延期] [--date YYYY-MM-DD] [--phase ...] [--deliverables ...] [--note ...] [--json]
   risks create --project <P-001> --title <标题> [--kind 风险|问题|决策] [--level 高|中|低] [--probability 高|中|低] [--mitigation <应对措施>] [--owner U-ME] [--item WI-001] [--due YYYY-MM-DD] [--json]
@@ -1684,7 +1712,7 @@ function printHelp() {
 
 环境变量与默认库解析顺序:
   PMBOOK_DATA / PMBOOK_DB                      未传 --data 时优先读取环境变量指定的数据库路径；
-  PMBOOK_HOME / ~/.pmbook                      优先读取数据目录中 config.json（兼容 settings.json）里的 dbDir；
+  PMBOOK_HOME / ~/.pmbook                      优先读取数据目录中 config.json 里的 dbDir；
                                                未配置时使用该数据目录下的 pmbook.db`);
 }
 
@@ -1717,7 +1745,6 @@ function main() {
     'items progress',
     'items status',
     'items complete',
-    'todos done',
     'milestones create',
     'milestones update',
     'risks create',
@@ -1733,7 +1760,10 @@ function main() {
     'meetings update',
   ]);
   const readOnlyList = cmd === 'worklogs list' ? { kind: 'worklogs', filters: flags }
-    : cmd === 'items list' ? { kind: 'items', filters: flags } : null;
+    : cmd === 'items list' ? { kind: 'items', filters: flags }
+      : cmd === 'analytics summary' ? { kind: 'analytics', filters: flags, personProvided: provided.has('person') }
+        : cmd === 'search' ? { kind: 'search', filters: flags, keyword: (positional.slice(1).join(' ').trim() || flags.text || '').trim() }
+          : null;
   const target = resolveTargetStore(flags.data, { readOnly: Boolean(readOnlyList) });
   assertSqliteTarget(target.dbPath);
   if (target.warning) {
@@ -1892,18 +1922,15 @@ function main() {
       const children = assertOneOf(flags.children, ['keep', 'delete'], '--children');
       const worklogs = assertOneOf(flags.worklogs, ['keep', 'delete'], '--worklogs');
       if (!parseBooleanFlag(flags.confirm, '--confirm')) throw new Error('未确认删除');
-      const oldTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
       const oldNoteLinks = new Map((data.notes || []).map((entry) => [entry.id, JSON.stringify(entry.linkedItemIds || [])]));
       const result = deleteWorkItemFromWorkspace(data, flags.id, {
         deleteChildren: children === 'delete', deleteWorklogs: worklogs === 'delete',
       });
       Object.assign(data, result.data);
-      const remainingTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
       commitSqliteMutation(ctx, {
         projects: data.projects, work_items: data.workItems, worklogs: data.worklogs, files: data.files,
-        contracts: data.contracts, meetings: data.meetings, notes: (data.notes || []).filter((entry) => oldNoteLinks.get(entry.id) !== JSON.stringify(entry.linkedItemIds || [])), risks: data.risks, mention_todos: data.mentionTodos,
-        deletes: { work_items: result.deletedItemIds, worklogs: result.deletedWorklogIds,
-          mention_todos: [...oldTodoIds].filter((id) => !remainingTodoIds.has(id)) },
+        contracts: data.contracts, meetings: data.meetings, notes: (data.notes || []).filter((entry) => oldNoteLinks.get(entry.id) !== JSON.stringify(entry.linkedItemIds || [])), risks: data.risks,
+        deletes: { work_items: result.deletedItemIds, worklogs: result.deletedWorklogIds },
         sequences: [],
       });
       output({ ok: true, deletedItemIds: result.deletedItemIds, deletedWorklogIds: result.deletedWorklogIds,
@@ -2029,7 +2056,6 @@ function main() {
         priority,
         ownerId: provided.has('owner') ? flags.owner : 'U-ME',
         participantIds: [],
-        mentionParticipantsMigrated: true,
         assignments: [],
         raisedAt: today,
         raisedPrecision: 'day',
@@ -2067,7 +2093,6 @@ function main() {
       if (!flags.id || !String(flags.text || '').trim()) throw new Error('请提供 --id <WI-xxx> --text <进展内容>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
-      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
       if (!Array.isArray(item.activities)) item.activities = [];
       const progressText = flags.text.trim();
       const mentionedPersonIds = extractMentionedPersonIds(progressText, data.people);
@@ -2096,7 +2121,6 @@ function main() {
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       if (item.recurrence) throw new Error('周期任务没有普通流程状态，请使用 items complete 记录某期完成');
-      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
       if (flags.status === '已终止' && !String(flags.reason || '').trim()) throw new Error('终止事项必须提供 --reason <终止原因>');
       applyWorkItemStatusTransition(item, {
         status: flags.status, date: today, actor, reason: flags.reason, activityId: createActivityId(),
@@ -2132,7 +2156,6 @@ function main() {
       if (!flags.id) throw new Error('请提供 --id <WI-xxx>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
-      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
 
       if (!item.recurrence && (provided.has('frequency') || provided.has('until') || provided.has('calendar'))) throw new Error('普通需求和任务不能通过修改规则转换成周期任务');
       if (item.recurrence && (provided.has('status') || provided.has('due') || provided.has('end'))) throw new Error('周期任务使用周期规则，不设置普通状态、截止或排期结束日期');
@@ -2334,17 +2357,6 @@ function main() {
         addMentionParticipants(item, extractMentionedPersonIds([item.titleMentionText || item.title, item.summary].filter(Boolean).join('\n'), data.people));
       }
       if (provided.has('project') || provided.has('due')) {
-        const changedTodos = [];
-        for (const todo of data.mentionTodos || []) {
-          if (todo.targetItemId !== item.id) continue;
-          if (provided.has('project')) todo.projectId = item.projectId;
-          if (provided.has('due')) {
-            if (item.dueDate) todo.dueDate = item.dueDate;
-            else delete todo.dueDate;
-          }
-          changedTodos.push(todo);
-        }
-        if (changedTodos.length) tableWrites.mention_todos = changedTodos;
         const changedMeetings = [];
         for (const meeting of data.meetings || []) {
           let changed = false;
@@ -2367,7 +2379,6 @@ function main() {
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       if (item.recurrence && targetType !== '任务') throw new Error('周期任务不能转换为需求');
-      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
 
       if (targetType === '任务') {
         const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
@@ -2435,32 +2446,6 @@ function main() {
           });
         }
       );
-    } else if (cmd === 'todos list') {
-      const personFilter = provided.has('person') && flags.person && flags.person !== 'all' ? flags.person : null;
-      const statusFilter = provided.has('status') ? assertOneOf(flags.status, VALID_TODO_STATUSES, '--status') : 'all';
-      const rows = (data.mentionTodos || []).filter((t) => {
-        if (personFilter && t.personId !== personFilter) return false;
-        if (statusFilter !== 'all' && t.status !== statusFilter) return false;
-        return true;
-      });
-      output(rows, flags, (list) => {
-        const personNameById = new Map((data.people || []).map((p) => [p.id, p.name]));
-        console.log(`历史个人 @待办清单（共 ${list.length} 条）`);
-        list.forEach((t) => {
-          const pName = personNameById.get(t.personId) || t.personId;
-          const refTag = t.targetItemId ? ` -> ${t.targetItemId}` : '';
-          console.log(`- ${t.id} [${t.status}] @${pName}${refTag} · ${t.text}`);
-        });
-      });
-    } else if (cmd === 'todos done') {
-      if (!flags.id) throw new Error('请提供 --id <MTD-xxx>');
-      if (!Array.isArray(data.mentionTodos)) data.mentionTodos = [];
-      const todo = data.mentionTodos.find((t) => t.id === flags.id);
-      if (!todo) throw new Error(`未找到待办: ${flags.id}`);
-      todo.status = 'done';
-      if (!todo.completedAt) todo.completedAt = today;
-      commitSqliteMutation(ctx, { mention_todos: [todo] });
-      output({ ok: true, todo }, flags, () => console.log(`已标记待办 ${todo.id} 为已完成（关联事项整体状态保持不变）`));
     } else if (cmd === 'milestones list') {
       const list = (data.milestones || [])
         .filter((m) => !flags.project || m.projectId === flags.project)
@@ -2571,7 +2556,7 @@ function main() {
         source,
       };
       data.risks.unshift(risk);
-      const mentions = syncCliMentionSource(data, { text: risk.mitigation, projectId: risk.projectId, sourceKind: 'risk', sourceRefId: risk.id, targetItemId: risk.linkedItemId, dueDate: risk.dueDate, today });
+      const mentions = syncCliMentionSource(data, { text: risk.mitigation, targetItemId: risk.linkedItemId });
       commitSqliteMutation(ctx, { risks: [risk], ...(mentions.item ? { work_items: [mentions.item] } : {}), sequences: ['RSK'] });
       output({ ok: true, risk }, flags, () => console.log(`已登记${risk.kind} ${risk.id} [${risk.level}] ${risk.title}`));
     } else if (cmd === 'risks update') {
@@ -2603,7 +2588,7 @@ function main() {
       if (!r.createdBy) r.createdBy = actor;
       r.updatedBy = actor;
       if (provided.has('source') || !r.source) r.source = source;
-      const mentions = syncCliMentionSource(data, { text: r.mitigation || '', projectId: r.projectId, sourceKind: 'risk', sourceRefId: r.id, targetItemId: r.linkedItemId, dueDate: r.dueDate, today });
+      const mentions = syncCliMentionSource(data, { text: r.mitigation || '', targetItemId: r.linkedItemId });
       commitSqliteMutation(ctx, { risks: [r], ...(mentions.item ? { work_items: [mentions.item] } : {}) });
       output({ ok: true, risk: r }, flags, () => console.log(`已更新 ${r.id} [${r.status}] ${r.title}`));
     } else if (cmd === 'reports list') {
@@ -2736,7 +2721,7 @@ function main() {
       const q = keyword.toLowerCase();
       const projectFilter = flags.project || undefined;
       const has = (...parts) => parts.some((v) => String(v ?? '').toLowerCase().includes(q));
-      const ftsHits = searchWorkspaceFts(ctx.db, keyword, { projectId: projectFilter, limit: 200 });
+      const ftsHits = ctx.searchHits ?? searchWorkspaceFts(ctx.db, keyword, { projectId: projectFilter, limit: 200 });
 
       const byId = {
         work_item: new Map((data.workItems || []).map((w) => [w.id, w])),
@@ -2863,15 +2848,7 @@ function main() {
         if (range === 'year') return clean.slice(0, 4) === today.slice(0, 4);
         return true;
       };
-      const sqlDateBounds = range === 'day'
-        ? { startDate: today, endDate: today }
-        : range === 'week'
-          ? { startDate: week.start, endDate: week.end }
-          : range === 'month'
-            ? { startDate: `${today.slice(0, 7)}-01`, endDate: `${today.slice(0, 7)}-31` }
-            : range === 'year'
-              ? { startDate: `${today.slice(0, 4)}-01-01`, endDate: `${today.slice(0, 4)}-12-31` }
-              : {};
+      const { before: _before, ...sqlDateBounds } = analyticsDateBounds(range, today);
       const sqlAnalytics = queryWorkspaceAnalytics(ctx.db, {
         ...(projectFilter ? { projectId: projectFilter } : {}),
         ...(personFilter ? { personId: personFilter } : {}),
@@ -3049,13 +3026,11 @@ function main() {
         }
       });
     } else if (cmd === 'meetings list') {
-      const list = flags.project ? data.meetings.filter((m) => m.projectId === flags.project) : data.meetings;
+      const list = data.meetings.filter((meeting) => meetingBelongsToProject(meeting, flags.project));
+      const itemById = new Map(data.workItems.map((item) => [item.id, item]));
       const summary = list.map((m) => {
-        const unresolved = (m.candidates || []).filter((c) => {
-          if (!c.confirmed) return true;
-          const wi = data.workItems.find((w) => w.id === c.targetItemId);
-          return wi ? wi.status !== '已完成' && wi.status !== '已终止' : false;
-        }).length;
+        const unresolved = (m.candidates || []).filter((candidate) =>
+          isMeetingCandidateUnresolved(candidate, itemById.get(candidate.targetItemId), today)).length;
         return { id: m.id, projectId: m.projectId, date: m.date, title: m.title, recurrence: m.recurrence, seriesId: m.seriesId, occurrenceDate: m.occurrenceDate, unresolvedCount: unresolved };
       });
       output(summary, flags, (rows) => {
@@ -3216,7 +3191,6 @@ function main() {
       if (wl.itemId) {
         const linkedItem = data.workItems.find((w) => w.id === wl.itemId);
         if (linkedItem) {
-          syncItemMentionParticipants(linkedItem, data.people || [], data.mentionTodos || []);
           addMentionParticipants(linkedItem, extractMentionedPersonIds(wl.note, data.people));
           if (!Array.isArray(linkedItem.activities)) linkedItem.activities = [];
           const isActualEffective = wl.date <= today && !isPlannedEntry(wl);
@@ -3463,7 +3437,6 @@ function main() {
         if (wl.itemId) {
           const target = data.workItems.find((w) => w.id === wl.itemId);
           if (target) {
-            syncItemMentionParticipants(target, data.people || [], data.mentionTodos || []);
             addMentionParticipants(target, extractMentionedPersonIds(wl.note, data.people));
             affectedItemsMap.set(target.id, target);
           }

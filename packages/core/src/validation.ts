@@ -2,6 +2,7 @@
  * Lightweight, zero-dependency runtime schema validator shared across
  * Electron IPC handlers, CLI commands, and repository boundaries.
  */
+import { validateWorklogShape } from './worklogShape.ts';
 
 export class SchemaValidationError extends Error {
   readonly issues: string[];
@@ -141,6 +142,7 @@ export const ftsQueryInputSchema = v.object({
 export const analyticsQueryInputSchema = v.object({
   projectId: v.optional(v.string({ trim: true })),
   personId: v.optional(v.string({ trim: true })),
+  asOf: v.optional(v.string({ pattern: YMD_RE, trim: true })),
   startDate: v.optional(v.string({ pattern: YMD_RE, trim: true })),
   endDate: v.optional(v.string({ pattern: YMD_RE, trim: true })),
 });
@@ -151,18 +153,25 @@ const recordNotificationSchema = v.object({
   timestamp: v.string(), read: v.boolean(),
 });
 
+const worklogShapeSchema = makeValidator((value, path): Record<string, unknown> & { id: string } => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new SchemaValidationError(`${path} 必须是对象`);
+  }
+  const raw = value as Record<string, unknown>;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const record = { ...raw, id };
+  try {
+    validateWorklogShape(record, id);
+    return record;
+  } catch (error) {
+    throw new SchemaValidationError(error instanceof Error ? error.message : String(error));
+  }
+});
+
 export const worklogSaveCommandSchema = v.object({
   expectedWorkspaceUid: v.string({ min: 1, trim: true }),
   expectedRevision: v.number({ integer: true, min: 0 }),
-  worklog: v.object({
-    id: v.string({ min: 1, trim: true }),
-    date: v.optional(v.string()),
-    personId: v.optional(v.string()),
-    projectId: v.optional(v.string()),
-    itemId: v.optional(v.string()),
-    hours: v.optional(v.nullable(v.number())),
-    note: v.optional(v.string()),
-  }, { passthrough: true }),
+  worklog: worklogShapeSchema,
   sortOrder: v.optional(v.number({ integer: true, min: 0 })),
   notification: v.optional(recordNotificationSchema),
 });

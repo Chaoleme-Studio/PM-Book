@@ -24,7 +24,8 @@ finally { Module._load = originalLoad; }
 const { getTableConfig } = require('drizzle-orm/sqlite-core');
 const { getTableColumns } = require('drizzle-orm');
 const { drizzleNodeSqlite } = require('../packages/sqlite/src/node-sqlite-driver.cjs');
-const { ensureWorkspaceSchema } = require('../packages/sqlite/src/migrations.cjs');
+const { ensureWorkspaceSchema, assertWorkspaceSchema } = require('../packages/sqlite/src/migrations.cjs');
+const { beginWorkspaceWrite } = require('../packages/sqlite/src/schema-open.cjs');
 
 function newDb(ensure) {
   const db = new DatabaseSync(':memory:');
@@ -36,6 +37,9 @@ function newDb(ensure) {
 
 function inspectSchema(db) {
   const actualNames = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);
+  assert.ok(!actualNames.includes('mention_todos'));
+  assert.ok(!actualNames.includes('installment_invoice_files'));
+  assert.ok(!actualNames.includes('installment_receipts'));
   assert.deepEqual(
     actualNames.filter(name => !['meta', 'schema_migrations'].includes(name) && !name.startsWith('workspace_fts')).sort(),
     [...tables.keys()].sort()
@@ -52,7 +56,10 @@ function inspectSchema(db) {
       assert.equal(declared.hasDefault, column.dflt_value !== null, `${name}.${column.name}: default mismatch`);
       if (column.dflt_value !== null) {
         defaultColumns += 1;
-        assert.equal(String(declared.default), String(column.dflt_value), `${name}.${column.name}: default value mismatch`);
+        const physicalDefault = String(column.dflt_value);
+        const normalized = /^'(?:[^']|'')*'$/.test(physicalDefault)
+          ? physicalDefault.slice(1, -1).replaceAll("''", "'") : physicalDefault;
+        assert.equal(String(declared.default), normalized, `${name}.${column.name}: default value mismatch`);
         assert.equal(declared.notNull, Boolean(column.notnull), `${name}.${column.name}: default column nullability mismatch`);
       }
     }
@@ -63,7 +70,7 @@ function inspectSchema(db) {
 function insertWithDefaults(db) {
   const orm = drizzleNodeSqlite(db);
   const mainTables = ['projects','people','work_items','signals','meetings','files','contracts','worklogs',
-    'report_snapshots','notifications','notes','milestones','risks','mention_todos'];
+    'report_snapshots','notifications','notes','milestones','risks'];
   for (const [index, name] of mainTables.entries()) {
     const table = tables.get(name);
     const columns = getTableColumns(table);
@@ -72,9 +79,12 @@ function insertWithDefaults(db) {
     orm.insert(table).values(values).run();
     const row = db.prepare(`SELECT * FROM ${name} WHERE id=?`).get(values.id);
     for (const [key, column] of Object.entries(columns)) {
-      if (column.hasDefault) assert.equal(row[column.name], 0, `${name}.${key}: omitted ORM value should use zero`);
+      if (column.hasDefault) assert.equal(row[column.name], column.default, `${name}.${key}: omitted ORM value should use its declared default`);
     }
   }
+  orm.insert(tables.get('note_media')).values({ id: 'DEFAULT-MEDIA', noteId: 'DEFAULT-10',
+    relativePath: 'image.png', rootSnapshot: '/temporary', originalName: 'image.png', sha256: 'abc', createdAt: '2026-01-01' }).run();
+  assert.equal(db.prepare("SELECT project_id FROM note_media WHERE id='DEFAULT-MEDIA'").get().project_id, '');
   // Explicit caller values continue to win over the defaults.
   orm.insert(tables.get('people')).values({ id: 'CUSTOM', name: '顺序', sortOrder: 9 }).run();
   assert.equal(db.prepare("SELECT sort_order FROM people WHERE id='CUSTOM'").get().sort_order, 9);
@@ -84,7 +94,47 @@ function insertWithDefaults(db) {
 test('Drizzle columns and defaults match both fresh and ensured SQLite schemas', () => {
   for (const ensure of [false, true]) {
     const db = newDb(ensure);
-    try { inspectSchema(db); insertWithDefaults(db); }
+    try { assertWorkspaceSchema(db); inspectSchema(db); insertWithDefaults(db); }
     finally { db.close(); }
   }
+});
+
+test('a previous relational schema is rejected without migration or mutation', () => {
+  const db = newDb(false);
+  try {
+    db.exec("DELETE FROM schema_migrations; INSERT INTO schema_migrations VALUES ('workspace_schema_v1', '2026-01-01'); CREATE TABLE mention_todos(id TEXT PRIMARY KEY); ALTER TABLE work_items ADD COLUMN mention_participants_migrated INTEGER");
+    assert.throws(() => assertWorkspaceSchema(db), /版本标记不匹配.*重建数据库/);
+    assert.throws(() => ensureWorkspaceSchema(db), /版本标记不匹配.*重建数据库/);
+    assert.deepEqual(db.prepare('SELECT name FROM schema_migrations').all().map(row => row.name), ['workspace_schema_v1']);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mention_todos'").get());
+    assert.ok(db.prepare("PRAGMA table_info('work_items')").all().some(column => column.name === 'mention_participants_migrated'));
+    assert.equal(db.isTransaction, false);
+  } finally { db.close(); }
+});
+
+test('read-only schema validation refuses an uninitialized database', () => {
+  const db = new DatabaseSync(':memory:');
+  try { assert.throws(() => assertWorkspaceSchema(db), /数据库尚未初始化.*重建数据库/); }
+  finally { db.close(); }
+});
+
+test('workspace write initialization holds one transaction and rolls back a rejected guard', () => {
+  const rejected = new DatabaseSync(':memory:');
+  try {
+    assert.throws(() => beginWorkspaceWrite(rejected, 'test-db', (db) => {
+      assert.equal(db.isTransaction, true);
+      throw new Error('write denied');
+    }), /write denied/);
+    assert.equal(rejected.isTransaction, false);
+    assert.equal(rejected.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='schema_migrations'").get().n, 0);
+  } finally { rejected.close(); }
+
+  const accepted = new DatabaseSync(':memory:');
+  try {
+    beginWorkspaceWrite(accepted, 'test-db', (db) => assert.equal(db.isTransaction, true));
+    assert.equal(accepted.isTransaction, true);
+    assertWorkspaceSchema(accepted);
+    accepted.exec('COMMIT');
+    assert.equal(accepted.isTransaction, false);
+  } finally { accepted.close(); }
 });

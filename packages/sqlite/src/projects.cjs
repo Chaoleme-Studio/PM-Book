@@ -216,6 +216,7 @@ function deleteProject(connection, id) {
 }
 
 module.exports = {
+  projectsTable: projects,
   projectsDDL,
   projectMembersDDL,
   projectIndexesDDL,

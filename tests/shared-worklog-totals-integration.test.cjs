@@ -40,10 +40,10 @@ test('Store, CLI, and atomic item deletion use one actual-worklog total', {timeo
     data.workspaceUid='totals-test';data.hoursPerDay=8;
     data.projects=[{...data.projects[0],id:'P-1',name:'P1',usedDays:0},{...data.projects[0],id:'P-2',name:'P2',usedDays:2.75}];
     data.people=[{id:'U-ME',name:'自己',short:'自',title:'',dept:'',capacityHours:40,external:false,tags:[]}];
-    data.workItems=[{...data.workItems[0],id:'WI-1',projectId:'P-1',title:'工时归集',type:'需求',parentId:null,participantIds:[],mentionParticipantsMigrated:true,relatedProjectIds:[],activities:[],fileIds:[]}];
+    data.workItems=[{...data.workItems[0],id:'WI-1',projectId:'P-1',title:'工时归集',type:'需求',parentId:null,participantIds:[],relatedProjectIds:[],activities:[],fileIds:[]}];
     const log=(id,hours,entryType)=>({id,projectId:'P-1',itemId:'WI-1',personId:'U-ME',date:'2026-12-01',hours,note:id,...(entryType?{entryType}:{})});
     data.worklogs=[log('WL-001',0.125),log('WL-002',0.375),log('WL-003',5,'planned'),log('WL-004',9,'prefill'),log('WL-005',null)];
-    data.meetings=[];data.contracts=[];data.files=[];data.signals=[];data.risks=[];data.milestones=[];data.reportSnapshots=[];data.mentionTodos=[];
+    data.meetings=[];data.notes=[];data.contracts=[];data.files=[];data.signals=[];data.risks=[];data.milestones=[];data.reportSnapshots=[];
     writeWorkspaceToDb(db,data);
     setActivePinia(createPinia());store=usePmBookStore();
     assert.equal(await store.hydrate(),true);assert.equal(await store.flushPendingPersistence(),true);

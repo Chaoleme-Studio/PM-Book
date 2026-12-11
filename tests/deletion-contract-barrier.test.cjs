@@ -16,7 +16,7 @@ function fixture() {
       item('WI-CHILD', 'WI-DELETE', { attributionMode: 'custom', contractId: 'CT-001', contractModuleId: '' })],
     contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [{ id: 'MOD-001', name: '模块', scope: 'in' }], clauses: [] }],
     worklogs: [{ id: 'WL-001', projectId: 'P-001', itemId: 'WI-CHILD', personId: 'U-ME', date: '2028-01-01', hours: 3, note: '原工时' }],
-    files: [], meetings: [], risks: [], mentionTodos: [], reportSnapshots: [], signals: [], notifications: [], notes: [], milestones: [], workspaceConfig: {} };
+    files: [], meetings: [], risks: [], reportSnapshots: [], signals: [], notifications: [], notes: [], milestones: [], workspaceConfig: {} };
 }
 
 for (const method of ['sqlite', 'cli']) {

@@ -128,7 +128,7 @@ test('temporary people commit with their source, remain scoped and keep stable I
     const note = store.createNote({ title: '笔记', contentHtml: `<p>请 <span class="pm-mention" data-person-id="${notePerson.id}" contenteditable="false">@笔记访客</span> 协调</p>` });
     const noteItem = store.convertNoteTextToWorkItem(note.id, `请 ${mentionToken(notePerson)} 协调`);
     assert.ok(noteItem.participantIds.includes(notePerson.id));
-    assert.equal(store.mentionTodos.length, 0);
+    assert.equal('mentionTodos' in store, false);
 
     const { openDatabase, writeWorkspaceToDb, readWorkspaceFromDb } = require('../build/dist-electron/db.js');
     const dbPath = path.join(dir, 'isolated.db');

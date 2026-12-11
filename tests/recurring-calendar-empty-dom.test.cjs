@@ -34,7 +34,7 @@ test('calendar empty state distinguishes fixed tasks on the selected day', async
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const pinia = createPinia(); setActivePinia(pinia); store = usePmBookStore();
     store.$patch(createSeedWorkspace()); store.currentDate = '2028-02-25';
-    store.workItems = []; store.worklogs = []; store.meetings = []; store.milestones = []; store.mentionTodos = [];
+    store.workItems = []; store.worklogs = []; store.meetings = []; store.milestones = [];
     const fixed = store.createRecurringTask({ title: '周五固定事项', projectId: 'P-001', ownerId: 'U-ME', frequency: 'weekly', startDate: '2028-02-25', showOnCalendar: false });
     const target = browser.document.createElement('div'); browser.document.body.append(target);
     app = vue.createApp(calendar); app.use(pinia); app.provide(vue.ssrContextKey, { modules: new Set() }); app.mount(target); await vue.nextTick();

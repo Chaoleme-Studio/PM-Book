@@ -9,7 +9,6 @@ import {
   BarChart3,
   Bookmark,
   Calendar,
-  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -46,7 +45,6 @@ import type {
   CanonicalWorkItemType,
   ContractScope,
   Meeting,
-  MentionTodo,
   Person,
   SavedItemView,
   SemanticTone,
@@ -55,18 +53,15 @@ import type {
   WorkItemStatus,
 } from '@/types/pmbook';
 
-type ViewMode = 'items' | 'mentions';
 type StatusFilterKey = 'active' | 'waiting' | 'stale' | 'confirm' | 'paused' | 'terminated' | 'done' | 'all';
 type TypeFilterValue = '全部' | CanonicalWorkItemType | '会议';
 type CreateTypeValue = CanonicalWorkItemType | '会议';
 type TimeFilterKey = 'all' | 'today' | 'this_week' | 'overdue' | 'unscheduled' | 'custom';
 type ScopeFilterKey = 'all' | 'in' | 'out' | 'unassigned';
-type MentionStatusFilterKey = 'pending' | 'done' | 'all';
 
 const store = usePmBookStore();
 const today = computed(() => store.currentDate);
 
-const viewMode = ref<ViewMode>('items');
 const statusFilter = ref<StatusFilterKey>('active');
 const typeFilter = ref<TypeFilterValue>('全部');
 const personFilter = ref<string>('ALL');
@@ -104,7 +99,6 @@ watch(parentIds, (ids) => {
   collapsedIds.value = next;
 }, { immediate: true });
 
-const mentionStatusFilter = ref<MentionStatusFilterKey>('pending');
 
 // Unified quick-create bar state
 const newItemTitle = ref('');
@@ -346,7 +340,6 @@ const newViewName = ref('');
 const savedViews = computed<SavedItemView[]>(() => store.workspaceConfig.savedItemViews ?? []);
 
 function applySavedView(v: SavedItemView): void {
-  viewMode.value = v.viewMode === 'mentions' ? 'mentions' : 'items';
   if (v.status) statusFilter.value = v.status as StatusFilterKey;
   if (v.type === '全部' || v.type === '需求' || v.type === '任务' || v.type === '会议') {
     typeFilter.value = v.type;
@@ -389,7 +382,7 @@ function submitSaveView(): void {
   if (!name) return;
   store.saveItemView({
     name,
-    viewMode: viewMode.value,
+    viewMode: 'items',
     status: statusFilter.value,
     type: typeFilter.value,
     projectId: store.activeTab.projectId ?? '',
@@ -513,20 +506,6 @@ watch(
   { flush: 'sync' }
 );
 
-// Scoped @mention todos for current project or workspace
-const scopedMentionTodos = computed<MentionTodo[]>(() => {
-  const pid = store.activeTab.projectId;
-  if (!pid) return store.mentionTodos;
-  const itemIds = new Set(scopedAll.value.map((w) => w.id));
-  return store.mentionTodos.filter(
-    (t) => t.projectId === pid || (t.targetItemId ? itemIds.has(t.targetItemId) : false)
-  );
-});
-
-const pendingMentionCount = computed<number>(
-  () => scopedMentionTodos.value.filter((t) => t.status === 'pending').length
-);
-
 // Project / context members list: prioritize internal active members, then external/involved people
 const contextMembers = computed<Person[]>(() => {
   const orderedIds: string[] = [];
@@ -544,7 +523,7 @@ const contextMembers = computed<Person[]>(() => {
   } else {
     for (const p of store.internalActivePeople) pushUnique(p.id);
   }
-  // Additional internal active people who hold items or mentions in scope
+  // Additional internal active people who hold items in scope
   for (const w of scopedAll.value) {
     const owner = store.people.find((p) => p.id === w.ownerId);
     if (owner && !owner.archived && !owner.external) pushUnique(owner.id);
@@ -552,10 +531,6 @@ const contextMembers = computed<Person[]>(() => {
       const ap = store.people.find((p) => p.id === a.personId);
       if (ap && !ap.archived && !ap.external) pushUnique(ap.id);
     }
-  }
-  for (const t of scopedMentionTodos.value) {
-    const mp = store.people.find((p) => p.id === t.personId);
-    if (mp && !mp.archived && !mp.external) pushUnique(mp.id);
   }
   // Append external or remaining involved members after internal active members
   if (scopedProj.value) {
@@ -568,9 +543,6 @@ const contextMembers = computed<Person[]>(() => {
     for (const act of w.actions) {
       if (!act.done) pushUnique(act.ownerId);
     }
-  }
-  for (const t of scopedMentionTodos.value) {
-    pushUnique(t.personId);
   }
   return orderedIds
     .map((id) => store.people.find((p) => p.id === id))
@@ -711,22 +683,17 @@ const memberWorkloadChips = computed(() =>
     .map((p) => {
       const activeCount = scopedAll.value.filter((w) => isActiveItem(w) && itemInvolvesPerson(w, p.id)).length;
       const totalCount = scopedAll.value.filter((w) => itemInvolvesPerson(w, p.id)).length;
-      const pendingMentions = scopedMentionTodos.value.filter(
-        (t) => t.personId === p.id && t.status === 'pending'
-      ).length;
       return {
         person: p,
         shortName: p.name.split(' ')[0] || p.name,
         activeCount,
         totalCount,
-        pendingMentions,
       };
     })
     .filter(
       (entry) =>
         (!entry.person.archived && !entry.person.external) ||
         entry.totalCount > 0 ||
-        entry.pendingMentions > 0 ||
         entry.person.id === personFilter.value
     )
 );
@@ -978,17 +945,6 @@ function openRecurringMeeting(meeting: Meeting, next: { key: string; date: strin
   if (next) store.openMeetingOccurrence(meeting.id, next.key, next.date);
   else store.openMeeting(meeting.id);
 }
-
-// Pending @mention count per WorkItem ID
-const pendingMentionCountByItem = computed<Map<string, number>>(() => {
-  const map = new Map<string, number>();
-  for (const t of store.mentionTodos) {
-    if (t.status === 'pending' && t.targetItemId) {
-      map.set(t.targetItemId, (map.get(t.targetItemId) ?? 0) + 1);
-    }
-  }
-  return map;
-});
 
 function getAncestorChain(item: WorkItem): WorkItem[] {
   const chain: WorkItem[] = [];
@@ -1326,55 +1282,6 @@ function handleStatusChange(item: WorkItem, event: Event): void {
   store.updateWorkItemStatus(item.id, nextStatus);
 }
 
-// @Mention Todos view computations
-const mentionCountsByStatus = computed(() => {
-  const base =
-    personFilter.value === 'ALL'
-      ? scopedMentionTodos.value
-      : scopedMentionTodos.value.filter((t) => t.personId === personFilter.value);
-  return {
-    pending: base.filter((t) => t.status === 'pending').length,
-    done: base.filter((t) => t.status === 'done').length,
-    all: base.length,
-  };
-});
-
-const filteredMentionTodos = computed<MentionTodo[]>(() => {
-  const q = searchQuery.value.trim().toLowerCase();
-  return scopedMentionTodos.value.filter((t) => {
-    if (personFilter.value !== 'ALL' && t.personId !== personFilter.value) return false;
-    if (mentionStatusFilter.value !== 'all' && t.status !== mentionStatusFilter.value) return false;
-    if (q) {
-      const pName = store.getPerson(t.personId).name;
-      const targetItem = t.targetItemId ? workItemById.value.get(t.targetItemId) : undefined;
-      const mtg = t.meetingId ? store.meetings.find((m) => m.id === t.meetingId) : undefined;
-      const haystack = `${t.id} ${t.text} ${pName} ${targetItem?.id ?? ''} ${targetItem?.title ?? ''} ${mtg?.title ?? ''}`.toLowerCase();
-      if (!haystack.includes(q)) return false;
-    }
-    return true;
-  });
-});
-
-function getMentionSourceLabel(todo: MentionTodo): { label: string; tone: string } {
-  if (todo.sourceKind === 'meeting') return { label: '会议纪要', tone: 'warn' };
-  if (todo.sourceKind === 'activity') return { label: '推进记录', tone: 'accent' };
-  if (todo.sourceKind === 'note') return { label: '自由笔记', tone: 'violet' };
-  if (todo.sourceKind === 'risk') return { label: '风险与问题', tone: 'warn' };
-  if (todo.sourceKind === 'signal') return { label: '信息收件箱', tone: 'accent' };
-  const target = todo.targetItemId ? workItemById.value.get(todo.targetItemId) : undefined;
-  if (target?.type === '需求') return { label: '需求正文', tone: 'violet' };
-  return { label: '任务正文', tone: 'slate' };
-}
-
-function getMentionTargetItem(todo: MentionTodo): WorkItem | null {
-  if (!todo.targetItemId) return null;
-  return workItemById.value.get(todo.targetItemId) ?? null;
-}
-
-function getMentionMeetingTitle(todo: MentionTodo): string {
-  if (!todo.meetingId) return '';
-  return store.meetings.find((m) => m.id === todo.meetingId)?.title ?? todo.meetingId;
-}
 </script>
 
 <template>
@@ -1393,28 +1300,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           >
             切回全部项目
           </button>
-          <div class="seg-group items-view-tabs" role="tablist" aria-label="台账与个人待办视角切换">
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="viewMode === 'items'"
-              class="seg-btn"
-              :class="{ active: viewMode === 'items' }"
-              @click="viewMode = 'items'"
-            >
-              需求与任务台账
-            </button>
-            <button
-              type="button"
-              role="tab"
-              :aria-selected="viewMode === 'mentions'"
-              class="seg-btn tabular"
-              :class="{ active: viewMode === 'mentions' }"
-              @click="viewMode = 'mentions'"
-            >
-              历史 @待办 ({{ pendingMentionCount }})
-            </button>
-          </div>
         </div>
         <p class="view-subtitle">
           复杂工作或专项可以创建多级「需求」拆解；在任务正文或推进记录中 @人员 会将其加入同一事项的参与人。
@@ -1451,10 +1336,9 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             v-model="searchQuery"
             type="text"
             class="mini-input filter-search-input"
-            :placeholder="viewMode === 'items' ? '搜编号 / 标题 / 模块 / 成员...' : '搜 @待办 内容 / 人员 / 事项...'"
+            placeholder="搜编号 / 标题 / 模块 / 成员..."
           />
         </div>
-        <template v-if="viewMode === 'items'">
           <select v-model="typeFilter" class="mini-select" aria-label="按工作类型筛选">
             <option v-for="t in typeOptions" :key="t" :value="t">类型：{{ t }}</option>
           </select>
@@ -1474,7 +1358,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             <AlertTriangle :size="12" />
             <span>仅风险项</span>
           </button>
-        </template>
       </div>
 
       <button
@@ -1503,7 +1386,7 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             :class="{ 'is-active': personFilter === 'ALL' }"
             @click="personFilter = 'ALL'"
           >
-            全部成员 ({{ scopedAll.filter(isActiveItem).length }}<template v-if="pendingMentionCount > 0"> · @{{ pendingMentionCount }}</template>)
+            全部成员 ({{ scopedAll.filter(isActiveItem).length }})
           </button>
           <button
             v-for="m in memberWorkloadChips"
@@ -1511,15 +1394,15 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
             type="button"
             class="seg-btn tabular member-chip"
             :class="{ 'is-active': personFilter === m.person.id }"
-            :title="`查看 ${m.person.name}${m.person.external ? '（外部）' : ''}：活跃需求/任务 ${m.activeCount} 项（共 ${m.totalCount} 项），待处理 @待办 ${m.pendingMentions} 条`"
+            :title="`查看 ${m.person.name}${m.person.external ? '（外部）' : ''}：活跃需求/任务 ${m.activeCount} 项（共 ${m.totalCount} 项）`"
             @click="personFilter = personFilter === m.person.id ? 'ALL' : m.person.id"
           >
-            {{ m.shortName }}<span v-if="m.person.external" class="member-ext-tag">[外]</span> ({{ m.activeCount }}<template v-if="m.pendingMentions > 0"> · @{{ m.pendingMentions }}</template>)
+            {{ m.shortName }}<span v-if="m.person.external" class="member-ext-tag">[外]</span> ({{ m.activeCount }})
           </button>
         </div>
 
         <!-- Time Window Filter (items mode) -->
-        <div v-if="viewMode === 'items'" class="items-context-group">
+        <div class="items-context-group">
           <span class="items-context-label">
             <Calendar :size="13" class="accent-icon" />
             <span>时间范围：</span>
@@ -1555,9 +1438,9 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
       </div>
     </div>
 
-    <!-- Status Filter Tabs (items) or Mention Status Filter Tabs (mentions) + Saved Views -->
+    <!-- Status filters and saved views -->
     <div class="items-status-row">
-      <div v-if="viewMode === 'items'" class="seg-group">
+      <div class="seg-group">
         <button
           v-for="ft in filterTabs"
           :key="ft.key"
@@ -1569,33 +1452,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
           {{ ft.label }}
         </button>
       </div>
-      <div v-else class="seg-group">
-        <button
-          type="button"
-          class="seg-btn tabular"
-          :class="{ active: mentionStatusFilter === 'pending' }"
-          @click="mentionStatusFilter = 'pending'"
-        >
-          待处理 ({{ mentionCountsByStatus.pending }})
-        </button>
-        <button
-          type="button"
-          class="seg-btn tabular"
-          :class="{ active: mentionStatusFilter === 'done' }"
-          @click="mentionStatusFilter = 'done'"
-        >
-          已处理 ({{ mentionCountsByStatus.done }})
-        </button>
-        <button
-          type="button"
-          class="seg-btn tabular"
-          :class="{ active: mentionStatusFilter === 'all' }"
-          @click="mentionStatusFilter = 'all'"
-        >
-          全部 ({{ mentionCountsByStatus.all }})
-        </button>
-      </div>
-
       <!-- Saved Custom Filter Views -->
       <div class="saved-views-group">
         <span
@@ -1764,8 +1620,8 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
       </div>
     </form>
 
-    <!-- View Mode 1: Requirements & Tasks Hierarchy Ledger -->
-    <div v-if="viewMode === 'items'" class="panel-card">
+    <!-- Requirements & Tasks Hierarchy Ledger -->
+    <div class="panel-card">
       <div class="panel-head items-ledger-head">
         <div class="panel-title">
           <List :size="14" class="accent-icon" />
@@ -2065,14 +1921,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
                             风险
                           </span>
                           <span
-                            v-if="(pendingMentionCountByItem.get(row.item.id) ?? 0) > 0"
-                            class="pill violet pill-square tabular clickable-pill"
-                            title="点击查看关联的 @待办"
-                            @click.stop="viewMode = 'mentions'; searchQuery = row.item.id"
-                          >
-                            @待办 ×{{ pendingMentionCountByItem.get(row.item.id) }}
-                          </span>
-                          <span
                             v-if="store.activeTab.projectId && row.item.projectId !== store.activeTab.projectId"
                             class="pill violet pill-square"
                           >
@@ -2274,127 +2122,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
       </div>
     </div>
 
-    <!-- View Mode 2: Personal @Mention Todos -->
-    <div v-else class="panel-card">
-      <div class="panel-head">
-        <div class="mentions-head-hint">
-          个人标记已处理仅完成本人待办，不会消除同任务其他人的待办，也不会自动将整个任务标为已完成。
-        </div>
-        <span class="pill slate pill-square tabular">
-          共 {{ filteredMentionTodos.length }} 条历史 @待办
-        </span>
-      </div>
-
-      <div class="dense-table-wrap">
-        <table class="dense-table">
-          <thead>
-            <tr>
-              <th class="col-mention-status">处理状态</th>
-              <th class="col-nowrap">@人员</th>
-              <th class="col-nowrap">来源类型</th>
-              <th class="cell-wrap">待办内容</th>
-              <th class="col-nowrap">截止日期</th>
-              <th class="col-nowrap">关联事项 / 会议与操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-if="filteredMentionTodos.length">
-              <tr
-                v-for="todo in filteredMentionTodos"
-                :key="todo.id"
-                class="mention-row"
-                :class="{ 'is-done': todo.status === 'done' }"
-              >
-                <td class="col-nowrap">
-                  <button
-                    type="button"
-                    class="btn-secondary btn-xs"
-                    :class="{ 'is-done-btn': todo.status === 'done' }"
-                    @click="store.toggleMentionTodo(todo.id)"
-                  >
-                    <Check :size="11" />
-                    <span>{{ todo.status === 'done' ? '已处理' : '待处理' }}</span>
-                  </button>
-                </td>
-                <td class="col-nowrap mention-person-cell">
-                  <span>@{{ store.getPerson(todo.personId).name.split(' ')[0] }}</span>
-                  <span
-                    v-if="store.getPerson(todo.personId).external"
-                    class="pill slate pill-square mention-ext-pill"
-                  >
-                    外部
-                  </span>
-                </td>
-                <td class="col-nowrap">
-                  <span class="pill pill-square" :class="getMentionSourceLabel(todo).tone">
-                    {{ getMentionSourceLabel(todo).label }}
-                  </span>
-                </td>
-                <td class="cell-wrap">
-                  <div :class="{ 'mention-done-text': todo.status === 'done' }">
-                    <MentionText :text="todo.text" />
-                  </div>
-                  <div
-                    v-if="store.getProject(todo.projectId)"
-                    class="mention-project-row"
-                  >
-                    <span class="pill slate pill-square">
-                      {{ store.getProject(todo.projectId)?.name }}
-                    </span>
-                    <span v-if="todo.completedAt">完成于 {{ todo.completedAt }}</span>
-                  </div>
-                </td>
-                <td class="mono tabular cell-meta-col">
-                  <span
-                    :class="`tone-${getDueDateDisplay(todo.dueDate, todo.status === 'pending').tone}`"
-                  >
-                    {{ getDueDateDisplay(todo.dueDate, todo.status === 'pending').text }}
-                  </span>
-                </td>
-                <td class="col-nowrap">
-                  <div class="mention-links-row">
-                    <button
-                      v-if="getMentionTargetItem(todo)"
-                      type="button"
-                      class="text-btn"
-                      :title="`打开 ${getMentionTargetItem(todo)?.id} 详情`"
-                      @click="store.openInspector('item', todo.targetItemId!)"
-                    >
-                      {{ getMentionTargetItem(todo)?.id }} · {{ getMentionTargetItem(todo)?.title.slice(0, 18) }}
-                    </button>
-                    <button
-                      v-if="todo.meetingId"
-                      type="button"
-                      class="text-btn mention-meeting-btn"
-                      :title="`查看关联会议：${getMentionMeetingTitle(todo)}`"
-                      @click="store.openMeeting(todo.meetingId!)"
-                    >
-                      会议：{{ getMentionMeetingTitle(todo).slice(0, 16) }}
-                    </button>
-                    <button v-if="todo.sourceKind === 'note'" type="button" class="text-btn" @click="store.openNote(todo.sourceRefId)">查看笔记</button>
-                    <button v-if="todo.sourceKind === 'risk'" type="button" class="text-btn" @click="store.navigate('risks', todo.projectId || null)">风险台账 · {{ todo.sourceRefId }}</button>
-                    <button v-if="todo.sourceKind === 'signal' && store.signals.some((s) => s.id === todo.sourceRefId)" type="button" class="text-btn" @click="store.navigate('inbox', null)">查看收件箱</button>
-                    <button
-                      v-if="['meeting', 'note', 'risk', 'signal'].includes(todo.sourceKind) && !todo.targetItemId"
-                      type="button"
-                      class="btn-primary btn-xs"
-                      @click="store.promoteMentionTodoToTask(todo.id)"
-                    >
-                      转为正式任务
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </template>
-            <tr v-else>
-              <td colspan="6" class="empty-table-cell">
-                当前筛选条件下暂无历史 @待办
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
     <RecurringTaskModal
       v-if="recurringTaskModalOpen"
       :default-project-id="store.activeTab.projectId ?? undefined"
@@ -2942,60 +2669,6 @@ function getMentionMeetingTitle(todo: MentionTodo): string {
   padding-top: 2px;
   padding-bottom: 2px;
   font-size: 12px;
-}
-
-/* Mentions View */
-.mentions-head-hint {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.mention-row {
-  cursor: default;
-}
-
-.mention-row.is-done {
-  opacity: 0.68;
-}
-
-.btn-secondary.is-done-btn {
-  border-color: var(--ok);
-  color: var(--ok);
-  background: var(--ok-soft);
-}
-
-.mention-person-cell {
-  font-weight: 550;
-}
-
-.mention-ext-pill {
-  margin-left: 4px;
-  font-size: 10px;
-}
-
-.mention-done-text {
-  text-decoration: line-through;
-  color: var(--text-muted);
-}
-
-.mention-project-row {
-  margin-top: 3px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.mention-links-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.mention-meeting-btn {
-  color: var(--text-secondary);
 }
 
 .empty-table-cell {

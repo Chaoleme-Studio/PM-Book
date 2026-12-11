@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ArrowLeft, ExternalLink } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
@@ -16,7 +16,9 @@ import PmChart from '@/components/charts/PmChart.vue';
 import { getChartPalette, getChartTokens, getStatusChartColor } from '@/utils/chartTheme';
 import AnalyticsBudgetTab from '@/features/analytics/AnalyticsBudgetTab.vue';
 import AnalyticsDeliveryTab from '@/features/analytics/AnalyticsDeliveryTab.vue';
+import { buildSummaryGroups, buildTrendGroups, matchingDatabaseHours } from '@/features/analytics/summaryGroups';
 import type { Contract, ContractModule, Project, WorkItem, Worklog } from '@/types/pmbook';
+import type { WorkspaceAnalyticsSummary } from '../../electron/db';
 
 type AnalyticsDimension = 'workload' | 'budget' | 'delivery';
 type Perspective = 'project' | 'person';
@@ -134,6 +136,63 @@ const rangedWorklogs = computed<Worklog[]>(() =>
 );
 
 const globalRollup = computed(() => store.computeScopedRollup(rangedAllWorklogs.value));
+
+// A SQL result is usable only for the exact saved workspace revision and UI
+// epoch that requested it. Unsaved edits, external refreshes and workspace
+// switches fall back to the live data while a fresh query is requested.
+const databaseSummary = ref<WorkspaceAnalyticsSummary | null>(null);
+let analyticsRequest = 0;
+let analyticsTimer: ReturnType<typeof setTimeout> | undefined;
+function analyticsDateBounds(): { asOf: string; startDate?: string; endDate?: string } {
+  const asOf = today.value;
+  if (!isValidCalendarDate(asOf) || range.value === 'all') return { asOf };
+  if (range.value === 'day') return { asOf, startDate: asOf, endDate: asOf };
+  if (range.value === 'week') {
+    const week = getWeekRange(asOf);
+    return { asOf, startDate: week.start, endDate: week.end };
+  }
+  if (range.value === 'year') return { asOf, startDate: `${asOf.slice(0, 4)}-01-01`, endDate: `${asOf.slice(0, 4)}-12-31` };
+  const year = Number(asOf.slice(0, 4));
+  const month = Number(asOf.slice(5, 7));
+  return { asOf, startDate: `${asOf.slice(0, 7)}-01`, endDate: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+}
+
+watch(
+  () => [range.value, today.value, store.activeWorkspaceNamespace, store.analyticsChangeEpoch] as const,
+  ([, , namespace, epoch], _previous, onCleanup) => {
+    const request = ++analyticsRequest;
+    databaseSummary.value = null;
+    if (!window.desktop?.getAnalyticsSummary || !isValidCalendarDate(today.value)) return;
+    analyticsTimer = setTimeout(async () => {
+      try {
+        const result = await store.getAnalyticsSummary(analyticsDateBounds());
+        if (request !== analyticsRequest || namespace !== store.activeWorkspaceNamespace ||
+            epoch !== store.analyticsChangeEpoch || !result ||
+            !store.isAnalyticsSnapshotCurrent(result.workspaceUid, result.revision)) return;
+        databaseSummary.value = result;
+      } catch {
+        // Keep the already available live data when a read fails.
+      }
+    }, 100);
+    onCleanup(() => { if (analyticsTimer) clearTimeout(analyticsTimer); });
+  },
+  { immediate: true, flush: 'sync' }
+);
+onBeforeUnmount(() => { analyticsRequest += 1; if (analyticsTimer) clearTimeout(analyticsTimer); });
+const verifiedDatabaseSummary = computed(() => {
+  // Epoch makes the internal snapshot check reactive even while an IPC is in flight.
+  void store.analyticsChangeEpoch;
+  const value = databaseSummary.value;
+  return value && store.isAnalyticsSnapshotCurrent(value.workspaceUid, value.revision) ? value : null;
+});
+const dashboardInHours = computed(() => matchingDatabaseHours(globalRollup.value.inContractHours,
+  verifiedDatabaseSummary.value
+    ? verifiedDatabaseSummary.value.byContractScope.find((row) => row.scope === 'in')?.actualHours ?? 0
+    : undefined));
+const dashboardOutHours = computed(() => matchingDatabaseHours(globalRollup.value.outContractHours,
+  verifiedDatabaseSummary.value
+    ? verifiedDatabaseSummary.value.byContractScope.find((row) => row.scope === 'out')?.actualHours ?? 0
+    : undefined));
 const contractScopeProjectFilter = ref<string>(store.scopedProject?.id ?? '');
 
 const rangedItems = computed<WorkItem[]>(() => {
@@ -163,12 +222,29 @@ function personInvolvedInItem(item: WorkItem, personId: string): boolean {
   );
 }
 
+// One pass over the active records replaces a scan for every project/person.
+// SQL groups are trusted only when their result also matches the live view:
+// SQLite and JS sum floating-point values in different orders/precision.
+const summaryGroups = computed(() =>
+  buildSummaryGroups(rangedWorklogs.value, rangedItems.value, store.risks, inRange)
+);
+const databaseProjectHours = computed(() => new Map(
+  verifiedDatabaseSummary.value?.byProject.map((row) => [row.projectId, row.actualHours]) ?? []
+));
+const databasePersonHours = computed(() => new Map(
+  verifiedDatabaseSummary.value?.byPerson.map((row) => [row.personId, row.actualHours]) ?? []
+));
+const databaseCategoryHours = computed(() => new Map(
+  verifiedDatabaseSummary.value?.byWorkCategory.map((row) => [row.category, row.actualHours]) ?? []
+));
+
 // Level 1 Aggregated Rows (by Project or by Person), colored with unified restrained palette after sorting
 const summaryRows = computed(() => {
   const pal = palette.value;
   const neu = tokens.value.neutral;
 
   if (perspective.value === 'project') {
+    const projectsById = new Map(store.projects.map((project) => [project.id, project]));
     const ids = new Set<string>(store.activeProjects.map((p) => p.id));
     if (store.scopedProject?.id) ids.add(store.scopedProject.id);
     rangedWorklogs.value.forEach((wl) => ids.add(wl.projectId || 'COMMON'));
@@ -176,20 +252,9 @@ const summaryRows = computed(() => {
 
     const rows = [...ids]
       .map((pid) => {
-        const proj = pid === 'COMMON' ? null : store.getProject(pid);
-        const logs = rangedWorklogs.value.filter((wl) => (wl.projectId || 'COMMON') === pid);
-        const items = rangedItems.value.filter(
-          (w) => (w.projectId || 'COMMON') === pid || w.relatedProjectIds.includes(pid)
-        );
-        const hours = logs.reduce((s, l) => s + (l.hours ?? 0), 0);
-        const blocked = items.filter((w) => !w.recurrence && w.status === '已阻塞').length;
-        const done = items.filter((w) => !w.recurrence && w.status === '已完成').length;
-        const completedInRange = items.filter(
-          (w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
-        ).length;
-        const openRisks = store.risks.filter(
-          (r) => r.projectId === pid && r.status !== '已关闭' && r.status !== '已缓解'
-        ).length;
+        const proj = pid === 'COMMON' ? null : projectsById.get(pid);
+        const group = summaryGroups.value.projects.get(pid);
+        const hours = matchingDatabaseHours(group?.hours ?? 0, databaseProjectHours.value.get(pid));
         return {
           id: pid,
           name: proj ? proj.name : '跨项目日常管理',
@@ -197,11 +262,11 @@ const summaryRows = computed(() => {
           archived: Boolean(proj?.archived),
           external: false,
           hours,
-          itemCount: items.length,
-          blocked,
-          done,
-          completedInRange,
-          openRisks,
+          itemCount: group?.itemCount ?? 0,
+          blocked: group?.blocked ?? 0,
+          done: group?.done ?? 0,
+          completedInRange: group?.completedInRange ?? 0,
+          openRisks: group?.openRisks ?? 0,
         };
       })
       .filter((r) => r.hours > 0 || r.itemCount > 0 || r.id !== 'COMMON')
@@ -216,9 +281,8 @@ const summaryRows = computed(() => {
 
   const rows = store.people
     .map((person) => {
-      const logs = rangedWorklogs.value.filter((wl) => wl.personId === person.id);
-      const items = rangedItems.value.filter((w) => personInvolvedInItem(w, person.id));
-      const hours = logs.reduce((s, l) => s + (l.hours ?? 0), 0);
+      const group = summaryGroups.value.people.get(person.id);
+      const hours = matchingDatabaseHours(group?.hours ?? 0, databasePersonHours.value.get(person.id));
       return {
         id: person.id,
         name: person.name,
@@ -226,15 +290,11 @@ const summaryRows = computed(() => {
         archived: Boolean(person.archived),
         external: Boolean(person.external),
         hours,
-        itemCount: items.length,
-        blocked: items.filter((w) => !w.recurrence && w.status === '已阻塞').length,
-        done: items.filter((w) => !w.recurrence && w.status === '已完成').length,
-        completedInRange: items.filter(
-          (w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)
-        ).length,
-        openRisks: store.risks.filter(
-          (r) => r.ownerId === person.id && r.status !== '已关闭' && r.status !== '已缓解'
-        ).length,
+        itemCount: group?.itemCount ?? 0,
+        blocked: group?.blocked ?? 0,
+        done: group?.done ?? 0,
+        completedInRange: group?.completedInRange ?? 0,
+        openRisks: group?.openRisks ?? 0,
       };
     })
     .filter((r) => {
@@ -275,15 +335,16 @@ watch([perspective, range, summaryRows], () => {
   }
 });
 
-const totalHours = computed(() => globalRollup.value.totalHours);
+const totalHours = computed(() => matchingDatabaseHours(
+  globalRollup.value.totalHours, verifiedDatabaseSummary.value?.hoursSummary.totalActualHours
+));
 const blockedCount = computed(() => rangedItems.value.filter((w) => !w.recurrence && w.status === '已阻塞').length);
 const doneCount = computed(() => rangedItems.value.filter((w) => !w.recurrence && w.status === '已完成').length);
 const completedInRangeCount = computed(
   () => store.workItems.filter((w) => !w.recurrence && w.status === '已完成' && Boolean(w.completedAt) && inRange(w.completedAt!)).length
 );
-const globalOpenItemsCount = computed(
-  () => store.workItems.filter((w) => isActiveWorkItem(w, today.value)).length
-);
+const globalOpenItemsCount = computed(() => verifiedDatabaseSummary.value?.itemHealth.activeItems ??
+  store.workItems.filter((w) => isActiveWorkItem(w, today.value)).length);
 const openRiskCount = computed(() => store.risks.filter((r) => r.status !== '已关闭' && r.status !== '已缓解').length);
 
 const activeEntityCount = computed(
@@ -710,28 +771,14 @@ const level1StackedTrend = computed<{
         ? getWeekRange(d).start
         : d;
 
-  const keysSet = new Set<string>();
-  rangedWorklogs.value.forEach((wl) => {
-    const date = (wl.date ?? '').slice(0, 10);
-    if (wl.hours && wl.hours > 0 && isValidCalendarDate(date)) keysSet.add(bucketKey(date));
-  });
-  const keys = [...keysSet].sort();
+  const { keys, totals } = buildTrendGroups(rangedWorklogs.value, new Set(top.map((entity) => entity.id)),
+    perspective.value, bucketKey, isValidCalendarDate);
 
   const series = top.map((ent) => ({
     id: ent.id,
     name: ent.name,
     color: ent.color,
-    data: keys.map((k) => {
-      const sum = rangedWorklogs.value
-        .filter((wl) => {
-          const matchEnt =
-            perspective.value === 'project' ? (wl.projectId || 'COMMON') === ent.id : wl.personId === ent.id;
-          const date = (wl.date ?? '').slice(0, 10);
-          return matchEnt && isValidCalendarDate(date) && bucketKey(date) === k;
-        })
-        .reduce((s, l) => s + (l.hours ?? 0), 0);
-      return Number(sum.toFixed(1));
-    }),
+    data: keys.map((k) => Number((totals.get(ent.id)?.get(k) ?? 0).toFixed(1))),
   }));
 
   return {
@@ -918,18 +965,12 @@ const level1PieData = computed(() => {
   const t = tokens.value;
   const pal = palette.value;
   if (pieMetric.value === 'category') {
-    const map = new Map<string, number>();
-    for (const wl of rangedWorklogs.value) {
-      if (!wl.hours || wl.hours <= 0) continue;
-      const cat = wl.workCategory?.trim() || '未分类';
-      map.set(cat, (map.get(cat) ?? 0) + wl.hours);
-    }
-    const sorted = [...map.entries()]
+    const sorted = [...summaryGroups.value.categories.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([cat, h], idx) => ({
         key: '__CATEGORY__',
         name: cat,
-        value: Number(h.toFixed(1)),
+        value: Number(matchingDatabaseHours(h, databaseCategoryHours.value.get(cat)).toFixed(1)),
         color: cat === '未分类' ? t.neutral : pal[idx % pal.length],
       }));
     if (sorted.length <= 7) return sorted;
@@ -1731,21 +1772,21 @@ const budgetSingleProjectContractGroups = computed<ContractModuleGroupView[]>(()
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同内投入</span>
-            <span class="pill ok pill-xs">{{ pctOf(globalRollup.inContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill ok pill-xs">{{ pctOf(dashboardInHours, totalHours).toFixed(1) }}%</span>
           </div>
-          <div class="metric-value">{{ globalRollup.inContractHours.toFixed(1) }}h</div>
+          <div class="metric-value">{{ dashboardInHours.toFixed(1) }}h</div>
           <div class="metric-sub">
-            {{ store.hoursToManDays(globalRollup.inContractHours).toFixed(2) }} 人天 · 已去重核算
+            {{ store.hoursToManDays(dashboardInHours).toFixed(2) }} 人天 · 已去重核算
           </div>
         </div>
         <div class="metric-tile">
           <div class="metric-label">
             <span>合同外投入</span>
-            <span class="pill warn pill-xs">{{ pctOf(globalRollup.outContractHours, globalRollup.totalHours).toFixed(1) }}%</span>
+            <span class="pill warn pill-xs">{{ pctOf(dashboardOutHours, totalHours).toFixed(1) }}%</span>
           </div>
-          <div class="metric-value">{{ globalRollup.outContractHours.toFixed(1) }}h</div>
+          <div class="metric-value">{{ dashboardOutHours.toFixed(1) }}h</div>
           <div class="metric-sub">
-            {{ store.hoursToManDays(globalRollup.outContractHours).toFixed(2) }} 人天 · 含额外支撑/未归属
+            {{ store.hoursToManDays(dashboardOutHours).toFixed(2) }} 人天 · 含额外支撑/未归属
           </div>
         </div>
         <div class="metric-tile">

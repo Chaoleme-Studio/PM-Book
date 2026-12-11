@@ -54,6 +54,10 @@ import { defaultSettings, isSettingForPlatform, readSettings, writeSettings, typ
 import { checkForUpdates, DEFAULT_UPDATE_REPO, isAllowedReleaseUrl } from './updater';
 import { watchWorkspaceVersion } from './workspaceWatcher';
 import { configureAppProfile } from './appProfile';
+import { cancelProjectNoteMediaMove, cleanupStagedNoteMedia, commitStagedNoteMedia, copyNoteMedia, finishProjectNoteMediaMove, isRegisteredExternalMedia, prepareProjectNoteMediaMove,
+  relocateNoteMedia, resolveNoteMedia, saveNoteMedia, stageNoteMedia,
+  type CleanupStagedNoteMediaRequest, type CommitStagedNoteMediaRequest, type CopyNoteMediaRequest, type ProjectMediaMoveRequest,
+  type RelocateNoteMediaRequest, type SaveNoteMediaRequest, type StageNoteMediaRequest } from './noteMedia';
 
 const appName = 'PM Book';
 const rendererDirectory = path.join(__dirname, '..', 'dist');
@@ -499,7 +503,6 @@ function registerIpc(): void {
           sampleMode: false,
           backups: [],
           migrationError: customCheck.error,
-          migrationCandidates: [],
         };
       }
     }
@@ -988,6 +991,51 @@ function registerIpc(): void {
     }
   );
 
+  ipcMain.handle('note-media:save', (event, request: SaveNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，图片未保存。');
+    return saveNoteMedia(activeDb, getPmbookHomeDir(), request);
+  });
+
+  ipcMain.handle('note-media:stage', (event, request: StageNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，图片未暂存。');
+    return stageNoteMedia(activeDb, getPmbookHomeDir(), request);
+  });
+
+  ipcMain.handle('note-media:commit-stage', (event, request: CommitStagedNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，图片未保存。');
+    return commitStagedNoteMedia(activeDb, getPmbookHomeDir(), request);
+  });
+
+  ipcMain.handle('note-media:cleanup-stage', (event, request: CleanupStagedNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，图片暂存未清理。');
+    return cleanupStagedNoteMedia(activeDb, getPmbookHomeDir(), request, activeSampleMode);
+  });
+
+  ipcMain.handle('note-media:relocate', (event, request: RelocateNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，媒体未移动。');
+    return relocateNoteMedia(activeDb, getPmbookHomeDir(), request);
+  });
+
+  ipcMain.handle('note-media:copy', (event, request: CopyNoteMediaRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，图片未复制。');
+    return copyNoteMedia(activeDb, getPmbookHomeDir(), request);
+  });
+
+  ipcMain.handle('note-media:prepare-project-move', (event, request: ProjectMediaMoveRequest) => {
+    if (!isMainFrame(event) || !activeDb) throw new Error('当前工作区不可用，媒体未移动。');
+    return prepareProjectNoteMediaMove(activeDb, request);
+  });
+
+  ipcMain.handle('note-media:finish-project-move', (event, token: unknown) => {
+    if (!isMainFrame(event) || !activeDb || typeof token !== 'string') throw new Error('无效的媒体迁移请求。');
+    return finishProjectNoteMediaMove(activeDb, token);
+  });
+
+  ipcMain.handle('note-media:cancel-project-move', (event, token: unknown) => {
+    if (!isMainFrame(event) || !activeDb || typeof token !== 'string') throw new Error('无效的媒体迁移请求。');
+    cancelProjectNoteMediaMove(activeDb, token);
+  });
+
   ipcMain.handle(
     'fs:import-work-file',
     (event, projectRootPath: unknown, targetDirPath: unknown, sourceAbsPath: unknown, mode: unknown) => {
@@ -1041,14 +1089,15 @@ function registerIpc(): void {
     );
   });
 
-  ipcMain.handle('draft:clear', (event, draftKey: unknown, updatedAtMs?: unknown) => {
+  ipcMain.handle('draft:clear', (event, draftKey: unknown, updatedAtMs?: unknown, expectedUpdatedAtMs?: unknown) => {
     if (!isMainFrame(event) || typeof draftKey !== 'string' || !draftKey.trim()) {
       throw new Error('非法草稿清理参数。');
     }
     return clearDraftFile(
       draftKey,
       getPmbookHomeDir(),
-      typeof updatedAtMs === 'number' ? updatedAtMs : undefined
+      typeof updatedAtMs === 'number' ? updatedAtMs : undefined,
+      typeof expectedUpdatedAtMs === 'number' ? expectedUpdatedAtMs : undefined
     );
   });
 
@@ -1173,9 +1222,16 @@ if (!hasLock) {
       protocol.handle('pmbook-media', (request) => {
         try {
           const url = new URL(request.url);
+          if (!activeDb) return new Response('Workspace unavailable', { status: 404 });
+          if (url.hostname === 'asset') {
+            const resolved = resolveNoteMedia(activeDb, getPmbookHomeDir(), url);
+            return resolved ? net.fetch(pathToFileURL(resolved).href) : new Response('File not found', { status: 404 });
+          }
+          if (url.hostname !== 'local') return new Response('Invalid media host', { status: 400 });
           const rawPath = url.searchParams.get('path');
           if (!rawPath) return new Response('Missing path', { status: 400 });
           const resolved = path.resolve(rawPath);
+          if (!isRegisteredExternalMedia(activeDb, resolved)) return new Response('Media not authorized', { status: 403 });
           if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
             return new Response('File not found', { status: 404 });
           }

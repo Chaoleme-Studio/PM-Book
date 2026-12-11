@@ -70,7 +70,7 @@ test('identical newly added anonymous activities on two sides remain two separat
 test('real CLI progress and desktop progress survive SQLite merge without dropping duplicate history',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-duplicate-activity-'));const file=path.join(dir,'workspace.db');let db;
   try {
-    db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-dup',projects:[],people:[{id:'U-ME',name:'我',tags:[]}],workItems:[{id:'WI-1',projectId:'',type:'任务',title:'任务',status:'未开始',ownerId:'U-ME',activities:[old,{...old}]}],worklogs:[],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+    db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-dup',projects:[],people:[{id:'U-ME',name:'我',tags:[]}],workItems:[{id:'WI-1',projectId:'',type:'任务',title:'任务',status:'未开始',ownerId:'U-ME',activities:[old,{...old}]}],worklogs:[],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
     const base=readWorkspaceFromDb(db),desktop=structuredClone(base);desktop.workItems[0].activities.unshift(newAct('ACT-desktop','桌面新增'));
     const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'local'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),XDG_CACHE_HOME:path.join(dir,'cache'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
     const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'items','progress','--id','WI-1','--text','CLI新增','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8'});

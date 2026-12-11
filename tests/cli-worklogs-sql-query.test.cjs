@@ -61,6 +61,42 @@ function textLikeCli(rows, hpd) {
   return [header, ...rows.map((l) => `- ${l.id} [${l.date}] ${l.personId} ${l.hours === null ? '待补工时' : `${l.hours}h`} · ${l.note}`)].join('\n') + '\n';
 }
 
+test('CLI uses only config.json for the workspace directory and protects missing configured databases', () => {
+  const f = fixture();
+  try {
+    fs.mkdirSync(f.env.PMBOOK_HOME, { recursive: true });
+    const ignoredDir = path.join(f.dir, 'ignored');
+    fs.writeFileSync(path.join(f.env.PMBOOK_HOME, 'settings.json'), JSON.stringify({ dbDir: ignoredDir }));
+    const args = [path.resolve('scripts/pmbook-cli.mjs'), 'db', 'path', '--json'];
+    const resolve = () => spawnSync(process.execPath, args, { env: f.env, encoding: 'utf8' });
+    const defaults = resolve();
+    assert.equal(defaults.status, 0, defaults.stderr);
+    assert.equal(JSON.parse(defaults.stdout).dbPath, path.join(f.env.PMBOOK_HOME, 'pmbook.db'));
+
+    const customDir = path.join(f.dir, 'custom');
+    fs.mkdirSync(customDir);
+    const customFile = path.join(customDir, 'pmbook.db');
+    const db = initRelational(customFile);
+    upsertWorklog(db, { id: 'WL-1', date: '2026-12-10', projectId: 'P-1', hours: 2, note: '配置目录' }, 0);
+    db.close();
+    fs.writeFileSync(path.join(f.env.PMBOOK_HOME, 'config.json'), JSON.stringify({ dbDir: customDir }));
+    const configured = resolve();
+    assert.equal(configured.status, 0, configured.stderr);
+    assert.equal(JSON.parse(configured.stdout).dbPath, customFile);
+    const list = spawnSync(process.execPath, [path.resolve('scripts/pmbook-cli.mjs'), 'worklogs', 'list', '--json'],
+      { env: f.env, encoding: 'utf8' });
+    assert.equal(list.status, 0, list.stderr);
+    assert.equal(JSON.parse(list.stdout)[0].note, '配置目录');
+
+    fs.unlinkSync(customFile);
+    const missing = spawnSync(process.execPath, [path.resolve('scripts/pmbook-cli.mjs'), 'worklogs', 'list', '--json'],
+      { env: f.env, encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /自定义目录|配置目录/);
+    assert.equal(fs.existsSync(customFile), false);
+  } finally { f.close(); }
+});
+
 test('filtered SQL repository and actual CLI match the desktop snapshot over 12,000 records', () => {
   const f = fixture();
   let db;
@@ -157,6 +193,20 @@ test('read-only relational databases are queried without writing and legacy payl
     const rejected = f.run([], { target: legacyFile });
     assert.equal(rejected.status, 1);
     assert.match(rejected.stderr, /payload/);
+
+    const v1File = path.join(f.dir, 'schema-v1.db');
+    const v1 = initRelational(v1File);
+    v1.prepare("UPDATE schema_migrations SET name='workspace_schema_v1'").run();
+    v1.close();
+    const v1Hash = crypto.createHash('sha256').update(fs.readFileSync(v1File)).digest('hex');
+    const oldRead = f.run([], { target: v1File });
+    assert.equal(oldRead.status, 1);
+    assert.match(oldRead.stderr, /重建数据库/);
+    const oldWrite = spawnSync(process.execPath, [path.resolve('scripts/pmbook-cli.mjs'), 'items', 'create', '--title', '测试', '--data', v1File],
+      { env: f.env, encoding: 'utf8' });
+    assert.equal(oldWrite.status, 1);
+    assert.match(oldWrite.stderr, /重建数据库/);
+    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(v1File)).digest('hex'), v1Hash);
   } finally { try { fs.chmodSync(f.file, 0o644); } catch { /* file may not exist */ } f.close(); }
 });
 
@@ -239,7 +289,7 @@ test('worklog rows, UID and workday length use one SQLite read snapshot', () => 
   } finally { f.close(); }
 });
 
-test('missing, non-SQLite and uninitialized databases keep their CLI errors and empty behavior', () => {
+test('missing, non-SQLite and uninitialized databases are rejected on read', () => {
   const f = fixture();
   try {
     let result = f.run([], { target:path.join(f.dir, 'missing.db') });
@@ -257,8 +307,8 @@ test('missing, non-SQLite and uninitialized databases keep their CLI errors and 
     assert.match(result.stderr, /数据库文件不是 SQLite 格式/);
     const db = new DatabaseSync(f.file); db.close();
     result = f.run([]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), []);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /重建数据库|尚未初始化/);
     const initialized = initRelational(path.join(f.dir, 'initialized.db'));
     initialized.prepare("UPDATE meta SET value=? WHERE key='ui_state'").run('not-json');
     initialized.close();

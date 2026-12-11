@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
  * Generate app and tray icons from `public/icon.jpg` into `public/branding/`.
- * The legacy root `icon.jpg` is also supported and takes precedence if present.
  * The committed Windows ICO includes multiple resolutions for Explorer and
  * Task Manager, and is available to Windows/Linux builds without macOS tools.
  */

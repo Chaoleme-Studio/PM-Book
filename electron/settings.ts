@@ -28,14 +28,11 @@ export function isSettingForPlatform(platform: NodeJS.Platform, key: unknown, va
 }
 
 export const CONFIG_FILENAME = 'config.json';
-export const LEGACY_SETTINGS_FILENAME = 'settings.json';
 
 export function readSettings(baseDir: string): Settings {
   const configPath = path.join(baseDir, CONFIG_FILENAME);
-  const legacyPath = path.join(baseDir, LEGACY_SETTINGS_FILENAME);
-  const targetPath = fs.existsSync(configPath) ? configPath : legacyPath;
   try {
-    const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as Partial<Settings>;
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Partial<Settings>;
     return {
       showDock: typeof parsed.showDock === 'boolean' ? parsed.showDock : defaultSettings.showDock,
       showTray: typeof parsed.showTray === 'boolean' ? parsed.showTray : defaultSettings.showTray,

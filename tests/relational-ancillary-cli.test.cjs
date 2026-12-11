@@ -22,13 +22,12 @@ test('real CLI rejects a stale report version, then updates a freshly read versi
   db.exec('PRAGMA journal_mode=WAL;');
   db.exec(WORKSPACE_SCHEMA);
   db.exec("INSERT INTO meta VALUES('initialized','1'),('workspace_uid','ws-test'),('revision','1')");
-  const names = ['signals', 'notes', 'notifications', 'mention_todos', 'risks', 'report_snapshots'];
+  const names = ['signals', 'notes', 'notifications', 'risks', 'report_snapshots'];
   const report = { id: 'REPORT-1', period: '历史周报', createdAt: '2026-12-10', totalHours: 3, totalDays: 0.375, summary: '摘要', markdown: '# 原文', entries: [{ date: '2026-12-10', personId: 'U-old', projectId: 'P-old', itemId: 'WI-old', hours: 3, note: '内容' }], referenceIds: { projectIds: ['P-old'], personIds: ['U-old'], itemIds: ['WI-old'] }, reportTitle: '人工撰写', reportContentHtml: '<p>不能丢失</p>', isFreeReport: true };
   upsertAncillary(db, 'report_snapshots', report, 0);
   upsertAncillary(db, 'signals', { id: 'SIG-1', createdAt: '2026-12-10', projectId: 'P-old', raw: '速记', mentions: ['TMP-old'], sourceHint: '速记', aiSuggestion: '', __quickCaptureToken: 'same-token' }, 0);
   upsertAncillary(db, 'notes', { id: 'NOTE-1', title: '笔记', projectId: '', tags: ['业务'], contentHtml: '<p>原始</p>', pinned: false, createdAt: '2026', updatedAt: '2026' }, 0);
   upsertAncillary(db, 'risks', { id: 'RSK-1', projectId: '', kind: '风险', title: '风险', level: '中', probability: '低', status: '开放', ownerId: 'TMP-old', mitigation: '', createdAt: '2026', updatedAt: '2026' }, 0);
-  upsertAncillary(db, 'mention_todos', { id: 'MTD-1', personId: 'TMP-old', projectId: '', sourceKind: 'signal', sourceRefId: 'SIG-1', text: '历史', status: 'pending', createdAt: '2026' }, 0);
   for (let i = 0; i < 201; i++) upsertAncillary(db, 'notifications', { id: `N-${i}`, message: `保留${i}`, level: 'info', timestamp: '2026', read: false }, i);
   db.close();
   try {
@@ -45,7 +44,6 @@ test('real CLI rejects a stale report version, then updates a freshly read versi
     assert.deepEqual(cleared.originalSnapshot.entries, report.entries);
     assert.equal(ok(run('notes', 'list'))[0].tags[0], '业务');
     assert.equal(ok(run('risks', 'update', '--id', 'RSK-1', '--mitigation', '已跟进')).risk.mitigation, '已跟进');
-    assert.equal(ok(run('todos', 'done', '--id', 'MTD-1')).todo.status, 'done');
     const read = new DatabaseSync(file, { readOnly: true });
     try {
       for (const name of names) assert.equal(ancillaryTableState(read, name), 'relational');

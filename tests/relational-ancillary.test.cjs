@@ -11,13 +11,12 @@ function data() {
     signals: { id: 'SIG-1', createdAt: '2026-12-10 16:22', projectId: 'P-removed', raw: '与 @临时用户 确认', mentions: ['TEMP-1', 'U-deleted', 'TEMP-1'], sourceHint: '速记', aiSuggestion: '处理', __quickCaptureToken: 'retry-token-123' },
     notes: { id: 'NOTE-1', title: '自由笔记', projectId: 'P-old', linkedMeetingIds: [], linkedItemIds: [], tags: ['甲', '乙', '甲'], contentHtml: '<p>内容 <strong>保留</strong></p>', pinned: false, createdAt: '2026-12-01', updatedAt: '2026-12-10', createdBy: 'cli', updatedBy: 'human', source: 'agent' },
     notifications: { id: 'N-1', message: '冲突详情', level: 'warn', timestamp: '2026-12-10 16:23:01', read: false },
-    mention_todos: { id: 'MTD-1', personId: 'TEMP-one-time', projectId: 'P-deleted', sourceKind: 'meeting', sourceRefId: 'cand:deleted', targetItemId: 'WI-deleted', activityId: 'ACT-deleted', meetingId: 'MTG-deleted', text: '待核实', dueDate: '', status: 'done', createdAt: '2026-12-01', completedAt: '2026-12-02' },
     risks: { id: 'RSK-1', projectId: 'P-deleted', kind: '风险', title: '外部风险', level: '中', probability: '低', status: '开放', ownerId: 'TEMP-old', linkedItemId: 'WI-gone', mitigation: '@临时用户', dueDate: '', createdAt: '2026-12-01', updatedAt: '2026-12-05', createdBy: 'U-ME', updatedBy: 'cli', source: 'agent' },
     report_snapshots: { id: 'REPORT-1', kind: 'weekly', period: '2026-W50', createdAt: '2026-12-10', totalHours: 5.123456789, totalDays: 0.640432098625, hoursPerDay: 8, summary: '小结', markdown: '# 原文', entries: [{ worklogId: 'WL-gone', meetingId: 'MTG-gone', date: '2026-12-10', personId: 'TEMP-old', projectId: 'P-old', itemId: 'WI-gone', hours: 3, note: '对账', futureSnapshotField: { proof: '原样' } }], referenceIds: { projectIds: ['P-old'], personIds: ['TEMP-old'], itemIds: ['WI-gone'], more: ['任意原样'] }, referenceRemapWarning: false, reportKind: 'weekly', reportTitle: '可编辑的报告', reportProjectId: '', reportTags: ['报告', '日报', '报告'], reportContentHtml: '<p>用户 <strong>编辑</strong></p>', reportPinned: true, reportUpdatedAt: '2026-12-10', isFreeReport: true, reportCreatedBy: 'cli', reportUpdatedBy: 'human', reportSource: 'agent' },
   };
 }
 
-test('six relational entities store business columns, preserve ordered references and free report content', () => {
+test('relational entities store business columns, preserve ordered references and free report content', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec('PRAGMA foreign_keys=ON');

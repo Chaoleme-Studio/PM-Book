@@ -19,7 +19,7 @@ function isolatedEnv(dir) {
   return env;
 }
 
-test('desktop and CLI share canonical v2 normalization and mention participant sync', async () => {
+test('desktop and CLI share canonical v2 normalization and mention extraction', async () => {
   const core = await import(pathToFileURL(path.resolve('packages/core/src/v2Migration.ts')).href);
   const item = {
     id: 'WI-001', type: '需求', dueDate: '2026-12-10',
@@ -60,16 +60,6 @@ test('desktop and CLI share canonical v2 normalization and mention participant s
   assert.deepEqual(core.extractMentionedPersonIds(text, people), expected);
   assert.deepEqual(core.extractCliMentionedPersonIds(text, people), expected);
   assert.deepEqual(core.extractMentionedPersonIds('@张三', people), [], 'ambiguous plain names are not assigned');
-  const migrationInput = { id: 'WI-SYNC', title: '@旧名(U-02)', summary: '@王华 核对', activities: [], participantIds: ['U-01'] };
-  const uiItem = structuredClone(migrationInput);
-  const cliItem = structuredClone(migrationInput);
-  const todos = [{ targetItemId: 'WI-SYNC', personId: 'U-03' }];
-  assert.equal(core.syncItemMentionParticipants(uiItem, people, todos), true);
-  assert.equal(core.syncItemMentionParticipants(cliItem, people, todos), true);
-  assert.deepEqual(cliItem, uiItem);
-  uiItem.participantIds = [];
-  assert.equal(core.syncItemMentionParticipants(uiItem, people, todos), false);
-  assert.deepEqual(uiItem.participantIds, [], 'the migration marker must preserve a later manual removal');
 });
 
 test('real SQLite data has matching desktop and CLI normalization and mention participants', async () => {
@@ -80,7 +70,7 @@ test('real SQLite data has matching desktop and CLI normalization and mention pa
   let server;
   try {
     const initial = {
-      projects: [], files: [], signals: [], meetings: [], worklogs: [], reportSnapshots: [], notes: [], risks: [], milestones: [], mentionTodos: [],
+      projects: [], files: [], signals: [], meetings: [], worklogs: [], reportSnapshots: [], notes: [], risks: [], milestones: [],
       people: [{ id: 'U-ME', name: '我自己', short: '我' }, { id: 'U-02', name: '张三', short: '张' }, { id: 'U-03', name: '王华', short: '王' }],
       workItems: [{ id: 'WI-001', type: '需求', title: '历史事项', summary: '请 @旧名(U-02) 核实', status: '进行中', projectId: '', ownerId: 'U-ME', lastMovedAt: '', dueDate: '2026-12-10', riskNote: '保留理由' }],
       contracts: [{ id: 'CT-001', projectId: '', name: '合同', modules: [{ id: 'MOD-001', code: ' 01 ', name: ' 功能 ', scope: 'in', description: '保留合同说明' }] }],
@@ -102,11 +92,10 @@ test('real SQLite data has matching desktop and CLI normalization and mention pa
     assert.equal(readRaw.type, '需求', 'read-only normalization must not rewrite the row');
     assert.equal(readRaw.riskNote, '保留理由');
 
-    const uiItem = desktop.normalizeWorkItemV2(snapshot.workItems[0]);
-    desktop.syncItemMentionParticipants(uiItem, snapshot.people, []);
-    run('items', 'progress', '--id', 'WI-001', '--text', '后续推进');
+    const expectedParticipants = desktop.extractMentionedPersonIds('后续推进 @旧名(U-02)', snapshot.people);
+    run('items', 'progress', '--id', 'WI-001', '--text', '后续推进 @旧名(U-02)');
     const itemAfterCli = readWorkspaceFromDb(db).workItems.find((entry) => entry.id === 'WI-001');
-    assert.deepEqual(itemAfterCli.participantIds, uiItem.participantIds);
+    assert.deepEqual(itemAfterCli.participantIds, expectedParticipants);
     assert.deepEqual(itemAfterCli.participantIds, ['U-02']);
     const created = run('items', 'create', '--title', '多人协作', '--summary', '请 @旧名(U-02) @王华 核实').item;
     assert.deepEqual(created.participantIds, desktop.extractMentionedPersonIds(created.summary, snapshot.people));

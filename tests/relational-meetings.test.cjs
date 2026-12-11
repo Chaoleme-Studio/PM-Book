@@ -167,22 +167,23 @@ test('meeting occurrence semantics distinguish cancellation, ordinary dates and 
   }
 });
 
-test('older relational meetings receive the deleted target title column cleanly', () => {
-  const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb } = require('../build/dist-electron/db.js');
+test('the current meeting schema requires the deleted target title column', () => {
+  const { openDatabase, writeWorkspaceToDb } = require('../build/dist-electron/db.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-meeting-column-'));
   const file = path.join(dir, 'workspace.db');
   let db;
   try {
     db = openDatabase(file);
-    writeWorkspaceToDb(db, { workspaceUid: 'ws-column', projects: [], people: [], workItems: [], worklogs: [], contracts: [], signals: [], meetings: [{ id: 'MTG-1', title: '旧会议', candidates: [{ id: 'C-1', text: '历史候选' }] }], files: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(db, { workspaceUid: 'ws-column', projects: [], people: [], workItems: [], worklogs: [], contracts: [], signals: [], meetings: [{ id: 'MTG-1', title: '旧会议', candidates: [{ id: 'C-1', text: '历史候选' }] }], files: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     db.close();
     db = null;
-    const old = new DatabaseSync(file);
-    old.exec("ALTER TABLE meeting_candidates DROP COLUMN deleted_target_item_title; DELETE FROM schema_migrations WHERE name = 'meeting_candidate_deleted_title_v1'");
-    old.close();
-    db = openDatabase(file);
-    assert.ok(db.prepare("PRAGMA table_info('meeting_candidates')").all().some((col) => col.name === 'deleted_target_item_title'));
-    assert.equal(readWorkspaceFromDb(db).meetings[0].candidates[0].text, '历史候选');
+    const damaged = new DatabaseSync(file);
+    damaged.exec('ALTER TABLE meeting_candidates DROP COLUMN deleted_target_item_title');
+    damaged.close();
+    assert.throws(() => openDatabase(file), /会议候选事项字段不完整/);
+    db = new DatabaseSync(file, { readOnly: true });
+    assert.ok(!db.prepare("PRAGMA table_info('meeting_candidates')").all().some((col) => col.name === 'deleted_target_item_title'));
+    assert.equal(db.prepare('SELECT text FROM meeting_candidates').get().text, '历史候选');
   } finally {
     db?.close();
     fs.rmSync(dir, { recursive: true, force: true });

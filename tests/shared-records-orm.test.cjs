@@ -17,7 +17,6 @@ test('shared ORM repository preserves each remaining table and caller transactio
       notifications: { id:'N-1', timestamp:'2026-12-10', read:false },
       notes: { id:'NOTE-1', projectId:'P-1', pinned:true, updatedAt:'2026-12-10', tags:['标签'], linkedMeetingIds:[], linkedItemIds:[] },
       risks: { id:'RISK-1', projectId:'P-1', level:'中', status:'开放' },
-      mention_todos: { id:'MT-1', personId:'U-1', projectId:'P-1', status:'pending' },
     };
     db.exec('BEGIN');
     for (const [name, record] of Object.entries(samples)) {

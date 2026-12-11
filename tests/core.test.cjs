@@ -41,11 +41,14 @@ test('platform settings persist atomically and validate platforms', () => {
     assert.equal(isSettingForPlatform('linux', 'showTray', true), true);
     assert.equal(isSettingForPlatform('linux', 'showTaskbar', false), false);
 
-    writeSettings(dir, { showDock: false, showTray: true, showTaskbar: true, closeToTray: false, dbDir: '' });
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ dbDir: '/ignored-old-location' }));
+    assert.equal(readSettings(dir).dbDir, '', 'settings come from config.json only');
+    writeSettings(dir, { showDock: false, showTray: true, showTaskbar: true, closeToTray: false, dbDir: '/configured-location' });
     const loaded = readSettings(dir);
     assert.equal(loaded.showDock, false);
     assert.equal(loaded.showTray, true);
     assert.equal(loaded.closeToTray, false);
+    assert.equal(loaded.dbDir, '/configured-location');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -863,13 +866,15 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     assert.equal(bodyTimeoutRes.ok, false);
     assert.match(bodyTimeoutRes.error, /超时/);
 
-    // Legacy release .sha256 timeout returns ok: true WITH explicit shaWarning instead of silent empty sha256
-    const legacyShaTimeoutRes = await checkForUpdates({
+    // A release without an authenticated update manifest cannot be used for updates.
+    const missingManifestRequests = [];
+    const missingManifestRes = await checkForUpdates({
       currentVersion: '0.1.0',
       platform: 'darwin',
       arch: 'arm64',
       timeoutMs: 40,
       fetchFn: async (url) => {
+        missingManifestRequests.push(String(url));
         if (String(url).includes('/releases?')) {
           return {
             ok: true,
@@ -894,17 +899,13 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
             ],
           };
         }
-        return {
-          ok: true,
-          status: 200,
-          text: () => new Promise(() => { }),
-        };
+        throw new Error('unexpected standalone asset request');
       },
     });
-    assert.equal(legacyShaTimeoutRes.ok, true);
-    assert.equal(legacyShaTimeoutRes.hasUpdate, true);
-    assert.equal(legacyShaTimeoutRes.sha256, '');
-    assert.match(legacyShaTimeoutRes.shaWarning || '', /超时|失败/);
+    assert.equal(missingManifestRes.ok, false);
+    assert.equal(missingManifestRes.hasUpdate, false);
+    assert.match(missingManifestRes.error || '', /update\.json/);
+    assert.equal(missingManifestRequests.some((url) => url.endsWith('.sha256')), false);
 
     // Invalid/unrelated token (401/403) automatically retries unauthenticated on public repo
     const badTokenRetryRes = await checkForUpdates({
@@ -2064,7 +2065,7 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
       db.close();
     }
 
-    // 3. Multi-person @mention on ONE task -> 1 actual WorkItem + 3 independent MentionTodos
+    // 3. Multi-person @mention on ONE task -> 1 actual WorkItem with three participants
     const taskRes = JSON.parse(
       execFileSync(
         'node',
@@ -2094,8 +2095,6 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
     const allItemsAfterMention = JSON.parse(execFileSync('node', [cliScript, 'items', 'list', '--json'], { encoding: 'utf8', env }));
     assert.equal(allItemsAfterMention.length, 1, 'multiple @mentions must share ONE actual WorkItem');
 
-    const todosBefore = JSON.parse(execFileSync('node', [cliScript, 'todos', 'list', '--json'], { encoding: 'utf8', env }));
-    assert.equal(todosBefore.length, 0, 'new mentions must not create historical personal todos');
     assert.deepEqual([...allItemsAfterMention[0].participantIds].sort(), [u1, u2, u3].sort());
     assert.equal(allItemsAfterMention[0].ownerId, 'U-ME');
 
@@ -2401,7 +2400,7 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
     const xlsxDrafts = parseContractModuleRows(xlsxRows);
     assert.equal(xlsxDrafts.length, 3, '消费帮扶 + 选品专题 + 结算专题');
 
-    // 8. CLI clearing `--due none` clears MentionTodo.dueDate & `--module none` sets unassigned attribution
+    // 8. CLI clearing `--due none` removes the item deadline
     const fakeHomeCli = path.join(dir, 'cliHome');
     fs.mkdirSync(fakeHomeCli, { recursive: true });
     const cliEnv = {
@@ -2423,20 +2422,7 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
         { encoding: 'utf8', env: cliEnv }
       )
     ).item;
-    const oldDb = openDatabase(path.join(cliEnv.PMBOOK_HOME, 'pmbook.db'));
-    try {
-      const ws = readWorkspaceFromDb(oldDb);
-      ws.mentionTodos.push({
-        id: 'MTD-001', personId: ws.people.find((person) => person.name === '李薇').id,
-        projectId: cp, sourceKind: 'item_body', sourceRefId: cwi.id, targetItemId: cwi.id,
-        text: '旧待办', dueDate: '2026-12-25', status: 'pending', createdAt: '2026-12-01'
-      });
-      writeWorkspaceToDb(oldDb, ws);
-    } finally { oldDb.close(); }
     execFileSync('node', [cliScript, 'items', 'update', '--id', cwi.id, '--due', 'none', '--json'], { encoding: 'utf8', env: cliEnv });
-    const todosClearedDue = JSON.parse(execFileSync('node', [cliScript, 'todos', 'list', '--json'], { encoding: 'utf8', env: cliEnv }));
-    assert.equal(todosClearedDue.length, 1, 'legacy todo remains available');
-    assert.equal(todosClearedDue[0].dueDate || '', '', 'clearing item dueDate clears historical todo dueDate');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2474,6 +2460,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
     hydrateDraftsFromDesktop,
     loadFormDraft,
     saveFormDraft,
+    setActiveDraftNamespace,
     resetDraftCacheForTests,
   } = await import('../src/utils/drafts.ts');
   const { rebaseInFlightAfterMerge } = await import('../src/utils/rebaseInFlight.ts');
@@ -3018,7 +3005,6 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       store.addMeetingCandidate(mtg.id, uZhang.id, '请 @张勇 提供材料');
       store.addMeetingCandidate(mtg.id, uLi.id, '请 @李薇 整理采购台账');
       store.addMeetingCandidate(mtg.id, uZhao.id, '请 @赵静 排查服务器故障');
-      assert.equal(store.mentionTodos.filter((t) => t.meetingId === mtg.id).length, 0);
       for (const candidate of mtg.candidates) store.confirmMeetingCandidate(mtg.id, candidate.id);
       const tasks = mtg.candidates.map((candidate) => store.workItems.find((item) => item.id === candidate.targetItemId));
       assert.deepEqual(tasks.map((item) => item.participantIds), [[uWang.id], [uZhang.id], [uLi.id], [uZhao.id]]);
@@ -3113,6 +3099,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
     // 5. Async draft hydration race protection + Deep 4-level module dir + UNC path idempotency
     // -------------------------------------------------------------------------
     resetDraftCacheForTests();
+    setActiveDraftNamespace('prod:hydration-race');
     let resolveSlowDiskLoad;
     globalThis.window.desktop.loadAllDraftFiles = () =>
       new Promise((resolve) => {
@@ -3123,8 +3110,8 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
     // User edits and saves a new draft while initial disk hydration is still in-flight!
     saveFormDraft('meeting:create', { title: '用户最新输入的草稿' });
     resolveSlowDiskLoad({
-      'meeting:create': { title: '磁盘上的过期旧草稿' },
-      'other:untouched': { title: '未触碰草稿可正常加载' },
+      'prod:hydration-race::meeting:create': { __pmbookDraftEnvelope: 1, updatedAtMs: 100, payload: { title: '磁盘上的过期旧草稿' } },
+      'prod:hydration-race::other:untouched': { __pmbookDraftEnvelope: 1, updatedAtMs: 100, payload: { title: '未触碰草稿可正常加载' } },
     });
     await hydrationTask;
 
@@ -3497,7 +3484,6 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
       store.confirmMeetingCandidate(mtg1.id, mtg1.candidates[0].id);
       const candTask = store.workItems.find((item) => item.id === mtg1.candidates[0].targetItemId);
       assert.deepEqual([...candTask.participantIds].sort(), [uWang.id, uZhang.id].sort());
-      assert.equal(store.mentionTodos.filter((t) => t.meetingId === mtg1.id).length, 0);
 
       const mtg2 = store.createMeeting({ projectId: pA.id, title: '采购跟进会', notes: '请 @王翔 核实采购数据' });
       store.addMeetingCandidate(mtg2.id, uWang.id, '请 @王翔 核实采购数据');
@@ -3605,12 +3591,12 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
     resetDraftCacheForTests();
     memStorage.clear();
 
-    setActiveDraftNamespace('prod');
+    setActiveDraftNamespace('prod:workspace-a');
     saveFormDraft('item-progress:WI-001', { text: '正式库WI-001草稿', hoursInput: '3', attachmentIds: [] });
-    setActiveDraftNamespace('sample');
+    setActiveDraftNamespace('sample:workspace-b');
     assert.equal(loadFormDraft('item-progress:WI-001'), null, 'sample workspace must not read prod workspace draft');
     saveFormDraft('item-progress:WI-001', { text: '示例库WI-001草稿', hoursInput: '1', attachmentIds: [] });
-    setActiveDraftNamespace('prod');
+    setActiveDraftNamespace('prod:workspace-a');
     assert.deepEqual(
       loadFormDraft('item-progress:WI-001'),
       { text: '正式库WI-001草稿', hoursInput: '3', attachmentIds: [] },
@@ -3620,8 +3606,9 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
     // Simulate restart: clear in-memory cache, seed localStorage with NEWER draft (t=5000) and disk IPC with OLDER draft (t=1000)
     resetDraftCacheForTests();
     memStorage.clear();
+    setActiveDraftNamespace('prod:workspace-a');
     globalThis.localStorage.setItem(
-      'pmbook_v2_draft:item-progress:WI-999',
+      'pmbook_v2_draft:prod:workspace-a::item-progress:WI-999',
       JSON.stringify({
         __pmbookDraftEnvelope: 1,
         updatedAtMs: 5000,
@@ -3629,7 +3616,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
       })
     );
     globalThis.window.desktop.loadAllDraftFiles = async () => ({
-      'item-progress:WI-999': {
+      'prod:workspace-a::item-progress:WI-999': {
         __pmbookDraftEnvelope: 1,
         updatedAtMs: 1000,
         payload: { text: '磁盘较旧草稿', hoursInput: '1', attachmentIds: [] },
@@ -3987,22 +3974,22 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
     fs.mkdirSync(draftHome, { recursive: true });
     resetDraftCacheForTests();
     memStorage.clear();
-    setActiveDraftNamespace('prod');
+    setActiveDraftNamespace('prod:race-uid');
 
     // Out-of-order IPC queue simulation: newer write (ts=2000) hits disk FIRST, stale queued write (ts=1000) arrives AFTER
-    const newerRes = saveDiskDraftFile('prod::item-progress:WI-RACE', { text: '第二次最新编辑' }, draftHome, 2000);
+    const newerRes = saveDiskDraftFile('prod:race-uid::item-progress:WI-RACE', { text: '第二次最新编辑' }, draftHome, 2000);
     assert.equal(newerRes.ok, true);
     assert.equal(Boolean(newerRes.skippedStale), false);
-    const staleRes = saveDiskDraftFile('prod::item-progress:WI-RACE', { text: '排队的第一次旧编辑' }, draftHome, 1000);
+    const staleRes = saveDiskDraftFile('prod:race-uid::item-progress:WI-RACE', { text: '排队的第一次旧编辑' }, draftHome, 1000);
     assert.equal(staleRes.ok, true);
     assert.equal(staleRes.skippedStale, true, 'disk draft handler must ignore stale out-of-order IPC write');
     const diskMapAfterRace = loadAllDraftFilesWithMeta(draftHome);
-    assert.deepEqual(diskMapAfterRace['prod::item-progress:WI-RACE'].payload, { text: '第二次最新编辑' });
+    assert.deepEqual(diskMapAfterRace['prod:race-uid::item-progress:WI-RACE'].payload, { text: '第二次最新编辑' });
 
     // Stale clear (ts=1500 < 2000) must also NOT delete newer draft (ts=2000)
-    const staleClear = clearDiskDraftFile('prod::item-progress:WI-RACE', draftHome, 1500);
+    const staleClear = clearDiskDraftFile('prod:race-uid::item-progress:WI-RACE', draftHome, 1500);
     assert.equal(staleClear.skippedStale, true);
-    assert.ok(loadAllDraftFilesWithMeta(draftHome)['prod::item-progress:WI-RACE']);
+    assert.ok(loadAllDraftFilesWithMeta(draftHome)['prod:race-uid::item-progress:WI-RACE']);
 
     // Interrupted clear: draft saved to disk, user submits form (clearFormDraft writes tombstone to localStorage),
     // but clearDraftFile IPC is interrupted before reaching disk! On restart, cleared draft MUST NOT resurrect!
@@ -4017,20 +4004,21 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
       },
       loadAllDraftFiles: async () => loadAllDraftFilesWithMeta(draftHome),
     };
-    setActiveDraftNamespace('prod');
+    setActiveDraftNamespace('prod:race-uid');
     saveFormDraft('item-progress:WI-SUBMITTED', { text: '已提交推进草稿', hoursInput: '2', attachmentIds: [] });
     // Verify disk has the draft
-    assert.ok(loadAllDraftFilesWithMeta(draftHome)['item-progress:WI-SUBMITTED']);
+    assert.ok(loadAllDraftFilesWithMeta(draftHome)['prod:race-uid::item-progress:WI-SUBMITTED']);
     // Now drop clear IPC and call clearFormDraft
     dropClearIpc = true;
     clearFormDraft('item-progress:WI-SUBMITTED');
     assert.ok(
-      loadAllDraftFilesWithMeta(draftHome)['item-progress:WI-SUBMITTED'],
+      loadAllDraftFilesWithMeta(draftHome)['prod:race-uid::item-progress:WI-SUBMITTED'],
       'disk still has old file because clear IPC was interrupted'
     );
     // Simulate app restart (clear in-memory cache, keep localStorage tombstone + disk old file)
     dropClearIpc = false;
     resetDraftCacheForTests();
+    setActiveDraftNamespace('prod:race-uid');
     await hydrateDraftsFromDesktop({ force: true });
     assert.equal(
       loadFormDraft('item-progress:WI-SUBMITTED'),
@@ -4357,7 +4345,6 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
       const promotedByWang = store.workItems.find((item) => item.id === mtgCo.candidates[0].targetItemId);
       assert.ok(promotedByWang);
       assert.deepEqual([...promotedByWang.participantIds].sort(), [uWang.id, uZhang.id].sort());
-      assert.equal(store.mentionTodos.filter((t) => t.meetingId === mtgCo.id).length, 0);
       store.confirmMeetingCandidate(mtgCo.id, mtgCo.candidates[0].id);
       assert.equal(mtgCo.candidates[0].targetItemId, promotedByWang.id);
 
@@ -4888,7 +4875,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
     };
 
     resetDraftCacheForTests();
-    setActiveDraftNamespace('prod');
+    setActiveDraftNamespace('prod:quota-uid');
     globalThis.localStorage = quotaThrowingStorage;
     globalThis.window.localStorage = quotaThrowingStorage;
     try {
@@ -4900,6 +4887,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
 
       // Simulate restart while localStorage STILL throws QuotaExceededError
       resetDraftCacheForTests();
+      setActiveDraftNamespace('prod:quota-uid');
       await hydrateDraftsFromDesktop({ force: true });
       const recoveredDraft = loadFormDraft('item-progress:WI-QUOTA');
       assert.deepEqual(recoveredDraft, {
@@ -4913,14 +4901,14 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       assert.equal(loadFormDraft('item-progress:WI-QUOTA'), null);
       const diskMetaAfterClear = loadAllDraftFilesWithMeta(r4DraftHome);
       assert.equal(
-        Boolean(diskMetaAfterClear['item-progress:WI-QUOTA']?.deleted),
+        Boolean(diskMetaAfterClear['prod:quota-uid::item-progress:WI-QUOTA']?.deleted),
         true,
         'disk draft file must record deletion tombstone'
       );
 
       // Out-of-order older saveDraftFile(updatedAtMs = 1) must be skipped as stale by the disk tombstone!
       const staleSaveAfterTombstone = saveDiskDraftFile(
-        'item-progress:WI-QUOTA',
+        'prod:quota-uid::item-progress:WI-QUOTA',
         { text: '迟到的旧请求' },
         r4DraftHome,
         1
@@ -4933,6 +4921,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
 
       // Restart again with localStorage STILL throwing -> cleared draft must remain null!
       resetDraftCacheForTests();
+      setActiveDraftNamespace('prod:quota-uid');
       await hydrateDraftsFromDesktop({ force: true });
       assert.equal(
         loadFormDraft('item-progress:WI-QUOTA'),
@@ -5652,21 +5641,6 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       assert.notEqual(wiFromWangDiff.id, wiFromZhangDiff.id);
       assert.deepEqual(wiFromWangDiff.participantIds, [uWang.id]);
       assert.deepEqual(wiFromZhangDiff.participantIds, [uZhang.id]);
-
-      // Legacy promotion before a matching candidate remains linked and preserves history.
-      const mtgReverse = store.createMeeting({ projectId: pModR4.id, title: '逆序补充候选行动项会议', notes: '请 @王翔 @张勇 核实数据' });
-      const history = [uWang, uZhang].map((person, index) => ({
-        id: `MTD-LEGACY-${index}`, personId: person.id, projectId: pModR4.id,
-        sourceKind: 'meeting', sourceRefId: 'legacy-action', meetingId: mtgReverse.id,
-        text: '请 @王翔 @张勇 核实数据', status: index ? 'pending' : 'done', createdAt: '2026-12-01',
-      }));
-      store.mentionTodos.push(...history);
-      const wiFirst = store.promoteMentionTodoToTask(history[0].id);
-      store.addMeetingCandidate(mtgReverse.id, uWang.id, '请 @王翔 核实数据');
-      assert.equal(mtgReverse.candidates[0].targetItemId, wiFirst.id);
-      assert.deepEqual([...wiFirst.participantIds].sort(), [uWang.id, uZhang.id].sort());
-      assert.equal(history[0].status, 'done');
-      assert.equal(store.mentionTodos.filter((todo) => todo.meetingId === mtgReverse.id).length, 2);
 
       // -----------------------------------------------------------------------
       // 9. Finding #12: migrateWorkItemDirectory aborts when project has no rootPath

@@ -3,9 +3,8 @@ import { nextTick, ref, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { classifyTodoTimeBucket } from '@/utils/v2Migration';
-import { splitMentionText } from '@/utils/mentions';
 import { isActiveWorkItem } from '@/utils/workItemDisplay';
-import type { AiCitation, MentionTodo, WorkItem } from '@/types/pmbook';
+import type { AiCitation, WorkItem } from '@/types/pmbook';
 
 const store = usePmBookStore();
 const draft = ref('');
@@ -13,7 +12,6 @@ const messagesEl = ref<HTMLElement | null>(null);
 
 const presetPrompts = [
   { label: '合同模块与人天', prompt: '盘点合同功能模块清单、各模块投入工时及合同内外人天统计' },
-  { label: '未处理历史 @待办', prompt: '目前谁还有哪些未处理的 @待办？' },
   { label: '截止与超期事项', prompt: '查询已超期或临近截止日期的多级需求与任务' },
   { label: '查14天停滞事项', prompt: '目前有哪些超过14天停滞未推进的事项？' },
   { label: '查已搁置/终止脉络', prompt: '领导提过但搁置或已终止的历史想法有哪些？' },
@@ -133,68 +131,6 @@ function answerContractModulesAndManDays(q: string): { text: string; cites: AiCi
   return { text: lines.join('\n'), cites: dedupeCites(modItemCites, 6) };
 }
 
-function sourceKindLabel(kind: MentionTodo['sourceKind']): string {
-  if (kind === 'meeting') return '会议';
-  if (kind === 'activity') return '推进记录';
-  if (kind === 'note') return '笔记';
-  if (kind === 'risk') return '风险';
-  if (kind === 'signal') return '收件箱';
-  return '事项正文';
-}
-
-function answerMentionTodos(q: string): { text: string; cites: AiCitation[] } {
-  const namedPerson = store.people.find((p) => q.includes(p.name));
-  const pendingAll = store.mentionTodos.filter((t) => t.status === 'pending');
-  const doneCount = store.mentionTodos.filter((t) => t.status === 'done').length;
-  const scopedPending = namedPerson
-    ? pendingAll.filter((t) => t.personId === namedPerson.id)
-    : pendingAll;
-
-  if (scopedPending.length === 0) {
-    const scopeHint = namedPerson ? `「${namedPerson.name}」当前` : '当前';
-    return {
-      text: `${scopeHint}暂无未处理的历史 @待办（历史已处理共 ${doneCount} 条）。`,
-      cites: [],
-    };
-  }
-
-  const byPerson = new Map<string, MentionTodo[]>();
-  for (const todo of scopedPending) {
-    const arr = byPerson.get(todo.personId) ?? [];
-    arr.push(todo);
-    byPerson.set(todo.personId, arr);
-  }
-
-  const lines: string[] = [
-    `【未处理历史 @待办汇总】共 ${scopedPending.length} 条待处理（另有 ${doneCount} 条已处理）：`,
-  ];
-  const cites: AiCitation[] = [];
-
-  for (const [personId, todos] of byPerson.entries()) {
-    const person = store.getPerson(personId);
-    const extTag = person.external ? ' · 外部/客户' : '';
-    lines.push(`\n▸ @${person.name}${extTag}（${todos.length} 条待处理）：`);
-    for (const todo of todos) {
-      const projName = store.getProject(todo.projectId)?.name || '跨项目';
-      const dueStr = todo.dueDate ? ` · 截止 ${todo.dueDate}` : '';
-      const itemTag = todo.targetItemId ? ` [${todo.targetItemId}]` : '';
-      const displayText = splitMentionText(todo.text, store.people).map((part) => part.display || part.text).join('');
-      lines.push(
-        `  • [${projName} · ${sourceKindLabel(todo.sourceKind)}${dueStr}]${itemTag} ${displayText.slice(0, 56)}${displayText.length > 56 ? '…' : ''}`
-      );
-      if (todo.targetItemId) {
-        cites.push({
-          type: 'item',
-          id: todo.targetItemId,
-          label: `${todo.targetItemId} · @${person.name}`,
-        });
-      }
-    }
-  }
-
-  return { text: lines.join('\n'), cites: dedupeCites(cites, 8) };
-}
-
 function answerDueDatesAndHierarchy(q: string): { text: string; cites: AiCitation[] } {
   const today = store.currentDate;
   const week = store.getWeekRange(today);
@@ -291,20 +227,13 @@ function submitQuestion(q?: string): void {
   const isWorkspaceEmpty =
     store.workItems.length === 0 &&
     store.projects.length === 0 &&
-    store.contracts.length === 0 &&
-    store.mentionTodos.length === 0;
+    store.contracts.length === 0;
 
   if (isWorkspaceEmpty) {
     store.askAi(text);
     if (!q) draft.value = '';
     return;
   }
-
-  const isMentionQuery =
-    text.includes('@待办') ||
-    text.includes('@') ||
-    (text.includes('待办') && !text.includes('截止') && !text.includes('超期') && !text.includes('逾期')) ||
-    text.includes('提及');
 
   const isContractQuery =
     text.includes('合同') ||
@@ -313,6 +242,7 @@ function submitQuestion(q?: string): void {
     text.includes('未关联');
 
   const isDueQuery =
+    text.includes('待办') ||
     text.includes('截止') ||
     text.includes('超期') ||
     text.includes('逾期') ||
@@ -321,11 +251,7 @@ function submitQuestion(q?: string): void {
     text.includes('层级') ||
     text.includes('子任务');
 
-  if (isMentionQuery) {
-    store.aiHistory.push({ role: 'user', text });
-    const res = answerMentionTodos(text);
-    store.aiHistory.push({ role: 'assistant', text: res.text, cites: res.cites });
-  } else if (isContractQuery) {
+  if (isContractQuery) {
     store.aiHistory.push({ role: 'user', text });
     const res = answerContractModulesAndManDays(text);
     store.aiHistory.push({ role: 'assistant', text: res.text, cites: res.cites });
@@ -355,7 +281,7 @@ function openCitation(cite: AiCitation): void {
       <div class="ai-head-info">
         <div class="panel-title ai-head-title">✦ AI 项目记忆与历史追溯助手</div>
         <div class="ai-head-sub">
-          本地规则检索助理（跨页面保持记忆 · 支持合同模块/人天/@待办/截止日期检索）
+          本地规则检索助理（跨页面保持记忆 · 支持合同模块/人天/待办/截止日期检索）
         </div>
       </div>
       <button
@@ -407,7 +333,7 @@ function openCitation(cite: AiCitation): void {
         v-model="draft"
         type="text"
         class="mini-input ai-input"
-        placeholder="提问合同模块、人天、@待办、超期事项..."
+        placeholder="提问合同模块、人天、待办、超期事项..."
       />
       <button type="submit" class="btn-primary" :disabled="!draft.trim()">询问</button>
     </form>

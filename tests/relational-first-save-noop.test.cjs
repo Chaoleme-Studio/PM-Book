@@ -19,7 +19,7 @@ test('relational records are compared accurately: no-op writes nothing, real due
       { id: 'WI-dated', title: '有日期', type: '需求', status: '进行中', dueDate: '2026-12-25' },
       { id: 'WI-contract', title: '合同归属', type: '任务', status: '进行中', attributionMode: 'custom', contractId: 'CT-A', contractModuleId: 'MOD-A', contractScope: 'in' },
     ];
-    writeWorkspaceToDb(db, { workspaceUid: 'ws-relational', projects: [], people: [], workItems: values, worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(db, { workspaceUid: 'ws-relational', projects: [], people: [], workItems: values, worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     db.exec("CREATE TEMP TABLE audit(op TEXT,id TEXT);CREATE TEMP TRIGGER audit_insert AFTER INSERT ON work_items BEGIN INSERT INTO audit VALUES('insert',NEW.id); END;CREATE TEMP TRIGGER audit_update AFTER UPDATE ON work_items BEGIN INSERT INTO audit VALUES('update',NEW.id); END;CREATE TEMP TRIGGER audit_delete AFTER DELETE ON work_items BEGIN INSERT INTO audit VALUES('delete',OLD.id); END");
     const save = (base, next) => saveWorkspaceSafe(db, next, { baseRevision: base.revision, baseSnapshot: base, expectedWorkspaceUid: base.workspaceUid });
     let base = readWorkspaceFromDb(db);

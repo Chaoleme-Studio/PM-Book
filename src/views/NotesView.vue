@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
   Bold,
   Check,
@@ -27,13 +27,14 @@ import {
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { createTemporaryMentionPerson } from '@/utils/mentions';
-import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, loadFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
+import { clearFormDraft, clearFormDraftForNamespace, clearFormDraftForNamespaceIfCurrent, flushPendingFormDraftSaves, getActiveDraftNamespace, loadFormDraft, saveFormDraftForNamespace, type ItemDraftRecovery } from '@/utils/drafts';
 import type { FreeNote, Meeting, Person, ReportSnapshotEntry } from '@/types/pmbook';
 import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@/utils/reports';
 import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
 import MeetingMinutesEditor from '@/features/reports/MeetingMinutesEditor.vue';
 import NoteAssociations from '@/features/reports/NoteAssociations.vue';
 import { useLongContentDraft } from '@/features/reports/useLongContentDraft';
+import { pendingNoteMediaKey, pendingNoteMediaPastes, type PendingNoteMediaPaste } from '@/features/reports/noteMediaPaste';
 
 const props = withDefaults(defineProps<{ reports?: boolean; selectedReportId?: string; meetingId?: string; embedded?: boolean }>(), { reports: false, selectedReportId: '', meetingId: '', embedded: false });
 
@@ -260,18 +261,13 @@ function isSafeHref(raw: string): boolean {
 function isSafeImgSrc(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  // eslint-disable-next-line no-control-regex -- strip control chars to block obfuscated javascript:/data: URLs
-  const lower = trimmed.toLowerCase().replace(/[\u0000-\u001F\s]+/g, '');
-  if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('pmbook-media://')) {
-    return true;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'pmbook-media:' && url.hostname === 'asset' && !url.username && !url.password &&
+      !url.port && !url.search && !url.hash && /^\/[a-f0-9-]{36}$/i.test(url.pathname);
+  } catch {
+    return false;
   }
-  return (
-    lower.startsWith('data:image/png;') ||
-    lower.startsWith('data:image/jpeg;') ||
-    lower.startsWith('data:image/jpg;') ||
-    lower.startsWith('data:image/gif;') ||
-    lower.startsWith('data:image/webp;')
-  );
 }
 
 const IMG_DATA_WIDTH_RE = /^(25%|35%|50%|60%|75%|85%|100%|\d{2,4}px)$/;
@@ -495,6 +491,153 @@ const filteredNotes = computed<FreeNote[]>(() => {
 const activeNote = computed<FreeNote | null>(
   () => visibleNotes.value.find((n) => n.id === activeNoteId.value) ?? null
 );
+
+const pendingMediaPaste = shallowRef<PendingNoteMediaPaste | null>(null);
+const pendingMediaFragment = ref('');
+const mediaPasteBusy = ref(false);
+const mediaLayoutError = ref('');
+const missingMedia = ref(false);
+let mediaLayoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+function mediaKind(): 'note' | 'report' { return props.reports ? 'report' : 'note'; }
+function mediaDraftKey(ownerId: string): string { return `note-media-pending:${mediaKind()}:${ownerId}`; }
+function mediaWorkspaceUid(namespace: string): string {
+  const match = /^(?:prod|sample):(.+)$/.exec(namespace);
+  if (!match) throw new Error('工作区尚未准备好，请稍后重试。');
+  return match[1];
+}
+
+function noteMediaProject(note: FreeNote): { projectId: string; error?: string } {
+  if (note.projectId) return { projectId: note.projectId };
+  const projects = new Set<string>();
+  for (const id of note.linkedItemIds ?? []) {
+    const item = store.workItems.find((entry) => entry.id === id);
+    if (item?.projectId) projects.add(item.projectId);
+    for (const projectId of item?.relatedProjectIds ?? []) if (projectId) projects.add(projectId);
+  }
+  for (const id of note.linkedMeetingIds ?? []) {
+    const meeting = store.meetings.find((entry) => entry.id === id);
+    if (meeting?.projectId) projects.add(meeting.projectId);
+    for (const projectId of meeting?.relatedProjectIds ?? []) if (projectId) projects.add(projectId);
+  }
+  if (props.meetingId) {
+    const meeting = store.meetings.find((entry) => entry.id === props.meetingId);
+    if (meeting?.projectId) projects.add(meeting.projectId);
+    for (const projectId of meeting?.relatedProjectIds ?? []) if (projectId) projects.add(projectId);
+  }
+  if (projects.size > 1) return { projectId: '', error: '笔记关联了多个项目，请先在上方选择图片所属项目。' };
+  return { projectId: [...projects][0] ?? '' };
+}
+
+function syncPendingMediaState(): void {
+  const namespace = getActiveDraftNamespace();
+  const id = activeNoteId.value;
+  const key = id ? pendingNoteMediaKey(namespace, mediaKind(), id) : '';
+  const saved = id ? loadFormDraft<{ html?: string; pending?: boolean; saved?: Record<string, { src: string; name: string }>; stageIds?: string[] }>(mediaDraftKey(id)) : null;
+  if (id && saved?.pending && typeof saved.html === 'string' && Array.isArray(saved.stageIds) && !pendingNoteMediaPastes.has(key)) {
+    pendingNoteMediaPastes.set(key, { namespace, ownerId: id, kind: mediaKind(), html: saved.html, files: [],
+      saved: saved.saved ?? {}, stageIds: saved.stageIds, range: null, running: false, generation: 0, staged: true, durable: true });
+  }
+  pendingMediaPaste.value = id ? pendingNoteMediaPastes.get(key) ?? null : null;
+  pendingMediaFragment.value = !saved?.pending && typeof saved?.html === 'string' ? saved.html : '';
+  missingMedia.value = false;
+  mediaLayoutError.value = '';
+}
+watch([activeNoteId, () => store.activeWorkspaceNamespace], syncPendingMediaState, { immediate: true, flush: 'post' });
+
+async function syncMediaLayout(): Promise<void> {
+  const note = activeNote.value;
+  const relocate = window.desktop?.relocateNoteMedia;
+  if (!note || !relocate || activeMeetingReport.value || store.workspaceReadBlocked || store.workspaceTransitionLabel) return;
+  const namespace = getActiveDraftNamespace();
+  const project = noteMediaProject(note);
+  const expectedTitle = note.title;
+  if (project.error) { mediaLayoutError.value = project.error; return; }
+  try {
+    const workspaceUid = mediaWorkspaceUid(namespace);
+    if (!await store.flushPendingPersistence() || namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) return;
+    if (activeNote.value.title !== expectedTitle || noteMediaProject(activeNote.value).projectId !== project.projectId) {
+      scheduleMediaLayout();
+      return;
+    }
+    const version = store.getPersistedWorkspaceVersion();
+    if (!version || version.workspaceUid !== workspaceUid) return;
+    const result = await relocate({ workspaceUid, expectedRevision: version.revision, kind: mediaKind(), ownerId: note.id, projectId: project.projectId });
+    if (namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) return;
+    if (activeNote.value.title !== expectedTitle || noteMediaProject(activeNote.value).projectId !== project.projectId) scheduleMediaLayout();
+    await adoptReferencedMedia(note.id, namespace, project.projectId);
+    mediaLayoutError.value = result.cleanupWarnings.length ? '媒体已移动，部分原文件未能清理。' : '';
+  } catch (error) {
+    if (namespace === store.activeWorkspaceNamespace && note.id === activeNote.value?.id) {
+      mediaLayoutError.value = `媒体目录未同步：${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+}
+
+// A report conflict copy or rich-text paste can refer to another note's asset.
+// Give each owner its own copy so changing project does not leave the image in
+// an unrelated project's media directory. Never overwrite a newer editor draft.
+async function adoptReferencedMedia(ownerId: string, namespace: string, projectId: string): Promise<void> {
+  const copy = window.desktop?.copyNoteMedia;
+  const note = activeNote.value;
+  if (!copy || !note || note.id !== ownerId) return;
+  if (mediaPasteBusy.value || pendingCanvasDraft.value || canvasSaveInFlight.value) { scheduleMediaLayout(); return; }
+  const original = note.contentHtml;
+  const doc = new DOMParser().parseFromString(original, 'text/html');
+  const images = Array.from(doc.body.querySelectorAll('img')).filter((image) =>
+    /^pmbook-media:\/\/asset\//i.test((image.getAttribute('src') ?? '').trim()));
+  if (!images.length) return;
+  const version = store.getPersistedWorkspaceVersion();
+  if (!version || version.workspaceUid !== mediaWorkspaceUid(namespace)) { scheduleMediaLayout(); return; }
+  const remapped = new Map<string, string>();
+  for (const image of images) {
+    const source = image.getAttribute('src')!.trim();
+    let destination = remapped.get(source);
+    if (!destination) {
+      const copied = await copy({ workspaceUid: version.workspaceUid, expectedRevision: version.revision,
+        kind: mediaKind(), ownerId, projectId, source });
+      destination = copied.src;
+      remapped.set(source, destination);
+    }
+    image.setAttribute('src', destination);
+  }
+  if (![...remapped].some(([source, destination]) => source !== destination)) return;
+  if (namespace !== store.activeWorkspaceNamespace || activeNote.value?.id !== ownerId ||
+      activeNote.value.contentHtml !== original || noteMediaProject(activeNote.value).projectId !== projectId ||
+      pendingCanvasDraft.value || canvasSaveInFlight.value || mediaPasteBusy.value) {
+    scheduleMediaLayout();
+    return;
+  }
+  const canvas = canvasRef.value;
+  if (canvas && sanitizeRichHtml(canvas.innerHTML) !== sanitizeRichHtml(original)) {
+    scheduleMediaLayout();
+    return;
+  }
+  const html = sanitizeRichHtml(doc.body.innerHTML);
+  if (props.reports) store.updateReport(ownerId, { contentHtml: html });
+  else store.updateNote(ownerId, { contentHtml: html });
+  if (canvas) {
+    for (const image of Array.from(canvas.querySelectorAll('img'))) {
+      const source = (image.getAttribute('src') ?? '').trim();
+      const destination = remapped.get(source);
+      if (destination) image.setAttribute('src', destination);
+    }
+  }
+  if (!await store.flushPendingPersistence()) throw new Error('图片副本已保存，但正文更新尚未保存，请重试。');
+}
+
+function scheduleMediaLayout(): void {
+  if (mediaLayoutTimer) clearTimeout(mediaLayoutTimer);
+  mediaLayoutTimer = setTimeout(() => { mediaLayoutTimer = null; void syncMediaLayout(); }, 800);
+}
+
+watch(() => {
+  const note = activeNote.value;
+  if (!note) return '';
+  const project = noteMediaProject(note);
+  return JSON.stringify([note.id, note.title, note.projectId, note.linkedItemIds ?? [], note.linkedMeetingIds ?? [], project,
+    project.projectId ? store.getProject(project.projectId)?.rootPath ?? '' : '']);
+}, scheduleMediaLayout, { flush: 'post', immediate: true });
 
 const noteDraftRecoveries = ref<ItemDraftRecovery[]>([]);
 watch([() => activeNote.value?.id, () => store.activeWorkspaceNamespace], ([id]) => {
@@ -823,6 +966,20 @@ const stopNoteRemap = (store as typeof store & {
 }).onBeforeNoteIdRemap?.((remaps) => {
   if (props.reports) return;
   remapPendingNoteIds(remaps);
+  const namespace = getActiveDraftNamespace();
+  for (const [oldId, newId] of Object.entries(remaps)) {
+    const oldKey = pendingNoteMediaKey(namespace, 'note', oldId);
+    const job = pendingNoteMediaPastes.get(oldKey);
+    if (!job) continue;
+    pendingNoteMediaPastes.delete(oldKey);
+    job.ownerId = newId;
+    job.generation += 1;
+    job.saved = {};
+    pendingNoteMediaPastes.set(pendingNoteMediaKey(namespace, 'note', newId), job);
+    if (job.staged) void persistPendingMediaJob(job).then(() => {
+      clearFormDraftForNamespace(namespace, `note-media-pending:note:${oldId}`);
+    }).catch(() => { job.durable = false; });
+  }
   const nextId = remaps[activeNoteId.value];
   if (!nextId) return;
   remappingNoteId = true;
@@ -962,6 +1119,11 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (mediaLayoutTimer) {
+    clearTimeout(mediaLayoutTimer);
+    mediaLayoutTimer = null;
+    void syncMediaLayout();
+  }
   stopNoteRemap?.();
   flushEditorOnExit();
   void flushPendingFormDraftSaves();
@@ -1113,12 +1275,51 @@ function handleTitleInput(): void {
   lastSavedLabel.value = '已自动保存';
 }
 
-function handleProjectChange(e: Event): void {
+async function handleProjectChange(e: Event): Promise<void> {
   if (!activeNote.value) return;
-  const val = (e.target as HTMLSelectElement).value;
+  const select = e.target as HTMLSelectElement;
+  const val = select.value;
   if (val === '__REPORT_SOURCE__') return;
-  if (props.reports) store.updateReport(activeNote.value.id, { projectId: val });
-  else store.updateNote(activeNote.value.id, { projectId: val });
+  const note = activeNote.value;
+  const destination = noteMediaProject({ ...note, projectId: val });
+  if (destination.error) {
+    select.value = note.projectId;
+    store.pushToast(destination.error, 'warn');
+    return;
+  }
+  const namespace = getActiveDraftNamespace();
+  const relocate = window.desktop?.relocateNoteMedia;
+  try {
+    const previousProjectId = note.projectId;
+    if (props.reports) store.updateReport(note.id, { projectId: val });
+    else store.updateNote(note.id, { projectId: val });
+    const saved = await store.flushPendingPersistence();
+    if (!saved || namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) {
+      if (!saved && namespace === store.activeWorkspaceNamespace) store.pushToast('项目归属尚未保存，媒体仍在原位置。', 'warn');
+      return;
+    }
+    if (relocate) {
+      try {
+        const version = store.getPersistedWorkspaceVersion();
+        if (!version || version.workspaceUid !== mediaWorkspaceUid(namespace)) throw new Error('工作区尚未保存，请重试。');
+        const result = await relocate({ workspaceUid: version.workspaceUid, expectedRevision: version.revision,
+          kind: mediaKind(), ownerId: note.id, projectId: destination.projectId });
+        if (namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) return;
+        if (result.cleanupWarnings.length) store.pushToast('媒体已移动，部分原文件未能清理。', 'warn');
+      } catch (error) {
+        if (namespace === store.activeWorkspaceNamespace && note.id === activeNote.value?.id && activeNote.value.projectId === val) {
+          if (props.reports) store.updateReport(note.id, { projectId: previousProjectId });
+          else store.updateNote(note.id, { projectId: previousProjectId });
+          if (!await store.flushPendingPersistence()) store.pushToast('恢复原项目归属尚未保存，请留在当前页面重试。', 'error');
+        }
+        throw error;
+      }
+    }
+  } catch (error) {
+    select.value = note.projectId;
+    store.pushToast(`项目媒体未移动：${error instanceof Error ? error.message : String(error)}`, 'error');
+    return;
+  }
   lastSavedLabel.value = '已自动保存';
 }
 
@@ -1223,16 +1424,57 @@ function confirmOverwriteCanvasDraft(): void {
   });
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readImageBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') return file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('无法读取粘贴的图片数据'));
-    };
+    reader.onload = () => reader.result instanceof ArrayBuffer
+      ? resolve(new Uint8Array(reader.result)) : reject(new Error('无法读取粘贴的图片'));
     reader.onerror = () => reject(reader.error ?? new Error('读取粘贴图片失败'));
-    reader.readAsDataURL(file);
+    reader.readAsArrayBuffer(file);
   });
+}
+
+function pastedImageName(name: string, mime: string): string {
+  const suffix = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg',
+    'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[mime.toLowerCase()];
+  if (!suffix) throw new Error('仅支持 PNG、JPEG、GIF 或 WebP 图片。');
+  const clean = name.trim() || '粘贴图片';
+  return /\.(png|jpe?g|webp|gif)$/i.test(clean) ? clean : `${clean}.${suffix}`;
+}
+
+function decodePastedImage(source: string): { bytes: Uint8Array; name: string } {
+  const match = /^data:image\/(png|jpeg|jpg|gif|webp)(?:;[^;,=]+=[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec(source);
+  if (!match) throw new Error('图文内容中包含不支持的图片格式。');
+  const binary = atob(match[2].replace(/\s+/g, ''));
+  if (!binary.length) throw new Error('图文内容中的图片为空。');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return { bytes, name: `粘贴图片.${match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()}` };
+}
+
+async function fetchPastedImage(source: string): Promise<{ bytes: Uint8Array; name: string }> {
+  const url = new URL(source);
+  const hostname = url.hostname.toLowerCase();
+  if (url.protocol !== 'https:' || url.username || url.password || hostname === 'localhost' ||
+      hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal') ||
+      /^[\d.]+$/.test(hostname) || hostname.includes(':')) {
+    throw new Error('外链图片仅支持公开的 HTTPS 地址，请复制图片本身后重试。');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url.href, { mode: 'cors', credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'no-referrer', signal: controller.signal });
+    if (!response.ok) throw new Error(`图片请求失败（${response.status}）`);
+    const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (Number(response.headers.get('content-length') || 0) > 100 * 1024 * 1024) throw new Error('图片超过 100 MB');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > 100 * 1024 * 1024) throw new Error('图片为空或超过 100 MB');
+    return { bytes, name: pastedImageName('外链图片', mime) };
+  } catch (error) {
+    throw new Error(`无法读取外链图片，请复制图片本身后重试：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  } finally { clearTimeout(timer); }
 }
 
 function insertRichFragmentAtCaret(html: string, preferredRange: Range | null = null): void {
@@ -1251,50 +1493,294 @@ function insertRichFragmentAtCaret(html: string, preferredRange: Range | null = 
   insertHtmlAtSelectionFallback(html, preferredRange);
 }
 
-async function pasteImageFiles(files: File[], originNoteId: string | undefined, preferredRange: Range | null): Promise<void> {
-  if (!canvasRef.value || files.length === 0) return;
-  const originNamespace = getActiveDraftNamespace();
-  const stillInOrigin = () => originNamespace === getActiveDraftNamespace() &&
-    originNamespace === store.activeWorkspaceNamespace && (!originNoteId || activeNote.value?.id === originNoteId);
-  const proj = activeNote.value?.projectId ? store.getProject(activeNote.value.projectId) : undefined;
-  const rootPath = proj?.rootPath?.trim() || '';
-  const savePastedImageFn = typeof window.desktop?.savePastedImage === 'function' ? window.desktop.savePastedImage : null;
-
-  const imgTags: string[] = [];
-  for (const file of files) {
-    const dataUrl = await readFileAsDataUrl(file).catch(() => '');
-    if (!dataUrl) continue;
-    if (!stillInOrigin()) return;
-
-    let src = dataUrl;
-    let alt = '粘贴图片';
-    if (rootPath && savePastedImageFn) {
+async function clearSavedMediaDraft(
+  namespace: string,
+  kind: 'note' | 'report',
+  ownerId: string,
+  draft: { html: string; stageIds: string[] },
+  sameJob: () => boolean
+): Promise<void> {
+  if (namespace !== getActiveDraftNamespace() || namespace !== store.activeWorkspaceNamespace ||
+      store.workspaceTransitionLabel || !sameJob()) return;
+  // This runs only after the note and its identity have been persisted.
+  const workspaceUid = mediaWorkspaceUid(namespace);
+  if (store.getPersistedWorkspaceVersion()?.workspaceUid !== workspaceUid) return;
+  try {
+    const clearedAtMs = await clearFormDraftForNamespaceIfCurrent(namespace, `note-media-pending:${kind}:${ownerId}`, draft);
+    if (clearedAtMs === null || !draft.stageIds.length || !window.desktop?.cleanupStagedNoteMedia) return;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (namespace !== getActiveDraftNamespace() || namespace !== store.activeWorkspaceNamespace ||
+          store.workspaceTransitionLabel || !sameJob()) return;
+      const version = store.getPersistedWorkspaceVersion();
+      if (!version || version.workspaceUid !== workspaceUid) return;
       try {
-        const saved = await savePastedImageFn(
-          rootPath,
-          '04 工作记录/自由笔记插图',
-          dataUrl,
-          file.name || 'note-paste.png'
-        );
-        if (saved?.absolutePath) {
-          src = `pmbook-media://local?path=${encodeURIComponent(saved.absolutePath)}`;
-          alt = saved.name?.trim() || file.name?.trim() || 'note-paste.png';
-        }
+        await window.desktop.cleanupStagedNoteMedia({
+          workspaceUid, expectedRevision: version.revision, kind, ownerId,
+          stageIds: [...draft.stageIds], clearedAtMs,
+        });
+        return;
       } catch {
-        src = dataUrl;
-        alt = '粘贴图片';
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
-
-    if (!stillInOrigin()) return;
-    if (!isSafeImgSrc(src)) continue;
-    imgTags.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" />`);
+  } catch {
+    // The note is already saved. Leave temporary copies when cleanup cannot be confirmed.
   }
+}
 
-  if (imgTags.length === 0 || !canvasRef.value || !stillInOrigin()) return;
-  insertRichFragmentAtCaret(imgTags.join(''), preferredRange);
+async function persistPendingMediaJob(job: PendingNoteMediaPaste): Promise<void> {
+  const saved = await saveFormDraftForNamespace(job.namespace, `note-media-pending:${job.kind}:${job.ownerId}`,
+    { pending: true, html: job.html, saved: job.saved, stageIds: [...job.stageIds] });
+  job.durable = saved;
+  if (!saved) throw new Error('图片已暂存，但恢复信息保存失败，请勿关闭应用并重试。');
+}
+
+async function stagePendingMediaJob(job: PendingNoteMediaPaste): Promise<void> {
+  if (job.staged) return;
+  if (!window.desktop?.stageNoteMedia) throw new Error('当前环境无法暂存图片，请使用桌面应用。');
+  const uid = mediaWorkspaceUid(job.namespace);
+  const parsed = new DOMParser().parseFromString(job.html || '<body></body>', 'text/html');
+  const seen = new Map<string, { stageId: string; fileName: string }>();
+  for (const image of Array.from(parsed.body.querySelectorAll('img'))) {
+    const source = (image.getAttribute('src') ?? '').trim();
+    const data = /^data:/i.test(source) ? decodePastedImage(source)
+      : /^https?:/i.test(source) ? await fetchPastedImage(source) : null;
+    if (!data) continue;
+    const staged = await window.desktop.stageNoteMedia({ workspaceUid: uid, fileName: data.name, bytes: data.bytes });
+    job.stageIds.push(staged.stageId);
+    const chosen = seen.get(staged.sha256) ?? staged;
+    seen.set(staged.sha256, chosen);
+    image.setAttribute('src', `pmbook-stage:${chosen.stageId}`);
+    image.setAttribute('data-pmbook-filename', chosen.fileName);
+    image.setAttribute('data-pmbook-sha256', staged.sha256);
+  }
+  for (const file of job.files) {
+    const name = pastedImageName(file.name, file.type);
+    const bytes = await readImageBytes(file);
+    const staged = await window.desktop.stageNoteMedia({ workspaceUid: uid, fileName: name, bytes });
+    job.stageIds.push(staged.stageId);
+    if (seen.has(staged.sha256)) continue;
+    seen.set(staged.sha256, staged);
+    const image = parsed.createElement('img');
+    image.setAttribute('src', `pmbook-stage:${staged.stageId}`);
+    image.setAttribute('data-pmbook-filename', staged.fileName);
+    image.setAttribute('data-pmbook-sha256', staged.sha256);
+    image.setAttribute('data-pmbook-from-file', '1');
+    image.setAttribute('alt', staged.fileName);
+    parsed.body.appendChild(image);
+  }
+  job.html = parsed.body.innerHTML;
+  job.files = [];
+  job.staged = true;
+  await persistPendingMediaJob(job);
+}
+
+async function pastePendingMedia(job: PendingNoteMediaPaste): Promise<void> {
+  if (mediaPasteBusy.value || job.running) return;
+  job.running = true;
+  const attemptGeneration = job.generation;
+  const attemptOwnerId = job.ownerId;
+  const assertSameJob = (): void => {
+    if (job.generation !== attemptGeneration || job.ownerId !== attemptOwnerId) {
+      throw new Error('笔记编号发生变化，请回到该笔记重试图片。');
+    }
+  };
+  const key = pendingNoteMediaKey(job.namespace, job.kind, job.ownerId);
+  pendingNoteMediaPastes.set(key, job);
+  pendingMediaPaste.value = job;
+  mediaPasteBusy.value = true;
+  try {
+    if (!window.desktop?.commitStagedNoteMedia) throw new Error('当前环境无法保存图片，请使用桌面应用。');
+    if (job.namespace !== getActiveDraftNamespace() || job.namespace !== store.activeWorkspaceNamespace || store.workspaceTransitionLabel) {
+      throw new Error('请回到图片所属的工作区后重试。');
+    }
+    const report = job.kind === 'report' ? store.reportSnapshots.find((entry) => entry.id === job.ownerId) : undefined;
+    const note = job.kind === 'report' ? (report ? reportAsNote(report) : null)
+      : store.notes.find((entry) => entry.id === job.ownerId) ?? null;
+    if (!note) throw new Error('原笔记或报告不存在，图片仍保留在待重试区。');
+    const uid = mediaWorkspaceUid(job.namespace);
+    await stagePendingMediaJob(job);
+    assertSameJob();
+    const project = noteMediaProject(note);
+    if (project.error) throw new Error(project.error);
+    if (!await store.flushPendingPersistence()) throw new Error('笔记尚未保存成功，请稍后重试图片。');
+    assertSameJob();
+    if (job.namespace !== store.activeWorkspaceNamespace || job.namespace !== getActiveDraftNamespace()) {
+      throw new Error('工作区已切换，请回到原工作区重试图片。');
+    }
+    const freshReport = job.kind === 'report' ? store.reportSnapshots.find((entry) => entry.id === job.ownerId) : undefined;
+    const freshNote = job.kind === 'report' ? (freshReport ? reportAsNote(freshReport) : null)
+      : store.notes.find((entry) => entry.id === job.ownerId) ?? null;
+    if (!freshNote || noteMediaProject(freshNote).error || noteMediaProject(freshNote).projectId !== project.projectId) {
+      throw new Error('笔记或所属项目已变化，请重新尝试插入图片。');
+    }
+    const version = store.getPersistedWorkspaceVersion();
+    if (!version || version.workspaceUid !== uid) throw new Error('工作区尚未保存，请稍后重试图片。');
+    const persist = async (index: string, name: string, stageId: string): Promise<{ src: string; name: string }> => {
+      const cacheKey = `${project.projectId}:${index}`;
+      if (job.saved[cacheKey]) return job.saved[cacheKey];
+      if (job.namespace !== store.activeWorkspaceNamespace || job.namespace !== getActiveDraftNamespace()) {
+        throw new Error('工作区已切换，请回到原工作区重试图片。');
+      }
+      assertSameJob();
+      const saved = await window.desktop!.commitStagedNoteMedia({ workspaceUid: uid, expectedRevision: version.revision, kind: job.kind, ownerId: job.ownerId,
+        projectId: project.projectId, fileName: name, stageId });
+      assertSameJob();
+      job.saved[cacheKey] = saved;
+      await persistPendingMediaJob(job);
+      if (job.namespace === store.activeWorkspaceNamespace) {
+        const latestReport = job.kind === 'report' ? store.reportSnapshots.find((entry) => entry.id === job.ownerId) : undefined;
+        const latest = job.kind === 'report' ? (latestReport ? reportAsNote(latestReport) : null)
+          : store.notes.find((entry) => entry.id === job.ownerId) ?? null;
+        if (!latest || noteMediaProject(latest).projectId !== project.projectId || noteMediaProject(latest).error) {
+          throw new Error('笔记项目已变化，请在原笔记中重新尝试插入图片。');
+        }
+      }
+      return saved;
+    };
+    let fragment = '';
+    let embeddedCount = 0;
+    if (job.html.trim()) {
+      const parsed = new DOMParser().parseFromString(job.html, 'text/html');
+      for (const image of Array.from(parsed.body.querySelectorAll('img'))) {
+        const src = image.getAttribute('src') ?? '';
+        if (!src.trim()) throw new Error('粘贴内容中有无法读取的图片。');
+        let saved: { src: string; name: string };
+        if (/^pmbook-stage:/i.test(src.trim())) {
+          saved = await persist(`html-${embeddedCount++}`, image.getAttribute('data-pmbook-filename') || '图片.png', src.slice('pmbook-stage:'.length));
+        } else if (/^pmbook-media:/i.test(src.trim()) && window.desktop?.copyNoteMedia) {
+          const cacheKey = `${project.projectId}:html-${embeddedCount++}`;
+          assertSameJob();
+          saved = job.saved[cacheKey] ?? await window.desktop.copyNoteMedia({ workspaceUid: uid, expectedRevision: version.revision,
+            kind: job.kind, ownerId: job.ownerId, projectId: project.projectId, source: src.trim() });
+          assertSameJob();
+          job.saved[cacheKey] = saved;
+          await persistPendingMediaJob(job);
+        } else throw new Error('无法读取粘贴内容中的图片，请复制图片本身后重试。');
+        image.setAttribute('src', saved.src);
+        image.setAttribute('alt', image.getAttribute('alt') || saved.name);
+      }
+      const originalHashes = new Set(Array.from(parsed.body.querySelectorAll('img:not([data-pmbook-from-file])'))
+        .map((image) => image.getAttribute('data-pmbook-sha256')).filter(Boolean));
+      for (const image of Array.from(parsed.body.querySelectorAll('img[data-pmbook-from-file]'))) {
+        if (originalHashes.has(image.getAttribute('data-pmbook-sha256'))) image.remove();
+      }
+      fragment = sanitizeRichHtml(parsed.body.innerHTML);
+    }
+    if (!fragment) throw new Error('没有可插入的图片。');
+    assertSameJob();
+    if (job.namespace === store.activeWorkspaceNamespace) {
+      const currentReport = job.kind === 'report' ? store.reportSnapshots.find((entry) => entry.id === job.ownerId) : undefined;
+      const currentNote = job.kind === 'report' ? (currentReport ? reportAsNote(currentReport) : null)
+        : store.notes.find((entry) => entry.id === job.ownerId) ?? null;
+      if (!currentNote || noteMediaProject(currentNote).error || noteMediaProject(currentNote).projectId !== project.projectId) {
+        throw new Error('笔记或所属项目已变化，请重新尝试插入图片。');
+      }
+    }
+    const fragmentDraft = { html: fragment, stageIds: [...job.stageIds] };
+    if (!await saveFormDraftForNamespace(job.namespace, `note-media-pending:${job.kind}:${job.ownerId}`,
+      fragmentDraft)) {
+      throw new Error('图片已保存，但待插入草稿暂存失败，请回到原笔记重试。');
+    }
+    assertSameJob();
+    const stillInOrigin = job.namespace === store.activeWorkspaceNamespace && job.namespace === getActiveDraftNamespace() &&
+      activeNote.value?.id === job.ownerId && !store.workspaceTransitionLabel && Boolean(canvasRef.value);
+    if (stillInOrigin) {
+      insertRichFragmentAtCaret(fragment, job.range);
+      handleCanvasInput();
+      flushEditorOnExit();
+      const intended = sanitizeRichHtml(canvasRef.value?.innerHTML ?? '');
+      const saved = await store.flushPendingPersistence();
+      const storedReport = job.kind === 'report' ? store.reportSnapshots.find((entry) => entry.id === job.ownerId) : undefined;
+      const storedNote = job.kind === 'report' ? (storedReport ? reportAsNote(storedReport) : null)
+        : store.notes.find((entry) => entry.id === job.ownerId) ?? null;
+      if (saved && storedNote && sanitizeRichHtml(storedNote.contentHtml) === intended &&
+          job.namespace === store.activeWorkspaceNamespace && job.namespace === getActiveDraftNamespace() &&
+          job.generation === attemptGeneration && job.ownerId === attemptOwnerId && activeNote.value?.id === job.ownerId) {
+        await clearSavedMediaDraft(job.namespace, job.kind, job.ownerId, fragmentDraft, () =>
+          job.generation === attemptGeneration && job.ownerId === attemptOwnerId && pendingNoteMediaPastes.get(key) === job);
+      }
+      else if (job.namespace === store.activeWorkspaceNamespace && activeNote.value?.id === job.ownerId) {
+        pendingMediaFragment.value = fragment;
+        store.pushToast('图片已保存在草稿中，笔记保存成功后请检查内容。', 'warn');
+      }
+    }
+    if (job.generation === attemptGeneration && job.ownerId === attemptOwnerId && pendingNoteMediaPastes.get(key) === job) {
+      pendingNoteMediaPastes.delete(key);
+      if (job.namespace === store.activeWorkspaceNamespace && job.namespace === getActiveDraftNamespace() &&
+          activeNote.value?.id === attemptOwnerId) pendingMediaPaste.value = null;
+      else if (job.namespace === store.activeWorkspaceNamespace && activeNote.value?.id === job.ownerId) syncPendingMediaState();
+    }
+  } catch (error) {
+    if (job.namespace === store.activeWorkspaceNamespace && activeNote.value?.id === job.ownerId) {
+      pendingMediaPaste.value = job;
+      store.pushToast(`图片未插入：${error instanceof Error ? error.message : String(error)}。可保留内容后重试。`, 'warn');
+    }
+  } finally {
+    job.running = false;
+    mediaPasteBusy.value = false;
+  }
+}
+
+function queueMediaPaste(html: string, files: File[], range: Range | null): void {
+  const note = activeNote.value;
+  if (!note || activeMeetingReport.value) return;
+  if (mediaPasteBusy.value) {
+    store.pushToast('另一张图片正在保存，请完成后重新粘贴。', 'warn');
+    return;
+  }
+  const namespace = getActiveDraftNamespace();
+  const key = pendingNoteMediaKey(namespace, mediaKind(), note.id);
+  if (pendingNoteMediaPastes.has(key)) {
+    store.pushToast('请先重试或放弃尚未插入的图片。', 'warn');
+    return;
+  }
+  const job: PendingNoteMediaPaste = { namespace, ownerId: note.id, kind: mediaKind(), html, files, saved: {}, range,
+    stageIds: [], running: false, generation: 0, staged: false, durable: false };
+  void pastePendingMedia(job);
+}
+
+async function insertPendingMediaFragment(): Promise<void> {
+  if (!pendingMediaFragment.value || !activeNote.value) return;
+  const noteId = activeNote.value.id;
+  const namespace = getActiveDraftNamespace();
+  const html = pendingMediaFragment.value;
+  const draft = loadFormDraft<{ html: string; stageIds: string[] }>(mediaDraftKey(noteId));
+  insertRichFragmentAtCaret(html);
+  pendingMediaFragment.value = '';
   handleCanvasInput();
   flushEditorOnExit();
+  const intended = sanitizeRichHtml(canvasRef.value?.innerHTML ?? '');
+  const saved = await store.flushPendingPersistence();
+  if (saved && namespace === getActiveDraftNamespace() && namespace === store.activeWorkspaceNamespace &&
+      activeNote.value?.id === noteId && sanitizeRichHtml(activeNote.value.contentHtml) === intended) {
+    if (draft?.html === html && Array.isArray(draft.stageIds)) {
+      await clearSavedMediaDraft(namespace, mediaKind(), noteId, draft, () => activeNote.value?.id === noteId);
+    }
+  } else if (namespace === getActiveDraftNamespace() && activeNote.value?.id === noteId) {
+    pendingMediaFragment.value = html;
+    store.pushToast('待插入图片尚未保存成功，原草稿已保留。', 'warn');
+  }
+}
+
+function discardPendingMediaPaste(): void {
+  if (!pendingMediaPaste.value) return;
+  const job = pendingMediaPaste.value;
+  pendingNoteMediaPastes.delete(pendingNoteMediaKey(job.namespace, job.kind, job.ownerId));
+  clearFormDraftForNamespace(job.namespace, `note-media-pending:${job.kind}:${job.ownerId}`);
+  pendingMediaPaste.value = null;
+}
+
+function handleCanvasMediaError(event: Event): void {
+  const target = event.target as HTMLImageElement | null;
+  if (target?.tagName === 'IMG' && target.src.startsWith('pmbook-media:')) missingMedia.value = true;
+}
+
+function handleCanvasDrop(event: DragEvent): void {
+  const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith('image/'));
+  if (!files.length) return;
+  event.preventDefault();
+  queueMediaPaste('', files, null);
 }
 
 function handlePaste(e: ClipboardEvent): void {
@@ -1310,15 +1796,15 @@ function handlePaste(e: ClipboardEvent): void {
     ? itemImageFiles
     : Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
 
-  const hasRichNonImageText = Boolean(html.trim() && htmlToPlainText(html).trim());
-  if (imageFiles.length > 0 && !hasRichNonImageText) {
+  const hasEmbeddedImage = Boolean(html && new DOMParser().parseFromString(html, 'text/html').querySelector('img'));
+  if (imageFiles.length > 0 || hasEmbeddedImage) {
     e.preventDefault();
     const sel = window.getSelection();
     const preferredRange =
       sel && sel.rangeCount > 0 && canvasRef.value.contains(sel.getRangeAt(0).commonAncestorContainer)
         ? sel.getRangeAt(0).cloneRange()
         : null;
-    void pasteImageFiles(imageFiles, activeNote.value?.id, preferredRange);
+    queueMediaPaste(html, imageFiles, preferredRange);
     return;
   }
 
@@ -2040,6 +2526,23 @@ function handleSendToAi(): void {
             </div>
           </div>
 
+          <div v-if="pendingMediaPaste || pendingMediaFragment || mediaLayoutError || missingMedia" class="note-media-status" role="status">
+            <template v-if="pendingMediaPaste">
+              图片尚未插入；原图仍保留在待重试区。
+              <button type="button" class="text-btn" :disabled="mediaPasteBusy" @click="pastePendingMedia(pendingMediaPaste)">重试图片</button>
+              <button type="button" class="text-btn" :disabled="mediaPasteBusy" @click="discardPendingMediaPaste">放弃本次粘贴</button>
+            </template>
+            <template v-if="pendingMediaFragment">
+              有一段图片内容等待插入原笔记。
+              <button type="button" class="text-btn" @click="insertPendingMediaFragment">插入内容</button>
+            </template>
+            <template v-if="mediaLayoutError">
+              {{ mediaLayoutError }}
+              <button type="button" class="text-btn" @click="syncMediaLayout">重试目录同步</button>
+            </template>
+            <span v-if="missingMedia">图片文件无法访问，请检查项目或 PM Book 媒体目录。</span>
+          </div>
+
           <!-- Rich Paste & Long-Form Editable Canvas -->
           <div ref="canvasWrapRef" class="note-canvas-wrap">
             <div
@@ -2049,6 +2552,8 @@ function handleSendToAi(): void {
               :data-placeholder="props.reports ? '开始自由书写报告，或从网页、飞书、Word 等复制粘贴。' : '开始自由书写，或直接从网页 / 飞书 / Word / Notion 复制粘贴（完整保留标题、粗体、列表、表格、链接与代码块）…\n\n提示：划选任意片段后点击右上角「转为需求」即可直接转入需求与任务。'"
               @input="handleCanvasInput"
               @paste="handlePaste"
+              @drop="handleCanvasDrop"
+              @error.capture="handleCanvasMediaError"
               @click="handleCanvasClick"
               @dblclick="handleCanvasDblClick"
               @scroll="handleCanvasScroll"
@@ -2527,6 +3032,16 @@ function handleSendToAi(): void {
 }
 
 /* Rich Contenteditable Canvas & :deep() Rules for Dynamic HTML */
+.note-media-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .note-canvas-wrap {
   position: relative;
   flex: 1;

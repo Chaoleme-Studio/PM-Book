@@ -4,14 +4,14 @@ import MentionText from '@/components/MentionText.vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
-import { Bell, CalendarClock, Check, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
+import { Bell, CalendarClock, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { formatLocalDate, parseLocalDate } from '@/utils/week';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { isValidCalendarDate, meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
 import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
 import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
-import type { Meeting, MentionTodo, WorkItem, Worklog } from '@/types/pmbook';
+import type { Meeting, WorkItem, Worklog } from '@/types/pmbook';
 
 type CalendarMode = 'day' | 'week' | 'month' | 'year';
 
@@ -687,33 +687,6 @@ const selectedDayDueItems = computed<WorkItem[]>(() => {
       w.dueDate.slice(0, 10) === d
   );
 });
-const selectedDayMentionTodos = computed<MentionTodo[]>(() => {
-  const d = selectedDate.value;
-  const meetingDateMap = new Map<string, string>();
-  for (const m of store.meetings) {
-    if (isYmd(m.date)) meetingDateMap.set(m.id, m.date.slice(0, 10));
-  }
-  const itemDueDateMap = new Map<string, string>();
-  for (const w of store.workItems) {
-    if (isYmd(w.dueDate)) itemDueDateMap.set(w.id, w.dueDate.slice(0, 10));
-  }
-  return store.mentionTodos.filter((t) => {
-    if (!matchesProject(t.projectId)) return false;
-    if (personFilter.value === 'ALL') {
-      if (!includeInactiveOrExternal.value && !visiblePersonIds.value.has(t.personId)) return false;
-    } else if (t.personId !== personFilter.value) {
-      return false;
-    }
-    if (isYmd(t.dueDate)) {
-      return t.dueDate.slice(0, 10) === d;
-    }
-    const linkedItemDue = t.targetItemId ? itemDueDateMap.get(t.targetItemId) : undefined;
-    if (linkedItemDue) return linkedItemDue === d;
-    const linkedMtgDate = t.meetingId ? meetingDateMap.get(t.meetingId) : undefined;
-    if (linkedMtgDate) return linkedMtgDate === d;
-    return isYmd(t.createdAt) && t.createdAt.slice(0, 10) === d;
-  });
-});
 const selectedDayFollowups = computed<WorkItem[]>(() => {
   const d = selectedDate.value;
   return store.workItems.filter(
@@ -748,7 +721,6 @@ const selectedDayEmpty = computed(
   () =>
     selectedDayItems.value.length === 0 &&
     selectedDayDueItems.value.length === 0 &&
-    selectedDayMentionTodos.value.length === 0 &&
     selectedDayFollowups.value.length === 0 &&
     selectedDayMilestones.value.length === 0 &&
     selectedDayMeetings.value.length === 0 &&
@@ -1422,63 +1394,6 @@ function openYearDay(ymd: string): void {
                 >
                   {{ selectedDate < today ? '已超期' : '截止' }}
                 </span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 1c. MentionTodos associated with Selected Day -->
-          <div v-if="selectedDayMentionTodos.length > 0">
-            <div class="cal-section-label">
-              当日关联历史 @待办 ({{ selectedDayMentionTodos.length }})
-            </div>
-            <div class="source-chip-list">
-              <div
-                v-for="todo in selectedDayMentionTodos"
-                :key="todo.id"
-                class="source-row cal-todo-row"
-              >
-                <button
-                  type="button"
-                  class="row-icon-btn cal-todo-check-btn"
-                  :title="todo.status === 'done' ? '标记为待处理' : '标记为已处理'"
-                  @click="store.toggleMentionTodo(todo.id)"
-                >
-                  <Check v-if="todo.status === 'done'" :size="12" class="cal-check-done" />
-                  <span
-                    v-else
-                    class="cal-todo-box"
-                  />
-                </button>
-                <div class="cal-todo-content">
-                  <div class="cal-todo-badges">
-                    <span class="mention-tag" @click="store.openInspector('person', todo.personId)">
-                      @{{ store.getPerson(todo.personId).name }}
-                    </span>
-                    <span
-                      v-if="todo.targetItemId"
-                      class="item-ref-tag"
-                      @click="store.openInspector('item', todo.targetItemId)"
-                    >
-                      #{{ todo.targetItemId }}
-                    </span>
-                    <span
-                      v-else-if="todo.meetingId"
-                      class="pill violet cal-todo-meeting-pill"
-                      @click="store.openMeeting(todo.meetingId)"
-                    >
-                      会议
-                    </span>
-                    <span class="pill cal-pill-tiny" :class="todo.status === 'done' ? 'ok' : 'warn'">
-                      {{ todo.status === 'done' ? '已处理' : '待处理' }}
-                    </span>
-                  </div>
-                  <div
-                    class="cal-todo-text"
-                    :class="{ 'is-done': todo.status === 'done' }"
-                  >
-                    <MentionText :text="todo.text" />
-                  </div>
-                </div>
               </div>
             </div>
           </div>

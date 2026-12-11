@@ -653,7 +653,7 @@ function saveEdit(worklogId: string): void {
     return;
   }
   const hoursChanged = editAttributionBaseline?.hoursInput !== editHoursInput.value;
-  if (hoursChanged && !editHoursCheck.value.valid) {
+  if (!editHoursCheck.value.valid) {
     store.pushToast('工时须留空或填写 0 ~ 24 之间的正数', 'warn');
     return;
   }

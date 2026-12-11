@@ -30,11 +30,6 @@ const specifications = {
     booleans: ['read'],
     indexes: [['read', 'timestamp']],
   },
-  mention_todos: {
-    label: '提及记录',
-    strings: ['personId', 'projectId', 'sourceKind', 'sourceRefId', 'targetItemId', 'activityId', 'meetingId', 'text', 'dueDate', 'status', 'createdAt', 'completedAt'],
-    indexes: [['personId', 'status'], ['sourceKind', 'sourceRefId']],
-  },
   risks: {
     label: '风险',
     strings: ['projectId', 'kind', 'title', 'level', 'probability', 'status', 'ownerId', 'linkedItemId', 'mitigation', 'dueDate', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'source'],
@@ -200,17 +195,11 @@ function expectedRecord(spec, record) {
   return fromRow(spec, row, Object.fromEntries(fieldsOf(spec, 'lists').map((list) => [list.field, record[list.field] || []])));
 }
 
-// An unupgraded relational backup has neither table nor the version marker.
-// A partially missing upgraded relation is corruption and must not look empty.
-function noteLinksState(connection) {
-  const names = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('note_meetings', 'note_items', 'schema_migrations')").all().map((row) => row.name);
-  const hasMeetings = names.includes('note_meetings');
-  const hasItems = names.includes('note_items');
-  const applied = names.includes('schema_migrations') && Boolean(connection.prepare("SELECT 1 FROM schema_migrations WHERE name='note_links_v1'").get());
-  if (hasMeetings !== hasItems || (applied && !hasMeetings)) {
+function assertNoteLinkTables(connection) {
+  const names = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('note_meetings', 'note_items')").all().map((row) => row.name);
+  if (!names.includes('note_meetings') || !names.includes('note_items')) {
     throw new Error('笔记关联表不完整，已停止读取以保护数据。');
   }
-  return hasMeetings ? 'ready' : 'before';
 }
 
 function readAncillary(connection, name) {
@@ -221,13 +210,9 @@ function readAncillary(connection, name) {
   const db = drizzleNodeSqlite(connection);
   const rows = db.select().from(spec.table).orderBy(asc(spec.table.sortOrder)).all();
   const grouped = {};
-  const noteLinksReady = name !== 'notes' || noteLinksState(connection) === 'ready';
+  if (name === 'notes') assertNoteLinkTables(connection);
   for (const list of fieldsOf(spec, 'lists')) {
     const byOwner = new Map();
-    if (!noteLinksReady && (list.field === 'linkedMeetingIds' || list.field === 'linkedItemIds')) {
-      grouped[list.field] = byOwner;
-      continue;
-    }
     const entries = db.select().from(list.drizzle).orderBy(asc(list.drizzle[list.owner]), asc(list.drizzle.position)).all();
     for (const entry of entries) {
       const owner = entry[list.owner];
@@ -254,6 +239,33 @@ function withTransaction(connection, operation) {
   }
 }
 
+/** New note links must point to live records at the same revision as the write. */
+function assertNoteLinksExist(db, note) {
+  const { meetings } = require('./meetings.cjs');
+  const { workItemsTable } = require('./work-items.cjs');
+  const targets = [
+    { ids: note.linkedMeetingIds || [], table: meetings, label: '会议' },
+    { ids: note.linkedItemIds || [], table: workItemsTable, label: '需求或任务' },
+  ];
+  for (const { ids, table, label } of targets) {
+    for (const id of new Set(ids)) {
+      if (!id || !db.select({ id: table.id }).from(table).where(eq(table.id, id)).get()) {
+        throw new Error(`关联的${label}不存在，请重新选择。`);
+      }
+    }
+  }
+}
+
+/** Removing a meeting or item unlinks notes in the same caller transaction. */
+function unlinkNoteTarget(connection, field, targetId) {
+  if (!connection.isTransaction) throw new Error('解除笔记关联需要调用方事务。');
+  const list = specifications.notes.lists.find((entry) => entry.field === field);
+  if (!list || !['linkedMeetingIds', 'linkedItemIds'].includes(field)) throw new Error('不支持的笔记关联类型。');
+  if (!connection.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(list.table)) return;
+  const db = drizzleNodeSqlite(connection);
+  db.delete(list.drizzle).where(eq(list.drizzle[list.value], targetId)).run();
+}
+
 function upsertAncillary(connection, name, record, sortOrder, options = {}) {
   const spec = assertRelationalAncillary(connection, name);
   const input = record;
@@ -261,6 +273,7 @@ function upsertAncillary(connection, name, record, sortOrder, options = {}) {
   const row = toRow(spec, input, sortOrder);
   return withTransaction(connection, () => {
     const db = drizzleNodeSqlite(connection);
+    if (name === 'notes') assertNoteLinksExist(db, input);
     const updates = { ...row };
     delete updates.id;
     if (!options.updateSortOrder) delete updates.sortOrder;
@@ -297,13 +310,18 @@ function canonicalizeAncillary(name, record) {
   return expectedRecord(getSpec(name), record);
 }
 
+function getAncillaryTable(name) {
+  return getSpec(name).table;
+}
+
 module.exports = {
   ancillaryCreateDDL,
   ancillaryTableState,
-  noteLinksState,
   readAncillary,
   upsertAncillary,
   deleteAncillary,
+  unlinkNoteTarget,
   validateAncillary,
   canonicalizeAncillary,
+  getAncillaryTable,
 };

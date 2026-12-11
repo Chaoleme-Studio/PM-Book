@@ -18,6 +18,7 @@ CREATE INDEX idx_milestone_files_file ON milestone_files(file_id,milestone_id);`
 });
 
 module.exports = {
+  milestonesTable: repository.table,
   milestonesCreateDDL: repository.createDDL,
   milestonesTableState: repository.tableState,
   readMilestones: repository.read,

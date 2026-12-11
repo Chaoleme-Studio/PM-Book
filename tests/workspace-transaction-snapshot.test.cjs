@@ -18,7 +18,7 @@ function createFixture() {
     projects: [{ id: 'P-001', name: '旧项目', code: 'OLD' }],
     workItems: [{ id: 'WI-001', projectId: 'P-001', title: '旧任务', type: '任务', status: '未开始' }],
     people: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [],
-    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [],
+    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [],
   };
 }
 
@@ -212,7 +212,7 @@ test('a merged result read failure happens before COMMIT and rolls back the enti
 
 const businessTables = [
   'projects', 'people', 'work_items', 'signals', 'meetings', 'files', 'contracts', 'worklogs',
-  'report_snapshots', 'notifications', 'notes', 'milestones', 'risks', 'mention_todos',
+  'report_snapshots', 'notifications', 'notes', 'milestones', 'risks',
 ];
 
 function auditWrites(db) {

@@ -66,6 +66,9 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     const title = () => target.querySelector('textarea.inline-add-input').value;
     const create = () => [...target.querySelectorAll('button')].find((button) => button.textContent.trim() === '创建').click();
     store.navigate('items', a); await mount();
+    const existingItem = store.workItems.find((item) => item.projectId === a);
+    assert.doesNotMatch(target.textContent, /历史 @待办/);
+    assert.ok(target.textContent.includes(existingItem.title), '普通需求与任务仍然显示');
     await input('textarea.inline-add-input', '项目 A 的草稿');
     store.navigate('items', b); await vue.nextTick(); assert.equal(title(), '');
     await input('textarea.inline-add-input', '项目 B 的草稿');
@@ -91,7 +94,12 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     assert.equal(readWorkspaceFromDb(db).workItems.filter((item) => item.title === '保存中的旧标题').length, 1);
     assert.equal(readWorkspaceFromDb(db).workItems.filter((item) => item.title === '保存期间的新标题').length, 1);
 
+    // Keep this new project pending so the later save can race a separate
+    // writer. createProject now waits for successful persistence normally.
+    failSave = true;
     const project = await store.createProject({ name: '本地并发项目', skipInitialScan: true });
+    const originalProjectId = project.id;
+    failSave = false;
     const stopThrowingListener = store.onQuickCreateIdRemap(() => { throw new Error('模拟界面监听器异常'); });
     store.navigate('items', project.id); await vue.nextTick();
     await choose('[aria-label="新建工作类型"]', '会议');
@@ -108,13 +116,13 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     external.projects.unshift({ ...JSON.parse(JSON.stringify(project)), name: '外部并发项目' });
     saveWorkspaceSafe(other, external, { baseRevision: base.revision, baseSnapshot: base, expectedWorkspaceUid: base.workspaceUid });
     app.unmount(); app = null; releaseSave();
-    await waitUntil(() => store.projects.some((p) => p.name === '本地并发项目' && p.id !== project.id), 'project ID must be remapped');
+    await waitUntil(() => store.projects.some((p) => p.name === '本地并发项目' && p.id !== originalProjectId), 'project ID must be remapped');
     assert.equal(await store.flushPendingPersistence(), true);
     stopThrowingListener();
     const localProject = store.projects.find((p) => p.name === '本地并发项目');
     const movedBook = drafts.loadFormDraft(bookUtils.QUICK_CREATE_BOOK_KEY);
     assert.equal(localProject.id, nextProject);
-    assert.equal(movedBook[project.id], undefined);
+    assert.equal(movedBook[originalProjectId], undefined);
     assert.equal(movedBook[nextProject].length, 2, 'target draft must not be overwritten');
     const moved = movedBook[nextProject].find((entry) => entry.form.title === '并发创建的会议');
     assert.equal(moved.form.contextProjectId, nextProject);
@@ -137,14 +145,17 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     app.unmount(); app = null;
     const malformedBook = { damaged: [null] };
     drafts.saveFormDraft(bookUtils.QUICK_CREATE_BOOK_KEY, malformedBook);
+    failSave = true;
     const nextLocal = await store.createProject({ name: '损坏草稿时的本地项目', skipInitialScan: true });
+    const nextOriginalId = nextLocal.id;
+    failSave = false;
     const nextBase = readWorkspaceFromDb(other);
     const nextExternal = structuredClone(nextBase);
     nextExternal.projects.unshift({ ...JSON.parse(JSON.stringify(nextLocal)), name: '损坏草稿时的并发项目' });
     saveWorkspaceSafe(other, nextExternal, { baseRevision: nextBase.revision, baseSnapshot: nextBase, expectedWorkspaceUid: nextBase.workspaceUid });
     assert.equal(await store.flushPendingPersistence(), true, 'a bad draft must not turn a committed SQLite save into a failure');
     assert.deepEqual(drafts.loadFormDraft(bookUtils.QUICK_CREATE_BOOK_KEY), malformedBook, 'malformed draft must be preserved');
-    assert.ok(readWorkspaceFromDb(db).projects.some((p) => p.name === '损坏草稿时的本地项目' && p.id !== nextLocal.id));
+    assert.ok(readWorkspaceFromDb(db).projects.some((p) => p.name === '损坏草稿时的本地项目' && p.id !== nextOriginalId));
   } finally {
     if (releaseSave) releaseSave();
     app?.unmount(); if (store) await store.flushPendingPersistence();

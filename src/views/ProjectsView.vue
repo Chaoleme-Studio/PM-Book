@@ -171,38 +171,28 @@ function submitAddMember(projectId: string): void {
 }
 
 async function bindFolder(projectId: string, currentPath: string): Promise<void> {
-  let selected: string | null;
-  if (window.desktop?.selectDirectory) {
-    try {
-      selected = await window.desktop.selectDirectory();
-    } catch {
-      store.pushToast('选择目录失败，请重试', 'error');
-      return;
-    }
-  } else {
-    const manual = window.prompt('浏览器预览模式下请直接输入本地项目根目录路径：', currentPath);
-    selected = manual && manual.trim() ? manual.trim() : null;
+  if (!window.desktop?.selectDirectory || !window.desktop.batchRelocate) {
+    store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
+    return;
   }
-
-  if (!selected) return;
-
-  if (currentPath && window.desktop?.batchRelocate) {
-    await store.relocateProjectRoot(projectId, selected);
-  } else {
-    store.updateProjectRootPath(projectId, selected);
-    if (window.desktop?.scanDirectory) {
-      const res = await store.syncProjectFilesFromDisk(projectId);
-      if (!res.ok) {
-        store.pushToast(`已绑定目录，但扫描失败：${res.scanError || '路径无效或不可读'}`, 'error');
-      } else if (res.truncated && res.truncationReasons?.length) {
-        store.pushToast(
-          `目录扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${res.truncationReasons.join('；')}`,
-          'warn'
-        );
-      } else if (res.added > 0 || res.missing > 0) {
-        store.pushToast(`已同步本地目录：新增 ${res.added} 份，失联 ${res.missing} 份`, 'info');
-      }
+  try {
+    const selected = await window.desktop.selectDirectory();
+    if (!selected) return;
+    const relocated = await store.relocateProjectRoot(projectId, selected);
+    if (!relocated || currentPath || !window.desktop?.scanDirectory) return;
+    const res = await store.syncProjectFilesFromDisk(projectId);
+    if (!res.ok) {
+      store.pushToast(`已绑定目录，但扫描失败：${res.scanError || '路径无效或不可读'}`, 'error');
+    } else if (res.truncated && res.truncationReasons?.length) {
+      store.pushToast(
+        `目录扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${res.truncationReasons.join('；')}`,
+        'warn'
+      );
+    } else if (res.added > 0 || res.missing > 0) {
+      store.pushToast(`已同步本地目录：新增 ${res.added} 份，失联 ${res.missing} 份`, 'info');
     }
+  } catch {
+    store.pushToast('项目目录处理失败，请检查系统权限后重试。', 'error');
   }
 }
 

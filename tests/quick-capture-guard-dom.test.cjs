@@ -184,11 +184,6 @@ test('quick capture separates title and summary and retains unsaved input withou
         return () => { candidates.pop(); };
       },
       (id) => {
-        const todo = { id: 'temporary-todo', sourceKind: 'meeting', sourceRefId: 'candidate', targetItemId: id };
-        store.mentionTodos.push(todo);
-        return () => { store.mentionTodos.splice(store.mentionTodos.indexOf(todo), 1); };
-      },
-      (id) => {
         const item = store.workItems.find((entry) => entry.id === id);
         item.activities.push({ kind: 'progress', date: '2026-12-10', actor: 'U-ME', text: '新增的推进' });
         return () => { item.activities.pop(); };

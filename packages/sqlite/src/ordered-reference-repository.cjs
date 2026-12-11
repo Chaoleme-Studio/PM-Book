@@ -156,7 +156,7 @@ function orderedReferenceRepository({ tableName, label, textFields, numberFields
     orm.delete(main).where(eq(main.id, id)).run();
   }
 
-  return { createDDL, tableState, read, upsert, remove, canonicalize };
+  return { table: main, createDDL, tableState, read, upsert, remove, canonicalize };
 }
 
 module.exports = { orderedReferenceRepository };

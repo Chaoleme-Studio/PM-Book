@@ -188,6 +188,7 @@ function deletePerson(connection, id) {
 }
 
 module.exports = {
+  peopleTable: people,
   peopleDDL,
   tagsDDL,
   peopleIndexesDDL,

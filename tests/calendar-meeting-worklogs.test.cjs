@@ -66,31 +66,27 @@ test('concurrent occurrences merge notes and remap a colliding series and its re
   assert.equal(rebased.uiIdRemaps.meetings['MTG-001@2028-02-29'], liveChild.id);
 });
 
-test('workspace merge remaps colliding candidate and media IDs, preserving linked todos and in-flight edits', async () => {
+test('workspace merge remaps colliding candidate and media IDs while preserving in-flight edits', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-occurrence-merge-'));
   const db = openDatabase(path.join(dir, 'db.sqlite'));
   try {
-    writeWorkspaceToDb(db, { meetings: [bareMeeting()], worklogs: [], mentionTodos: [], projects: [], people: [], workItems: [] });
+    writeWorkspaceToDb(db, { meetings: [bareMeeting()], worklogs: [], projects: [], people: [], workItems: [] });
     const base = readWorkspaceFromDb(db);
-    const addContent = (snapshot, label, todoId) => {
+    const addContent = (snapshot, label) => {
       const instance = occurrence({ candidates: [{ id: 'C-1', text: label, ownerId: 'U-ME', targetItemId: '', mode: 'new', confirmed: false }],
         mediaFiles: [{ id: 'MED-1', name: `${label}.mp3`, kind: 'audio', path: `/tmp/${label}.mp3` }] });
       snapshot.meetings.push(instance);
-      snapshot.mentionTodos.push({ id: todoId, personId: 'U-ME', projectId: 'P-001', sourceKind: 'meeting', sourceRefId: 'cand:C-1', meetingId: instance.id, text: label, status: 'pending', createdAt: '2028-02-29' });
     };
-    const current = structuredClone(base); addContent(current, '当前候选', 'MTD-1');
+    const current = structuredClone(base); addContent(current, '当前候选');
     saveWorkspaceSafe(db, current, { baseRevision: base.revision, baseSnapshot: base });
-    const desktop = structuredClone(base); addContent(desktop, '桌面候选', 'MTD-2');
+    const desktop = structuredClone(base); addContent(desktop, '桌面候选');
     const result = saveWorkspaceSafe(db, desktop, { baseRevision: base.revision, baseSnapshot: base });
     const merged = readWorkspaceFromDb(db);
     const instance = merged.meetings.find((meeting) => meeting.seriesId);
     assert.equal(instance.candidates.length, 2);
     assert.equal(new Set(instance.candidates.map((candidate) => candidate.id)).size, 2);
     assert.equal(new Set(instance.mediaFiles.map((media) => media.id)).size, 2);
-    for (const todo of merged.mentionTodos) {
-      const candidate = instance.candidates.find((entry) => todo.sourceRefId === `cand:${entry.id}`);
-      assert.equal(candidate.text, todo.text);
-    }
+    assert.deepEqual(new Set(instance.candidates.map((candidate) => candidate.text)), new Set(['当前候选', '桌面候选']));
     assert.equal(result.idRemaps.meetingCandidates[`${instance.id}|C-1`], 'C-1-D1');
     assert.equal(result.idRemaps.meetingMedia[`${instance.id}|MED-1`], 'MED-1-D1');
     const { rebaseInFlightAfterMerge } = await import('../src/utils/rebaseInFlight.ts');
@@ -100,7 +96,6 @@ test('workspace merge remaps colliding candidate and media IDs, preserving linke
     const rebasedMeeting = rebased.rebasedLive.meetings.find((meeting) => meeting.seriesId);
     assert.equal(rebasedMeeting.candidates[0].id, 'C-1-D1');
     assert.equal(rebasedMeeting.mediaFiles[0].id, 'MED-1-D1');
-    assert.equal(rebased.rebasedLive.mentionTodos[0].sourceRefId, 'cand:C-1-D1');
     assert.deepEqual(rebasedMeeting.notesHtml, ['保存期间编辑']);
   } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -338,10 +338,11 @@ export function createWorklogActions(deps: Dependencies) {
       pushToast('请选择周期会议的具体场次', 'warn');
       return false;
     }
-    if ((patch.date !== undefined && !isValidCalendarDate(patch.date)) ||
-        (patch.note !== undefined && !patch.note.trim()) ||
-        (patch.hours !== undefined && !isValidWorklogHours(patch.hours))) {
-      pushToast('请填写有效日期、工作内容，以及留空或 0 至 24 之间的工时', 'warn');
+    const nextDate = patch.date !== undefined ? patch.date : wl.date;
+    const nextNote = patch.note !== undefined ? patch.note : wl.note;
+    const nextHours = patch.hours !== undefined ? patch.hours : wl.hours;
+    if (!isValidCalendarDate(nextDate) || !nextNote.trim() || !isValidWorklogHours(nextHours ?? null)) {
+      pushToast('请填写有效日期、工作内容，以及留空或大于 0 且不超过 24 小时的工时', 'warn');
       return false;
     }
     const changingToUnassigned = patch.attributionMode === 'unassigned' ||

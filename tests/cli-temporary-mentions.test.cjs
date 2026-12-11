@@ -10,7 +10,7 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-cli-temporary-'));
   const dbPath = path.join(dir, 'pmbook.db');
   const initial = {
-    projects: [], contracts: [], workItems: [], meetings: [], worklogs: [], files: [], notes: [], risks: [], reportSnapshots: [], mentionTodos: [],
+    projects: [], contracts: [], workItems: [], meetings: [], worklogs: [], files: [], notes: [], risks: [], reportSnapshots: [],
     people: [
       { id: 'U-ME', name: '我自己', short: '我', title: '', dept: '', capacityHours: 40, tags: [] },
       { id: 'U-01', name: '李明', short: '李', title: '', dept: '一组', capacityHours: 40, tags: [] },
@@ -62,7 +62,7 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
     assert.match(meeting.notesHtml[0], new RegExp(meetingPerson.id));
     assert.match(note.contentHtml, new RegExp(`data-person-id="${notePerson.id}"`));
     assert.match(report.contentHtml, new RegExp(`data-person-id="${reportPerson.id}"`));
-    assert.equal(state.mentionTodos.length, 0);
+    assert.equal('mentionTodos' in state, false);
     assert.ok(!ok('people', 'list', '--all').some((person) => person.temporary));
 
     const known = ok('items', 'create', '--title', '已知成员', '--summary', '请 @李明 完成').item;

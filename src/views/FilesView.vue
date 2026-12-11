@@ -430,22 +430,12 @@ const fileAttributionMap = computed<Map<string, FileAttribution>>(() => {
       for (const ins of ct.installments ?? []) {
         let matchedIns = false;
         let detail = '';
-        let label = `💰 ${ins.name} 付款凭证`;
+        const label = `💰 ${ins.name} 付款凭证`;
         for (const att of ins.attachments ?? []) {
           if (matchesAttachmentRef(file, att.path, att.name)) {
             matchedIns = true;
             detail = `${ct.name} · ${att.category}：${att.name}`;
             break;
-          }
-        }
-        if (!matchedIns) {
-          for (const inv of ins.invoiceFiles ?? []) {
-            if (matchesAttachmentRef(file, inv, inv)) {
-              matchedIns = true;
-              label = `💰 ${ins.name} 发票凭证`;
-              detail = `${ct.name} · 发票/凭证：${inv}`;
-              break;
-            }
           }
         }
         if (matchedIns) {
@@ -798,45 +788,45 @@ async function handleBindOrRelocateDirectory(): Promise<void> {
     try {
       const dir = await window.desktop.selectDirectory();
       if (!dir) return;
-      if (proj.rootPath && projectFiles.value.length > 0) {
-        scanning.value = true;
-        try {
-          await store.relocateProjectRoot(proj.id, dir);
-          await loadDiskSubfolders();
-        } finally {
-          scanning.value = false;
-        }
+      if (!window.desktop.batchRelocate) {
+        store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
         return;
       }
-      store.updateProjectRootPath(proj.id, dir);
-      const res = await store.syncProjectFilesFromDisk(proj.id);
-      await loadDiskSubfolders();
-      if (!res.ok) {
-        const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
-        store.pushToast(`目录已绑定，但磁盘扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
-      } else {
-        const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
-        if (allReasons.length > 0) {
-          store.pushToast(
-            `目录已绑定，但扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${allReasons.join('；')}`,
-            'warn'
-          );
-        } else {
-          store.pushToast(
-            `目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`,
-            'success'
-          );
+      const wasBound = Boolean(proj.rootPath);
+      scanning.value = true;
+      try {
+        const relocated = await store.relocateProjectRoot(proj.id, dir);
+        if (!relocated || activeProject.value?.id !== proj.id) return;
+        if (wasBound) {
+          await loadDiskSubfolders();
+          return;
         }
+        const res = await store.syncProjectFilesFromDisk(proj.id);
+        if (activeProject.value?.id !== proj.id) return;
+        await loadDiskSubfolders();
+        if (!res.ok) {
+          const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
+          store.pushToast(`目录已绑定，但磁盘扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
+        } else {
+          const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
+          if (allReasons.length > 0) {
+            store.pushToast(
+              `目录已绑定，但扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${allReasons.join('；')}`,
+              'warn'
+            );
+          } else {
+            store.pushToast(`目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`, 'success');
+          }
+        }
+      } finally {
+        scanning.value = false;
       }
     } catch {
       store.pushToast('目录选择或重定位失败，请检查系统权限', 'error');
     }
     return;
   }
-  const manual = window.prompt('浏览器预览模式请输入本地项目目录路径：', proj.rootPath);
-  if (manual && manual.trim()) {
-    store.updateProjectRootPath(proj.id, manual.trim());
-  }
+  store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
 }
 
 function handleBatchSubfolderRelocate(): void {

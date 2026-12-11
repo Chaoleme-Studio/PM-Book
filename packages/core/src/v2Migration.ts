@@ -1,4 +1,4 @@
-import type { Contract, MentionTodo, Person, WorkItem } from './types/pmbook.ts';
+import type { Contract, Person, WorkItem } from './types/pmbook.ts';
 
 export function isStrictYmdStr(val: string | undefined | null): val is string {
   return Boolean(val && /^\d{4}-\d{2}-\d{2}$/.test(val.trim().slice(0, 10)));
@@ -104,21 +104,4 @@ export function extractMentionedPersonIds(text: string, people: Person[]): strin
 
 export function extractCliMentionedPersonIds(text: string, people: Person[]): string[] {
   return extractMentions(text, people, true);
-}
-
-export function syncItemMentionParticipants(item: WorkItem, people: Person[], todos: MentionTodo[]): boolean {
-  if (item.mentionParticipantsMigrated) return false;
-  const known = new Set(people.map((person) => person.id));
-  const ids = new Set<string>();
-  const text = [item.titleMentionText || item.title, item.summary].filter(Boolean).join('\n');
-  for (const id of extractMentions(text, people, false)) ids.add(id);
-  for (const activity of item.activities ?? []) {
-    for (const id of extractMentions(activity.text || '', people, false)) ids.add(id);
-    for (const id of activity.mentions ?? []) if (known.has(id)) ids.add(id);
-  }
-  for (const todo of todos) if (todo.targetItemId === item.id && known.has(todo.personId)) ids.add(todo.personId);
-  if (!ids.size) return false;
-  item.participantIds = [...new Set([...(item.participantIds ?? []), ...ids])];
-  item.mentionParticipantsMigrated = true;
-  return true;
 }

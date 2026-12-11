@@ -274,27 +274,6 @@ const teamWeekHours = computed(() =>
 
 const internalPeople = computed(() => store.internalActivePeople.slice(0, 6));
 
-const pendingMentionTodosCount = computed(() => {
-  const pid = store.activeTab.projectId;
-  return store.mentionTodos.filter(
-    (t) =>
-      t.status === 'pending' &&
-      (!pid || t.projectId === pid) &&
-      (!t.projectId || !archivedProjectIds.value.has(t.projectId) || Boolean(pid))
-  ).length;
-});
-
-const myPendingMentionTodosCount = computed(() => {
-  const pid = store.activeTab.projectId;
-  return store.mentionTodos.filter(
-    (t) =>
-      t.status === 'pending' &&
-      t.personId === 'U-ME' &&
-      (!pid || t.projectId === pid) &&
-      (!t.projectId || !archivedProjectIds.value.has(t.projectId) || Boolean(pid))
-  ).length;
-});
-
 function openMeeting(meetingId: string): void {
   store.selectedMeetingId = meetingId;
   store.navigate('meetings');
@@ -476,14 +455,7 @@ function getMeetingElapsedDays(dateStr: string): number {
           <div class="signal-sub">
             <span v-if="maxAgeDays !== null">跨月留存最久 {{ maxAgeDays }} 天</span>
             <span v-else>提出时间待补</span> ·
-            <span>收件箱 {{ store.signals.length }} 待梳</span> ·
-            <span
-              class="pill accent pill-inline-link"
-              title="点击前往台账查看 @待办 提醒"
-              @click.stop="store.navigate('items')"
-            >
-              历史 @待办 {{ pendingMentionTodosCount }}
-            </span>
+            <span>收件箱 {{ store.signals.length }} 待梳</span>
           </div>
         </div>
 
@@ -777,14 +749,6 @@ function getMeetingElapsedDays(dateStr: string): number {
               <div class="panel-title">
                 <span>注意力雷达 · 长期事项与停滞提醒</span>
                 <span class="pill warn">{{ attentionList.length }}</span>
-                <span
-                  v-if="pendingMentionTodosCount > 0"
-                  class="pill accent pill-clickable"
-                  title="点击前往事项台账查看待处理 @待办"
-                  @click="store.navigate('items')"
-                >
-                  历史 @待办 {{ pendingMentionTodosCount }}<template v-if="myPendingMentionTodosCount > 0"> (本人 {{ myPendingMentionTodosCount }})</template>
-                </span>
               </div>
               <button type="button" class="text-btn" @click="store.navigate('items')">
                 全部台账 →

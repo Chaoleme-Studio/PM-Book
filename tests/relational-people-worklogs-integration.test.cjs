@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { openDatabase, readWorkspaceFromDb, saveWorkspaceSafe, writeWorkspaceToDb, replaceDatabaseContentsInPlace, resetDatabaseContentsInPlace } = require('../build/dist-electron/db.js');
@@ -21,6 +22,45 @@ function run(f, ...args) {
 }
 function columns(db, table) { return db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name); }
 
+test('initialized workspace with missing or blank identity rejects desktop and CLI reads and writes', () => {
+  for (const uid of [null, '   ']) {
+    const f = fixture();
+    let db;
+    try {
+      db = openDatabase(f.file);
+      assert.equal(readWorkspaceFromDb(db), null, 'new workspace can remain uninitialized');
+      writeWorkspaceToDb(db, { projects: [{ id: 'P-1', name: '已有项目' }], people: [], workItems: [] });
+      const snapshot = readWorkspaceFromDb(db);
+      assert.ok(snapshot.workspaceUid, 'first write generates the workspace identity');
+      if (uid === null) db.prepare("DELETE FROM meta WHERE key='workspace_uid'").run();
+      else db.prepare("UPDATE meta SET value=? WHERE key='workspace_uid'").run(uid);
+      assert.throws(() => readWorkspaceFromDb(db), /缺少身份标识/);
+      assert.throws(() => saveWorkspaceSafe(db, snapshot, { baseRevision: snapshot.revision, baseSnapshot: snapshot, expectedWorkspaceUid: snapshot.workspaceUid }), /缺少身份标识/);
+      assert.throws(() => writeWorkspaceToDb(db, snapshot), /缺少身份标识/);
+      assert.equal(db.isTransaction, false);
+      assert.equal(db.prepare("SELECT name FROM projects WHERE id='P-1'").get().name, '已有项目');
+      db.close(); db = null;
+
+      const hash = () => crypto.createHash('sha256').update(fs.readFileSync(f.file)).digest('hex');
+      const before = hash();
+      assert.throws(() => openDatabase(f.file), /缺少身份标识/);
+      const env = { ...process.env, HOME: f.dir, USERPROFILE: f.dir, APPDATA: f.dir, LOCALAPPDATA: f.dir, XDG_CONFIG_HOME: f.dir, XDG_DATA_HOME: f.dir, XDG_CACHE_HOME: f.dir, TMPDIR: f.dir, PMBOOK_HOME: '', PMBOOK_DATA: '', PMBOOK_DB: '' };
+      for (const args of [['items', 'list'], ['projects', 'create', '--name', '不得创建']]) {
+        const result = spawnSync(process.execPath, [path.join(root, 'scripts/pmbook-cli.mjs'), ...args, '--data', f.file, '--json'], { cwd: root, env, encoding: 'utf8', timeout: 30000 });
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /缺少身份标识/);
+      }
+      assert.equal(hash(), before, 'rejected operations must not modify the database');
+      const verify = new DatabaseSync(f.file, { readOnly: true });
+      try {
+        assert.equal(verify.prepare("SELECT name FROM projects WHERE id='P-1'").get().name, '已有项目');
+        assert.equal(verify.prepare("SELECT value FROM meta WHERE key='revision'").get().value, String(snapshot.revision));
+        assert.equal(verify.prepare("SELECT value FROM meta WHERE key='workspace_uid'").get()?.value ?? null, uid);
+      } finally { verify.close(); }
+    } finally { db?.close(); f.close(); }
+  }
+});
+
 test('CLI and desktop use normalized person/worklog rows through repeated writes and external reloads', () => {
   const f = fixture();
   let db;
@@ -29,7 +69,7 @@ test('CLI and desktop use normalized person/worklog rows through repeated writes
     const i = run(f, 'items', 'create', '--project', p.id, '--title', '联调任务').item;
     const wl = run(f, 'worklogs', 'add', '--item', i.id, '--date', '2026-12-10', '--note', '初次工时', '--hours', '2.5').worklog;
     db = openDatabase(f.file);
-    for (const table of ['people', 'worklogs', 'projects', 'work_items', 'meetings', 'contracts', 'files', 'milestones', 'signals', 'report_snapshots', 'notifications', 'notes', 'risks', 'mention_todos']) {
+    for (const table of ['people', 'worklogs', 'projects', 'work_items', 'meetings', 'contracts', 'files', 'milestones', 'signals', 'report_snapshots', 'notifications', 'notes', 'risks']) {
       assert.ok(!columns(db, table).includes('payload'), table);
     }
     const base = readWorkspaceFromDb(db);
@@ -66,7 +106,7 @@ test('relational write and read roundtrip preserves full real sample workspace a
     assert.deepEqual(after.worklogs, sample.worklogs);
     assert.deepEqual(after.projects, sample.projects);
     assert.deepEqual(after.workItems.map((i) => i.id), sample.workItems.map((i) => i.id));
-    for (const key of ['signals', 'reportSnapshots', 'notifications', 'notes', 'risks', 'mentionTodos']) {
+    for (const key of ['signals', 'reportSnapshots', 'notifications', 'notes', 'risks']) {
       assert.deepEqual(after[key].map((v) => v.id), sample[key].map((v) => v.id), key);
     }
     assert.deepEqual(after.files.map((x) => x.id), sample.files.map((x) => x.id));
@@ -91,7 +131,7 @@ test('relational import and reset preserve project, person and worklog in backup
     const person = { id: 'U-1', name: '导入人员', tags: ['成员'] };
     const worklog = { id: 'WL-1', date: '2026-12-10', personId: 'U-1', projectId: 'P-1', itemId: '', hours: 2.5, note: '导入工时' };
     source = openDatabase(sourcePath);
-    writeWorkspaceToDb(source, { projects: [project], people: [person], worklogs: [], workItems: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(source, { projects: [project], people: [person], worklogs: [], workItems: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     // A previously saved historical row can outlive its original task.
     source.exec('BEGIN IMMEDIATE');
     require('../packages/sqlite/src/worklogs.cjs').upsertWorklog(source, worklog, 0);
@@ -141,7 +181,7 @@ test('unchanged snapshots skip SQL writes while member and tag changes are persi
       people: [{ id: 'U-1', name: '甲', tags: ['原标签'] }, { id: 'U-2', name: '乙', tags: [] }],
       worklogs: [{ id: 'WL-1', date: '2026-12-10', personId: 'U-1', projectId: 'P-1', itemId: 'WI-1', hours: 2, note: '记录' }],
       workItems: [{ id: 'WI-1', title: '任务', type: '任务', status: '进行中', projectId: 'P-1', ownerId: 'U-1' }],
-      signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [],
+      signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [],
     });
     db.exec('CREATE TEMP TABLE audit(table_name TEXT, operation TEXT)');
     for (const table of ['projects', 'project_members', 'people', 'person_tags', 'worklogs']) {
@@ -181,7 +221,7 @@ test('concurrent desktop title edit merges with CLI progress, worklog and status
     const person = { id: 'U-ME', name: '我', tags: [] };
     const item = { id: 'WI-001', projectId: '', type: '任务', title: '原事项', status: '未开始', ownerId: 'U-ME', participantIds: ['U-ME'], fileIds: ['F-1'], activities: [{ date: '2026-12-01', actor: 'A', kind: 'progress', text: '无 ID 历史推进' }] };
     db = openDatabase(f.file);
-    writeWorkspaceToDb(db, { workspaceUid: 'ws-merge', projects: [], people: [person], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    writeWorkspaceToDb(db, { workspaceUid: 'ws-merge', projects: [], people: [person], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     const base = readWorkspaceFromDb(db);
     const desktop = structuredClone(base);
     desktop.workItems[0].title = '桌面未保存标题';

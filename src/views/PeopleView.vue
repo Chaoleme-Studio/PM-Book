@@ -40,7 +40,6 @@ interface PersonSummaryStats {
   items: WorkItem[];
   reqCount: number;
   taskCount: number;
-  pendingMentions: number;
   hours: number;
 }
 
@@ -88,13 +87,6 @@ function isActiveItem(w: WorkItem): boolean {
 const personStatsMap = computed<Map<string, PersonSummaryStats>>(() => {
   const today = store.currentDate;
   const activeItems = store.workItems.filter(isActiveItem);
-  const pendingByPerson = new Map<string, number>();
-  for (const todo of store.mentionTodos) {
-    if (todo.status === 'pending') {
-      pendingByPerson.set(todo.personId, (pendingByPerson.get(todo.personId) ?? 0) + 1);
-    }
-  }
-
   const weekHoursByPerson = new Map<string, number>();
   for (const wl of store.worklogs) {
     if (isPlannedWorklog(wl)) continue;
@@ -127,7 +119,6 @@ const personStatsMap = computed<Map<string, PersonSummaryStats>>(() => {
       items,
       reqCount,
       taskCount,
-      pendingMentions: pendingByPerson.get(p.id) ?? 0,
       hours: weekHoursByPerson.get(p.id) ?? 0,
     });
   }
@@ -140,7 +131,6 @@ function getStats(personId: string): PersonSummaryStats {
       items: [],
       reqCount: 0,
       taskCount: 0,
-      pendingMentions: 0,
       hours: 0,
     }
   );
@@ -586,7 +576,6 @@ function submitEditPerson(): void {
               <th>姓名</th>
               <th>岗位 / 部门</th>
               <th>当前活跃需求 / 任务</th>
-              <th>待处理 @待办</th>
               <th>本周已登记工时（{{ store.hoursPerDay }}h/人天）</th>
               <th class="th-actions">操作</th>
             </tr>
@@ -621,12 +610,6 @@ function submitEditPerson(): void {
                     </span>
                   </template>
                   <span v-else class="text-muted">0 项</span>
-                </td>
-                <td class="tabular">
-                  <span v-if="getStats(person.id).pendingMentions > 0" class="pill warn">
-                    {{ getStats(person.id).pendingMentions }} 条待处理
-                  </span>
-                  <span v-else class="text-muted">0</span>
                 </td>
                 <td class="mono tabular">
                   <span>{{ getStats(person.id).hours.toFixed(1) }}h</span>
@@ -671,7 +654,7 @@ function submitEditPerson(): void {
               </tr>
             </template>
             <tr v-else>
-              <td colspan="6" class="empty-table-cell">
+              <td colspan="5" class="empty-table-cell">
                 当前筛选条件下暂无人员记录
               </td>
             </tr>

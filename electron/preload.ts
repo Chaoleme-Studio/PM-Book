@@ -23,6 +23,7 @@ import type {
 } from './filesystem';
 import type { SettingKey, Settings } from './settings';
 import type { UpdateCheckResult } from './updater';
+import type { CleanupStagedNoteMediaRequest, CommitStagedNoteMediaRequest, CopyNoteMediaRequest, ProjectMediaMoveRequest, RelocateNoteMediaRequest, SaveNoteMediaRequest, StageNoteMediaRequest } from './noteMedia';
 
 export interface SelectedDiskFile {
   name: string;
@@ -46,7 +47,6 @@ if (process.isMainFrame) {
       sampleMode: boolean;
       backups: BackupInfo[];
       migrationError?: string;
-      migrationCandidates?: string[];
     }> => ipcRenderer.invoke('workspace:load', options),
     saveWorkspace: (
       data: unknown,
@@ -143,6 +143,24 @@ if (process.isMainFrame) {
       bytes: Uint8Array
     ): Promise<ScannedDiskFile> =>
       ipcRenderer.invoke('fs:save-file-buffer', projectRootPath, targetDirPath, fileName, bytes),
+    saveNoteMedia: (request: SaveNoteMediaRequest): Promise<{ src: string; name: string }> =>
+      ipcRenderer.invoke('note-media:save', request),
+    stageNoteMedia: (request: StageNoteMediaRequest): Promise<{ stageId: string; fileName: string; sha256: string }> =>
+      ipcRenderer.invoke('note-media:stage', request),
+    commitStagedNoteMedia: (request: CommitStagedNoteMediaRequest): Promise<{ src: string; name: string }> =>
+      ipcRenderer.invoke('note-media:commit-stage', request),
+    cleanupStagedNoteMedia: (request: CleanupStagedNoteMediaRequest): Promise<{ removed: number; skipped: boolean }> =>
+      ipcRenderer.invoke('note-media:cleanup-stage', request),
+    relocateNoteMedia: (request: RelocateNoteMediaRequest): Promise<{ moved: number; cleanupWarnings: string[] }> =>
+      ipcRenderer.invoke('note-media:relocate', request),
+    copyNoteMedia: (request: CopyNoteMediaRequest): Promise<{ src: string; name: string }> =>
+      ipcRenderer.invoke('note-media:copy', request),
+    prepareProjectNoteMediaMove: (request: ProjectMediaMoveRequest): Promise<{ token: string; count: number }> =>
+      ipcRenderer.invoke('note-media:prepare-project-move', request),
+    finishProjectNoteMediaMove: (token: string): Promise<{ cleanupWarnings: string[] }> =>
+      ipcRenderer.invoke('note-media:finish-project-move', token),
+    cancelProjectNoteMediaMove: (token: string): Promise<void> =>
+      ipcRenderer.invoke('note-media:cancel-project-move', token),
     importFileToWorkDir: (
       projectRootPath: string,
       targetDirPath: string,
@@ -163,8 +181,8 @@ if (process.isMainFrame) {
       updatedAtMs?: number
     ): Promise<{ ok: boolean; filePath: string; skippedStale?: boolean }> =>
       ipcRenderer.invoke('draft:save', draftKey, payload, updatedAtMs),
-    clearDraftFile: (draftKey: string, updatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }> =>
-      ipcRenderer.invoke('draft:clear', draftKey, updatedAtMs),
+    clearDraftFile: (draftKey: string, updatedAtMs?: number, expectedUpdatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }> =>
+      ipcRenderer.invoke('draft:clear', draftKey, updatedAtMs, expectedUpdatedAtMs),
     getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
     checkForUpdates: (options?: { includePrerelease?: boolean; token?: string }): Promise<UpdateCheckResult> =>
       ipcRenderer.invoke('app:check-update', options),

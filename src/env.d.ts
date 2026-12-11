@@ -39,7 +39,6 @@ declare global {
         sampleMode: boolean;
         backups: BackupInfo[];
         migrationError?: string;
-        migrationCandidates?: string[];
       }>;
       saveWorkspace(
         data: unknown,
@@ -111,6 +110,28 @@ declare global {
         fileName: string,
         bytes: Uint8Array
       ): Promise<ScannedDiskFile>;
+      saveNoteMedia(request: {
+        workspaceUid: string; expectedRevision: number; kind: 'note' | 'report'; ownerId: string; projectId: string; fileName: string; bytes: Uint8Array;
+      }): Promise<{ src: string; name: string }>;
+      stageNoteMedia(request: { workspaceUid: string; fileName: string; bytes: Uint8Array }): Promise<{ stageId: string; fileName: string; sha256: string }>;
+      commitStagedNoteMedia(request: {
+        workspaceUid: string; expectedRevision: number; kind: 'note' | 'report'; ownerId: string;
+        projectId: string; stageId: string; fileName: string;
+      }): Promise<{ src: string; name: string }>;
+      cleanupStagedNoteMedia(request: {
+        workspaceUid: string; expectedRevision: number; kind: 'note' | 'report'; ownerId: string; stageIds: string[]; clearedAtMs: number;
+      }): Promise<{ removed: number; skipped: boolean }>;
+      relocateNoteMedia(request: {
+        workspaceUid: string; expectedRevision: number; kind: 'note' | 'report'; ownerId: string; projectId: string;
+      }): Promise<{ moved: number; cleanupWarnings: string[] }>;
+      copyNoteMedia(request: {
+        workspaceUid: string; expectedRevision: number; kind: 'note' | 'report'; ownerId: string; projectId: string; source: string;
+      }): Promise<{ src: string; name: string }>;
+      prepareProjectNoteMediaMove(request: {
+        workspaceUid: string; expectedRevision: number; projectId: string; oldRootPath: string; newRootPath: string;
+      }): Promise<{ token: string; count: number }>;
+      finishProjectNoteMediaMove(token: string): Promise<{ cleanupWarnings: string[] }>;
+      cancelProjectNoteMediaMove(token: string): Promise<void>;
       importFileToWorkDir(
         projectRootPath: string,
         targetDirPath: string,
@@ -128,7 +149,7 @@ declare global {
         payload: unknown,
         updatedAtMs?: number
       ): Promise<{ ok: boolean; filePath: string; skippedStale?: boolean }>;
-      clearDraftFile(draftKey: string, updatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }>;
+      clearDraftFile(draftKey: string, updatedAtMs?: number, expectedUpdatedAtMs?: number): Promise<{ ok: boolean; skippedStale?: boolean }>;
       getAppVersion(): Promise<string>;
       checkForUpdates(options?: { includePrerelease?: boolean; token?: string }): Promise<UpdateCheckResult>;
       openExternalUrl(url: string): Promise<void>;

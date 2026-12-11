@@ -12,7 +12,7 @@ export default defineConfig({
       apply: 'serve',
       transformIndexHtml(html) {
         // The packaged app keeps its strict policy; Vite needs a local HMR websocket.
-        return html.replace("script-src 'self';", "script-src 'self'; connect-src 'self' ws://127.0.0.1:*;");
+        return html.replace("connect-src 'self' https:;", "connect-src 'self' https: ws://127.0.0.1:*;");
       },
     },
   ],

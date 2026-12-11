@@ -22,21 +22,26 @@ test('workspace draft attachments restore only after the new file list is loaded
   async function load(filePath){const descriptor=parse(fs.readFileSync(path.resolve(`.${filePath}`),'utf8')).descriptor;const bindings=compileScript(descriptor,{id:filePath}).bindings;const compiled=compileTemplate({source:descriptor.template.content,filename:filePath,id:filePath,compilerOptions:{mode:'function',bindingMetadata:bindings}});assert.deepEqual(compiled.errors,[]);const component=(await server.ssrLoadModule(filePath)).default;component.render=new Function('Vue',ts.transpileModule(compiled.code,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(vue);return component;}
   for(const filePath of ['/src/components/MentionEditor.vue','/src/components/MentionText.vue','/src/components/RecurringOccurrenceInput.vue','/src/features/inspector/RecurringItemEditor.vue'])await load(filePath);
   const inspector=await load('/src/components/InspectorPanel.vue');const {usePmBookStore}=await server.ssrLoadModule('/src/stores/pmbook.ts');const {createSeedWorkspace}=await server.ssrLoadModule('/src/data/seed.ts');
-  const data=createSeedWorkspace();data.workspaceUid='ws-command-dom';data.idSequences={};data.workItems=[{...data.workItems[0],id:'WI-001',title:'真实状态事项',status:'未开始',activities:[{id:'ACT-old',date:'2026-01-01',actor:'U-ME',kind:'progress',text:'历史推进',attachmentFileIds:['F-old'],mentions:['U-old']}],fileIds:['F-old'],participantIds:[],mentionParticipantsMigrated:true}];data.worklogs=[];data.files=[];data.meetings=[];data.contracts=[];data.risks=[];data.milestones=[];data.signals=[];data.mentionTodos=[];data.reportSnapshots=[];
+  const data=createSeedWorkspace();data.workspaceUid='ws-command-dom';data.idSequences={};data.workItems=[{...data.workItems[0],id:'WI-001',title:'真实状态事项',status:'未开始',activities:[{id:'ACT-old',date:'2026-01-01',actor:'U-ME',kind:'progress',text:'历史推进',attachmentFileIds:['F-old'],mentions:['U-old']}],fileIds:['F-old'],participantIds:[]}];data.worklogs=[];data.files=[];data.meetings=[];data.notes=[];data.contracts=[];data.risks=[];data.milestones=[];data.signals=[];data.reportSnapshots=[];
   writeWorkspaceToDb(db,data);
-  const sample=structuredClone(data);sample.workspaceUid='ws-sample-dom';sample.workItems[0].title='示例同号事项';sample.files=[{id:'F-SAMPLE',projectId:sample.workItems[0].projectId,folder:'04',name:'新库附件.png',size:'1 B',updatedAt:'2026-01-01',ext:'png',status:'ok',acceptanceCode:'',linkedItems:['WI-001'],isImage:true,preview:''}];sample.workItems[0].summary='示例库初始摘要';sample.workItems[0].status='待反馈';writeWorkspaceToDb(sampleDb,sample);
+  const sample=structuredClone(data);sample.workspaceUid='ws-sample-dom';sample.workItems[0].title='示例同号事项';sample.files=[{id:'F-SAMPLE',projectId:sample.workItems[0].projectId,folder:'04',name:'新库附件.png',size:'1 B',updatedAt:'2026-01-01',ext:'png',status:'ok',acceptanceCode:'',linkedItems:['WI-001'],isImage:true,absolutePath:path.join(dir,'新库附件.png'),preview:''},{id:'F-INLINE',projectId:sample.workItems[0].projectId,folder:'04',name:'旧内嵌图片.png',size:'1 B',updatedAt:'2026-01-01',ext:'png',status:'ok',acceptanceCode:'',linkedItems:['WI-001'],isImage:true,preview:'data:image/png;base64,aGVsbG8='},{id:'F-NONIMAGE',projectId:sample.workItems[0].projectId,folder:'04',name:'普通文本.txt',size:'1 B',updatedAt:'2026-01-01',ext:'txt',status:'ok',acceptanceCode:'',linkedItems:['WI-001'],absolutePath:path.join(dir,'普通文本.txt'),preview:'data:image/png;base64,aGVsbG8='}];sample.workItems[0].summary='示例库初始摘要';sample.workItems[0].status='待反馈';writeWorkspaceToDb(sampleDb,sample);
   const source=openDatabase(importFile);try{const imported=structuredClone(data);imported.workspaceUid='ws-source-dom';imported.workItems[0].title='导入同号事项';imported.workItems[0].status='待反馈';writeWorkspaceToDb(source,imported)}finally{source.close()}
   const pinia=createPinia();setActivePinia(pinia);store=usePmBookStore();assert.equal(await store.hydrate(),true);await store.flushPendingPersistence();store.openInspector('item','WI-001');
   const target=browser.document.createElement('div');browser.document.body.append(target);app=vue.createApp(inspector);app.use(pinia);app.provide(vue.ssrContextKey,{modules:new Set()});app.mount(target);await vue.nextTick();
   const drafts=await server.ssrLoadModule('/src/utils/drafts.ts');const originalNamespace=store.activeWorkspaceNamespace;
-  drafts.setActiveDraftNamespace('sample:ws-sample-dom',{legacyFallbackNamespace:null});
-  drafts.saveFormDraft('item-progress:WI-001',{text:'示例推进',hoursInput:'2',attachmentIds:['F-SAMPLE']});
+  drafts.setActiveDraftNamespace('sample:ws-sample-dom');
+  drafts.saveFormDraft('item-progress:WI-001',{text:'示例推进',hoursInput:'2',attachmentIds:['F-SAMPLE','F-INLINE','F-NONIMAGE']});
   drafts.setActiveDraftNamespace(originalNamespace);
   store.inspector.tab='timeline';await vue.nextTick();
   assert.equal(await store.hydrate(true),true);await vue.nextTick();await vue.nextTick();
   const progress=target.querySelector('[placeholder^="记录最新推进情况"]'),hours=target.querySelector('input.insp-hours-input');
   assert.equal(progress.value,'示例推进');assert.equal(hours.value,'2');
   assert.ok(target.textContent.includes('新库附件.png'),'new workspace file was incorrectly filtered using the old workspace files');
+  const localImage=target.querySelector('img[alt="新库附件.png"]');
+  assert.ok(localImage,'当前本地图片应显示缩略图');
+  assert.equal(localImage.getAttribute('src'),`pmbook-media://local?path=${encodeURIComponent(path.join(dir,'新库附件.png'))}`);
+  assert.equal(target.querySelector('img[alt="旧内嵌图片.png"]'),null,'无本地路径时不读取旧的 Base64 预览');
+  assert.equal(target.querySelector('img[alt="普通文本.txt"]'),null,'不能凭旧 Base64 预览将普通文件识别为图片');
 
  }finally{
   gate=null;release?.();release=null;app?.unmount();if(store)await store.flushPendingPersistence();store?.$dispose();await server?.close();await browser.happyDOM.close();db.close();sampleDb.close();for(const [key,desc] of previous){if(desc)Object.defineProperty(globalThis,key,desc);else delete globalThis[key]}fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:50});

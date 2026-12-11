@@ -17,6 +17,12 @@ interface NewProjectDraft {
   initFolders: boolean;
 }
 
+interface PendingCreatedProject {
+  project: Project;
+  form: NewProjectDraft;
+  error: string;
+}
+
 const NEW_PROJECT_DRAFT_KEY = 'new-project';
 
 const store = usePmBookStore();
@@ -36,7 +42,11 @@ const retryingInit = ref(false);
 const pickingDir = ref(false);
 const formError = ref('');
 const createdProject = ref<Project | null>(null);
+const projectPersisted = ref(false);
 const initFolderError = ref('');
+// The modal stays mounted across navigation. Keep an unfinished creation
+// attached to its originating workspace instead of creating it a second time.
+const pendingCreatedProjects = new Map<string, PendingCreatedProject>();
 
 const nameInputRef = ref<HTMLInputElement | null>(null);
 
@@ -68,11 +78,33 @@ const isDirty = computed<boolean>(() => {
   );
 });
 
+function currentForm(): NewProjectDraft {
+  return {
+    name: name.value,
+    code: code.value,
+    client: client.value,
+    myRole: myRole.value,
+    phase: phase.value,
+    budgetDaysInput: String(budgetDaysInput.value ?? ''),
+    rootPath: rootPath.value,
+    initFolders: initFolders.value,
+  };
+}
+
+function rememberPendingProject(namespace: string): void {
+  if (!namespace || !createdProject.value || projectPersisted.value) return;
+  const form = currentForm();
+  pendingCreatedProjects.set(namespace, { project: createdProject.value, form, error: initFolderError.value });
+  if (namespace === store.activeWorkspaceNamespace) saveFormDraft(NEW_PROJECT_DRAFT_KEY, form);
+}
+
 watch(
-  () => store.newProjectModalOpen,
-  async (open) => {
+  [() => store.newProjectModalOpen, () => store.activeWorkspaceNamespace],
+  async ([open, namespace], [wasOpen, previousNamespace]) => {
+    if (wasOpen && namespace !== previousNamespace) rememberPendingProject(previousNamespace);
     if (open) {
-      const draft = loadFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY);
+      const pending = pendingCreatedProjects.get(namespace);
+      const draft = pending?.form ?? loadFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY);
       if (draft) {
         name.value = draft.name ?? '';
         code.value = draft.code ?? '';
@@ -96,8 +128,9 @@ watch(
         initFolders.value = store.workspaceConfig.defaultAutoInitFolders;
       }
       formError.value = '';
-      createdProject.value = null;
-      initFolderError.value = '';
+      createdProject.value = pending?.project ?? null;
+      projectPersisted.value = false;
+      initFolderError.value = pending?.error || (pending ? '项目尚未保存成功，请重试保存。' : '');
       submitting.value = false;
       retryingInit.value = false;
       await nextTick();
@@ -107,18 +140,13 @@ watch(
 );
 
 watch([name, code, client, myRole, phase, budgetDaysInput, rootPath, initFolders], () => {
-  if (!store.newProjectModalOpen || createdProject.value) return;
+  if (!store.newProjectModalOpen) return;
+  if (createdProject.value) {
+    rememberPendingProject(store.activeWorkspaceNamespace);
+    return;
+  }
   if (isDirty.value) {
-    saveFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY, {
-      name: name.value,
-      code: code.value,
-      client: client.value,
-      myRole: myRole.value,
-      phase: phase.value,
-      budgetDaysInput: String(budgetDaysInput.value ?? ''),
-      rootPath: rootPath.value,
-      initFolders: initFolders.value,
-    });
+    saveFormDraft<NewProjectDraft>(NEW_PROJECT_DRAFT_KEY, currentForm());
   } else {
     clearFormDraft(NEW_PROJECT_DRAFT_KEY);
   }
@@ -133,6 +161,7 @@ function handleBackdropClick(): void {
 function close(): void {
   if (submitting.value || retryingInit.value) return;
   if (createdProject.value) {
+    rememberPendingProject(store.activeWorkspaceNamespace);
     store.newProjectModalOpen = false;
     return;
   }
@@ -188,16 +217,29 @@ async function runFolderInitForCreated(proj: Project, targetRoot: string): Promi
 async function handleRetryInitFolders(): Promise<void> {
   const proj = createdProject.value;
   const cleanRoot = rootPath.value.trim();
-  if (!proj || !cleanRoot) return;
+  if (!proj) return;
   retryingInit.value = true;
   try {
-    if (cleanRoot !== proj.rootPath) {
-      store.updateProjectRootPath(proj.id, cleanRoot);
+    if (!await store.flushPendingPersistence()) {
+      initFolderError.value = '项目尚未保存成功，请重试保存。';
+      return;
     }
-    const ok = await runFolderInitForCreated(proj, cleanRoot);
+    projectPersisted.value = true;
+    pendingCreatedProjects.delete(store.activeWorkspaceNamespace);
+    clearFormDraft(NEW_PROJECT_DRAFT_KEY);
+    if (cleanRoot && cleanRoot !== proj.rootPath) {
+      const relocated = await store.relocateProjectRoot(proj.id, cleanRoot);
+      if (!relocated) {
+        initFolderError.value = '项目目录处理尚未完成，请根据提示重试。';
+        return;
+      }
+    }
+    const ok = !cleanRoot || !initFolders.value || await runFolderInitForCreated(proj, cleanRoot);
     if (ok) {
       store.newProjectModalOpen = false;
     }
+  } catch (error) {
+    initFolderError.value = error instanceof Error ? error.message : '项目目录处理失败，请重试。';
   } finally {
     retryingInit.value = false;
   }
@@ -244,7 +286,17 @@ async function handleSubmit(): Promise<void> {
       initFolders: false,
       skipInitialScan: willInitFolders,
     });
+    if (!proj) {
+      formError.value = '项目尚未创建，请检查工作区状态后重试。';
+      return;
+    }
     createdProject.value = proj;
+    if (!await store.flushPendingPersistence()) {
+      initFolderError.value = '项目尚未保存成功，请重试保存。';
+      return;
+    }
+    projectPersisted.value = true;
+    pendingCreatedProjects.delete(store.activeWorkspaceNamespace);
     clearFormDraft(NEW_PROJECT_DRAFT_KEY);
 
     // Step 2: Optionally initialize local folders — if this fails, keep project created and offer retry
@@ -432,13 +484,13 @@ async function handleSubmit(): Promise<void> {
         class="init-error-alert"
       >
         <div class="init-created-ok">
-          ✓ 项目「{{ createdProject.name }}」({{ createdProject.id }}) 已创建成功（不会重复创建）
+          {{ projectPersisted ? '✓ 项目已保存' : '项目等待保存' }}「{{ createdProject.name }}」({{ createdProject.id }})，不会重复创建
         </div>
         <div class="init-created-err">
-          本地目录初始化失败：{{ initFolderError }}
+          {{ initFolderError }}
         </div>
         <div class="init-created-hint">
-          你可以修改上方的本地目录路径后点击「重试初始化目录」，或直接关闭窗口先进入项目。
+          {{ projectPersisted ? '你可以修改上方的本地目录路径后重试，或关闭窗口先进入项目。' : '请先重试保存，项目表单仍会保留。' }}
         </div>
       </div>
 
@@ -458,10 +510,10 @@ async function handleSubmit(): Promise<void> {
           <button
             type="button"
             class="btn-primary"
-            :disabled="retryingInit || !rootPath.trim()"
+            :disabled="retryingInit || (projectPersisted && !rootPath.trim())"
             @click="handleRetryInitFolders"
           >
-            {{ retryingInit ? '重试初始化中...' : '重试初始化目录' }}
+            {{ retryingInit ? '正在重试...' : projectPersisted ? '重试初始化目录' : '重试保存项目' }}
           </button>
         </template>
         <template v-else>

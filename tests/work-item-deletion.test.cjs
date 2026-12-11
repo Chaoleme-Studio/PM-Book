@@ -26,7 +26,6 @@ function fixture() {
     files: [{ id: 'F-1', projectId: 'P-001', name: '原文件.txt', linkedItems: ['WI-001'], activityId: 'ACT-1' }],
     meetings: [{ id: 'MTG-1', projectId: 'P-001', title: '会议', candidates: [{ id: 'C-1', targetItemId: 'WI-001', confirmed: true, mode: 'append' }] }],
     risks: [{ id: 'RSK-1', projectId: 'P-001', linkedItemId: 'WI-001' }],
-    mentionTodos: [{ id: 'MTD-1', sourceKind: 'meeting', targetItemId: 'WI-001' }],
     reportSnapshots: [{ id: 'R-1', period: '历史报告', summary: '原始快照', referenceIds: { itemIds: ['WI-001'] } }],
     signals: [], notifications: [], notes: [], milestones: [], workspaceConfig: {},
   };
@@ -72,7 +71,6 @@ test('atomic delete rejects stale revisions and preserves selected children, wor
     assert.deepEqual(current.contracts[0].clauses[0].linkedItemIds, []);
     assert.equal(current.meetings[0].candidates[0].targetItemId, '');
     assert.equal(current.risks[0].linkedItemId, undefined);
-    assert.equal(current.mentionTodos[0].targetItemId, undefined);
     assert.deepEqual(current.reportSnapshots[0].referenceIds.itemIds, ['WI-001']);
     assert.equal(fs.readFileSync(realFile, 'utf8'), '保留原件');
     assert.deepEqual(readWorkspaceFromDb(db).worklogs, current.worklogs);

@@ -194,7 +194,9 @@ test('missing, corrupt, uninitialized and broken selected relations retain safe 
     const corrupt=path.join(f.dir,'corrupt.db');fs.writeFileSync(corrupt,Buffer.concat([Buffer.from('SQLite format 3\0'),Buffer.alloc(96,0xff)]));
     const corruptBefore=hash(corrupt);result=f.run([],{target:corrupt});assert.equal(result.status,1);assert.equal(hash(corrupt),corruptBefore);
     const empty=path.join(f.dir,'empty.db');db=new DatabaseSync(empty);db.close();db=null;
-    result=f.run([],{target:empty});assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),[]);
+    const emptyBefore=hash(empty);result=f.run([],{target:empty});assert.equal(result.status,1);assert.match(result.stderr,/数据库尚未初始化/);assert.equal(hash(empty),emptyBefore);
+    const fresh=path.join(f.dir,'fresh.db');db=new DatabaseSync(fresh);db.exec(WORKSPACE_SCHEMA);db.close();db=null;
+    const freshBefore=hash(fresh);result=f.run([],{target:fresh});assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),[]);assert.equal(hash(fresh),freshBefore);
     db=initRelational(f.file);
     db.exec(`INSERT INTO work_items(id,project_id,title,sort_order) VALUES('WI-1','P-1','坏关系',0);
       INSERT INTO work_item_actions(item_id,position,action_id,title,done) VALUES('WI-1',1,'A-1','缺少位置零',0)`);
@@ -206,17 +208,18 @@ test('missing, corrupt, uninitialized and broken selected relations retain safe 
   }finally{db?.close();f.close();}
 });
 
-test('unrelated malformed legacy data is not read by the relational item list', () => {
+test('unrelated malformed report snapshot data is not read or changed by the relational item list', () => {
   const f=fixture();let db;
   try {
     db=initRelational(f.file);
     db.exec(`INSERT INTO work_items(id,project_id,type,title,sort_order) VALUES('WI-1','P-1','任务','可读事项',0);
-      DROP TABLE notes;CREATE TABLE notes(id TEXT PRIMARY KEY,sort_order INTEGER,payload TEXT NOT NULL);
-      INSERT INTO notes VALUES('N-broken',0,'{bad-json')`);
+      INSERT INTO report_snapshots(id,sort_order,entries_json) VALUES('REPORT-broken',0,'{bad-json')`);
     const {readAncillary}=require('../packages/sqlite/src/relational-ancillary.cjs');
-    assert.throws(()=>readAncillary(db,'notes'),/payload/);
+    assert.throws(()=>readAncillary(db,'report_snapshots'),SyntaxError);
+    const before=[hash(f.file),hash(`${f.file}-wal`)];
     const result=f.run(['--project','P-1']);assert.equal(result.status,0,result.stderr);
     assert.equal(JSON.parse(result.stdout)[0].id,'WI-1');
+    assert.deepEqual([hash(f.file),hash(`${f.file}-wal`)],before);
   }finally{db?.close();f.close();}
 });
 

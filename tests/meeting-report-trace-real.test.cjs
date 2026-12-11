@@ -22,7 +22,7 @@ test('UI report retains two same-day meeting occurrences without a work item thr
   const stats=await load('/src/components/ReportStatistics.vue'),notes=await load('/src/views/NotesView.vue');
   const {usePmBookStore,todayStr}=await server.ssrLoadModule('/src/stores/pmbook.ts');const {createSeedWorkspace}=await server.ssrLoadModule('/src/data/seed.ts');
   const anchor=new Date(`${todayStr()}T00:00:00Z`),day=anchor.getUTCDay()||7;anchor.setUTCDate(anchor.getUTCDate()+5-day);const sameDay=anchor.toISOString().slice(0,10);anchor.setUTCDate(anchor.getUTCDate()-7);const prior=anchor.toISOString().slice(0,10);
-  const data=createSeedWorkspace();data.workspaceUid='ws-meeting-report-trace';
+  const data=createSeedWorkspace();data.workspaceUid='ws-meeting-report-trace';data.notes=[];
   data.meetings=[{...data.meetings[0],id:'MTG-series',title:'周期合同对接会',date:`${prior} 09:00`,recurrence:{frequency:'weekly',exceptions:{[prior]:sameDay}}}];
   data.worklogs=[{id:'WL-M1',date:sameDay,personId:'U-ME',projectId:'',itemId:'',meetingId:'MTG-series',meetingTitle:'旧标题',meetingOccurrenceDate:prior,hours:2,note:'第一场',entryType:'actual'},
    {id:'WL-M2',date:sameDay,personId:'U-ME',projectId:'',itemId:'',meetingId:'MTG-series',meetingTitle:'旧标题',meetingOccurrenceDate:sameDay,hours:3,note:'第二场',entryType:'actual'}];

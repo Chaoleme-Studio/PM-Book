@@ -49,7 +49,7 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
       }
     }
     drafts.resetDraftCacheForTests();
-    drafts.setActiveDraftNamespace('prod:meeting-tabs', { legacyFallbackNamespace: null });
+    drafts.setActiveDraftNamespace('prod:meeting-tabs');
     const pinia = createPinia();
     setActivePinia(pinia);
     store = usePmBookStore();
@@ -61,7 +61,8 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
       transcriptSnippet: '已有逐字稿',
       chapters: [{ id: 'CH-SEED', title: '既有议题一', timestamp: '00:00 - 10:00', summary: '对齐需求边界，请 @我自己 跟进。' }],
     });
-    store.addMeetingCandidate(first.id, 'U-ME', '跟进既有行动项');
+    const meetingParticipant = store.createPerson({ name: '跟进成员' });
+    store.addMeetingCandidate(first.id, 'U-ME', `跟进既有行动项 @${meetingParticipant.name}(${meetingParticipant.id})`);
     const second = store.createMeeting({ title: '会议 B', projectId: project.id, date: '2028-01-02', notes: '会议 B 内容' });
     store.selectedMeetingId = first.id;
     const target = browser.document.createElement('div');
@@ -91,6 +92,8 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     assert.match(panel('summary').textContent, /AI 自动生成暂未开放/);
     assert.match(panel('summary').textContent, /原有手工纪要/);
     assert.match(panel('summary').textContent, /跟进既有行动项/);
+    assert.doesNotMatch(panel('summary').textContent, /历史 @待办/);
+    assert.match(panel('summary').textContent, /跟进既有行动项/, '会议行动项仍然保留');
     assert.match(target.textContent, /会议摘要：会前准备/);
     button('编辑会议').click(); await vue.nextTick();
     await input(target.querySelector('[aria-label="编辑会议摘要"]'), '更新会前摘要');
@@ -181,27 +184,27 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     assert.equal(localTranscriptWrites, 1);
     assert.equal(diskTranscriptWrites, 1);
 
-    const text50k = '转'.repeat(50000);
-    transcript().value = text50k;
-    transcript().setSelectionRange(text50k.length, text50k.length);
+    const text150k = '转'.repeat(150000);
+    transcript().value = text150k;
+    transcript().setSelectionRange(text150k.length, text150k.length);
     transcript().dispatchEvent(new browser.InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
     assert.equal(localTranscriptWrites, 2, '粘贴完整逐字稿应立即保留本地草稿');
     await drafts.flushPendingFormDraftSaves();
-    await input(transcript(), `${text50k}续`);
+    await input(transcript(), `${text150k}续`);
     browser.dispatchEvent(new browser.Event('pagehide'));
     assert.equal(localTranscriptWrites, 3, '关闭事件应同步保留最新本地草稿');
     assert.equal(await drafts.flushPendingFormDraftSaves(), true);
-    assert.equal([...diskDrafts.values()].at(-1).text, `${text50k}续`);
+    assert.equal([...diskDrafts.values()].at(-1).text, `${text150k}续`);
     failTranscriptDisk = true;
-    await input(transcript(), `${text50k}失败重试`);
+    await input(transcript(), `${text150k}失败重试`);
     assert.equal(await drafts.flushPendingFormDraftSaves(), false);
-    assert.equal(drafts.loadFormDraft(bigDraftKey).text, `${text50k}失败重试`);
+    assert.equal(drafts.loadFormDraft(bigDraftKey).text, `${text150k}失败重试`);
     failTranscriptDisk = false;
     assert.equal(await drafts.flushPendingFormDraftSaves(), true);
-    assert.equal([...diskDrafts.values()].at(-1).text, `${text50k}失败重试`);
+    assert.equal([...diskDrafts.values()].at(-1).text, `${text150k}失败重试`);
 
     const mentionPerson = store.createPerson({ name: '长稿测试成员' });
-    const mentioningText = `${text50k}\n@长稿测试成员`;
+    const mentioningText = `${text150k}\n@长稿测试成员`;
     await input(transcript(), mentioningText);
     assert.ok(target.querySelector('[role="listbox"]'), '长逐字稿尾部仍应提供 @ 搜索');
     transcript().dispatchEvent(new browser.CompositionEvent('compositionstart', { bubbles: true }));
@@ -470,17 +473,18 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     const generatedId = candidate.targetItemId;
     const generatedItem = store.workItems.find((item) => item.id === generatedId);
     assert.ok(generatedItem.sources.some((source) => source.refId === first.id));
+    assert.ok(generatedItem.participantIds.includes(meetingParticipant.id), '@ 的人员加入会议行动生成的同一任务');
     const savedLog = store.addWorklog(project.id, generatedId, 2, '会议行动处理', '2028-01-02', 'U-ME', false);
     assert.ok(savedLog);
     const meetingNotesBeforeDelete = [...store.meetings.find((meeting) => meeting.id === first.id).notesHtml];
     const { deleteWorkItemFromWorkspace } = require('../scripts/work-item-deletion.cjs');
     const deletedWorkspace = deleteWorkItemFromWorkspace({
       projects: store.projects, workItems: store.workItems, worklogs: store.worklogs, meetings: store.meetings,
-      files: store.files, contracts: store.contracts, risks: store.risks, mentionTodos: store.mentionTodos,
+      files: store.files, contracts: store.contracts, risks: store.risks,
       hoursPerDay: store.hoursPerDay,
     }, generatedId, { deleteChildren: false, deleteWorklogs: false }).data;
     store.$patch({ workItems: deletedWorkspace.workItems, worklogs: deletedWorkspace.worklogs,
-      meetings: deletedWorkspace.meetings, mentionTodos: deletedWorkspace.mentionTodos });
+      meetings: deletedWorkspace.meetings });
     await vue.nextTick();
     assert.ok(!store.workItems.some((item) => item.id === generatedId), '删除后不得自动重新生成');
     assert.deepEqual(store.meetings.find((meeting) => meeting.id === first.id).notesHtml, meetingNotesBeforeDelete);
@@ -537,10 +541,10 @@ test('meeting detail tabs keep media, manual minutes, action items and independe
     transcript().dispatchEvent(new browser.Event('blur', { bubbles: true }));
     await workspaceSaveEntered;
     const originNamespace = drafts.getActiveDraftNamespace();
-    drafts.setActiveDraftNamespace('prod:another-workspace', { legacyFallbackNamespace: null });
+    drafts.setActiveDraftNamespace('prod:another-workspace');
     releaseWorkspaceSave({ ok: true });
     await new Promise((resolve) => setImmediate(resolve)); await vue.nextTick();
-    drafts.setActiveDraftNamespace(originNamespace, { legacyFallbackNamespace: null });
+    drafts.setActiveDraftNamespace(originNamespace);
     assert.equal(drafts.loadFormDraft(draftKey).text, '切换工作区时仍需保留的转写');
     browser.desktop.saveWorkspace = async () => ({ ok: true });
 

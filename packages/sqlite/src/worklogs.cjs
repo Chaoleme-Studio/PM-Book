@@ -1,20 +1,11 @@
 'use strict';
 
-const { and, asc, eq, gte, lte, or, sql } = require('drizzle-orm');
+const { and, asc, eq, gte, lt, lte, or, sql } = require('drizzle-orm');
 const { integer, real, sqliteTable, text } = require('drizzle-orm/sqlite-core');
 const { zeroDefaultInteger } = require('./column-defaults.cjs');
 const { drizzleNodeSqlite } = require('./node-sqlite-driver.cjs');
-
-const optionalStrings = [
-  'sampleFixtureKey', 'recorderId', 'itemTitle', 'recurringOccurrenceDate',
-  'meetingId', 'meetingOccurrenceDate', 'meetingActualDate', 'meetingTitle',
-  'contractId', 'contractModuleId', 'contractScope', 'workCategory', 'entryType',
-  'createdBy', 'updatedBy', 'source',
-];
-const coreStrings = ['date', 'personId', 'projectId', 'itemId', 'note'];
-const allowedFields = new Set([
-  'id', ...coreStrings, ...optionalStrings, 'hours', 'attributionMode', 'syncToItemProgress',
-]);
+const { worklogCoreStrings: coreStrings, worklogOptionalStrings: optionalStrings,
+  validateWorklogShape } = require('../../core/src/worklogShape.ts');
 
 const worklogs = sqliteTable('worklogs', {
   id: text('id').primaryKey(),
@@ -95,40 +86,7 @@ function assertRelationalWorklogs(db) {
   if (state === 'missing') throw new Error('工作记录表尚未初始化。');
 }
 
-function validateWorklog(worklog, id) {
-  if (!worklog || typeof worklog !== 'object' || Array.isArray(worklog)) {
-    throw new Error('工作记录不是对象，无法安全保存。');
-  }
-  if (typeof id !== 'string' || !id || worklog.id !== id) {
-    throw new Error('工作记录 ID 缺失或与数据库主键不一致，无法安全保存。');
-  }
-  for (const key of Object.keys(worklog)) {
-    if (!allowedFields.has(key) && worklog[key] !== undefined) {
-      throw new Error(`工作记录 ${id} 包含尚未映射的字段 ${key}，已保留原始数据库。`);
-    }
-  }
-  for (const key of coreStrings) {
-    if (worklog[key] !== undefined && typeof worklog[key] !== 'string') throw new Error(`工作记录 ${id} 的 ${key} 不是字符串。`);
-  }
-  for (const key of optionalStrings) {
-    if (worklog[key] !== undefined && typeof worklog[key] !== 'string') {
-      throw new Error(`工作记录 ${id} 的 ${key} 不是字符串。`);
-    }
-  }
-  if (worklog.hours !== undefined && worklog.hours !== null && (typeof worklog.hours !== 'number' || !Number.isFinite(worklog.hours))) {
-    throw new Error(`工作记录 ${id} 的工时无效。`);
-  }
-  if (worklog.attributionMode !== undefined && worklog.attributionMode !== null && typeof worklog.attributionMode !== 'string') {
-    throw new Error(`工作记录 ${id} 的归属方式无效。`);
-  }
-  if (worklog.syncToItemProgress !== undefined && typeof worklog.syncToItemProgress !== 'boolean') {
-    throw new Error(`工作记录 ${id} 的同步选项不是布尔值。`);
-  }
-  return worklog;
-}
-
 function toRow(worklog, sortOrder) {
-  validateWorklog(worklog, worklog.id);
   if (!Number.isSafeInteger(sortOrder)) throw new Error('工作记录排序值无效。');
   const row = {
     id: worklog.id,
@@ -166,24 +124,76 @@ function queryWorklogs(db, filters = {}) {
 
   const applyFilters = (rows) => rows.filter((row) =>
     (!filters.project || row.projectId === filters.project) &&
+    (!filters.person || row.personId === filters.person) &&
     (!filters.from || row.date >= filters.from) &&
+    (!filters.before || row.date < filters.before) &&
     (!filters.to || row.date <= filters.to));
 
   const where = [];
   if (filters.project) where.push(eq(worklogs.projectId, filters.project));
+  if (filters.person) where.push(eq(worklogs.personId, filters.person));
   const ascii = (value) => Array.from(value).every((char) => char.codePointAt(0) < 0x80);
   if (filters.from && ascii(filters.from)) where.push(gte(worklogs.date, filters.from));
+  if (filters.before && ascii(filters.before)) where.push(lt(worklogs.date, filters.before));
   if (filters.to && ascii(filters.to)) where.push(lte(worklogs.date, filters.to));
   const rows = drizzleNodeSqlite(db).select().from(worklogs).where(and(...where))
     .orderBy(asc(worklogs.sortOrder), sql`rowid`).all().map(fromRow);
   return applyFilters(rows);
 }
 
+/** Aggregate only the fields that influence worklog attribution. */
+function queryWorklogAttributionGroups(db, filters = {}) {
+  const state = worklogsTableState(db);
+  if (state === 'missing') return [];
+  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
+  const where = [];
+  if (filters.project) where.push(eq(worklogs.projectId, filters.project));
+  if (filters.person) where.push(eq(worklogs.personId, filters.person));
+  if (filters.from) where.push(gte(worklogs.date, filters.from));
+  if (filters.before) where.push(lt(worklogs.date, filters.before));
+  if (filters.to) where.push(lte(worklogs.date, filters.to));
+  const dimensions = [worklogs.itemId, worklogs.projectId, worklogs.contractId,
+    worklogs.contractModuleId, worklogs.contractScope, worklogs.attributionMode];
+  return drizzleNodeSqlite(db).select({
+    itemId: worklogs.itemId,
+    projectId: worklogs.projectId,
+    contractId: worklogs.contractId,
+    contractModuleId: worklogs.contractModuleId,
+    contractScope: worklogs.contractScope,
+    attributionMode: worklogs.attributionMode,
+    actualHours: sql`coalesce(sum(case when coalesce(${worklogs.entryType}, '') not in ('planned', 'prefill') and ${worklogs.hours} > 0 then ${worklogs.hours} else 0 end), 0)`.mapWith(Number),
+    worklogCount: sql`count(*)`.mapWith(Number),
+  }).from(worklogs).where(and(...where)).groupBy(...dimensions).all();
+}
+
+/** Query only fields needed for analytics and hierarchy rollups. */
+function queryAnalyticsWorklogs(db, filters = {}) {
+  const state = worklogsTableState(db);
+  if (state === 'missing') return [];
+  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
+  const where = [];
+  if (filters.project) where.push(eq(worklogs.projectId, filters.project));
+  if (filters.person) where.push(eq(worklogs.personId, filters.person));
+  if (filters.from) where.push(gte(worklogs.date, filters.from));
+  if (filters.before) where.push(lt(worklogs.date, filters.before));
+  const rows = drizzleNodeSqlite(db).select({
+    id: worklogs.id, date: worklogs.date, personId: worklogs.personId,
+    projectId: worklogs.projectId, itemId: worklogs.itemId, hours: worklogs.hours,
+    entryType: worklogs.entryType, contractId: worklogs.contractId,
+    contractModuleId: worklogs.contractModuleId, contractScope: worklogs.contractScope,
+    attributionMode: worklogs.attributionMode,
+  }).from(worklogs).where(and(...where)).orderBy(asc(worklogs.sortOrder), sql`rowid`).all();
+  return rows.map((row) => ({
+    ...Object.fromEntries(Object.entries(row).filter(([key, value]) => key !== 'hours' && value !== null)),
+    hours: row.hours,
+  }));
+}
+
 function upsertWorklog(db, worklog, sortOrder, options = {}) {
   assertRelationalWorklogs(db);
   const input = worklog;
   const id = options.rowId === undefined ? input?.id : options.rowId;
-  validateWorklog(input, id);
+  validateWorklogShape(input, id);
   const row = toRow(input, sortOrder);
   const updates = { ...row };
   delete updates.id;
@@ -199,12 +209,15 @@ function deleteWorklog(db, id) {
 }
 
 module.exports = {
+  worklogsTable: worklogs,
   worklogsDDL,
   worklogsCreateDDL,
   worklogsIndexesDDL,
   worklogsTableState,
   readWorklogs,
   queryWorklogs,
+  queryWorklogAttributionGroups,
+  queryAnalyticsWorklogs,
   upsertWorklog,
   deleteWorklog,
 };

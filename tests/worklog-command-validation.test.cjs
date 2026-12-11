@@ -21,7 +21,7 @@ function fixture() {
         recurrence:{frequency:'weekly',startDate:'2026-12-10'},recurringCompletions:[],activities:[]}],
     meetings:[{id:'MTG-1',projectId:'P-1',title:'例会',date:'2026-12-10',relatedProjectIds:['P-2'],
       recurrence:{frequency:'weekly',exceptions:{'2026-12-17':'2026-12-18','2026-12-24':null}},candidates:[]}],
-    contracts:[], worklogs:[], signals:[], files:[], reportSnapshots:[], notifications:[], notes:[], milestones:[], risks:[], mentionTodos:[] };
+    contracts:[], worklogs:[], signals:[], files:[], reportSnapshots:[], notifications:[], notes:[], milestones:[], risks:[] };
   writeWorkspaceToDb(db, data);
   const env = { ...process.env, HOME:dir, USERPROFILE:dir, PMBOOK_HOME:path.join(dir,'.pmbook'),
     APPDATA:path.join(dir,'appdata'), XDG_CONFIG_HOME:path.join(dir,'config'), NODE_NO_WARNINGS:'1' };
@@ -87,15 +87,16 @@ test('worklog transaction validates task and meeting occurrences without disallo
   } finally {f.close()}
 });
 
-test('note-only edits retain deleted/archived references and historical out-of-range hours', () => {
+test('historical references remain editable, but invalid hours must be corrected before saving', () => {
   const f=fixture();
   try {
     const { upsertWorklog }=require('../packages/sqlite/src/worklogs.cjs');
     const old=log({id:'WL-old',personId:'U-GHOST',projectId:'P-GHOST',itemId:'WI-GHOST',hours:25.5});
     f.db.exec('BEGIN IMMEDIATE');upsertWorklog(f.db,old,0);f.db.exec('COMMIT');
-    f.save({...old,note:'修改记录'});
+    assert.throws(()=>f.save({...old,note:'修改记录'}),/工时/);
+    f.save({...old,hours:1,note:'修改记录'});
     const saved=readWorkspaceFromDb(f.db).worklogs.find((x)=>x.id===old.id);
-    assert.equal(saved.personId,'U-GHOST');assert.equal(saved.projectId,'P-GHOST');assert.equal(saved.itemId,'WI-GHOST');assert.equal(saved.hours,25.5);
+    assert.equal(saved.personId,'U-GHOST');assert.equal(saved.projectId,'P-GHOST');assert.equal(saved.itemId,'WI-GHOST');assert.equal(saved.hours,1);
     const changed=f.run('worklogs','update','--id',old.id,'--note','CLI 修改历史');
     assert.equal(changed.status,0,changed.stderr);
     assert.equal(readWorkspaceFromDb(f.db).worklogs.find((x)=>x.id===old.id).itemId,'WI-GHOST');
@@ -128,20 +129,20 @@ test('person filter passes through real preload bridge to validated SQLite query
   } finally {Module._load=originalLoad;process.isMainFrame=oldMainFrame;f.close()}
 });
 
-function makeNeedsSchemaUpgrade(db, retired = false) {
-  db.exec("DROP TABLE workspace_fts; DELETE FROM schema_migrations WHERE name IN ('workspace_fts_v1','workspace_fts_v2')");
+function makeSchemaIncomplete(db, retired = false) {
+  db.exec('DROP TABLE workspace_fts');
   if (retired) db.prepare("INSERT INTO meta(key,value) VALUES('migrated_to_db_path',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
     .run('/tmp/pmbook-retired-different-target/pmbook.db');
 }
 
-test('CLI checks retirement before altering schema or creating backups', () => {
+test('CLI checks retirement before opening an incomplete database', () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-retired-schema-'));
   const file=path.join(dir,'retired.db');
   const { DatabaseSync }=require('node:sqlite');
   let db=new DatabaseSync(file);
   try {
     require('../packages/sqlite/src/migrations.cjs').ensureWorkspaceSchema(db);
-    makeNeedsSchemaUpgrade(db,true);
+    makeSchemaIncomplete(db,true);
     const journalBefore=db.prepare('PRAGMA journal_mode').get().journal_mode;
     const bytesBefore=fs.readFileSync(file);
     db.close();db=null;
@@ -157,68 +158,38 @@ test('CLI checks retirement before altering schema or creating backups', () => {
   } finally {db?.close();fs.rmSync(dir,{recursive:true,force:true})}
 });
 
-test('CLI backs up the WAL snapshot before schema upgrade and leaves read commands untouched', () => {
+test('CLI reads and writes the current schema without rebuilding or backup', () => {
   const f=fixture();
   try {
-    makeNeedsSchemaUpgrade(f.db);
     const read=f.run('people','list');assert.equal(read.status,0,read.stderr);
+    const created=f.run('people','create','--name','新增人员');assert.equal(created.status,0,created.stderr);
+    assert.equal(f.db.prepare("SELECT count(*) AS n FROM people WHERE name='新增人员'").get().n,1);
+    assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='workspace_fts'").get().n,1);
     assert.equal(fs.existsSync(path.join(f.dir,'backups')),false);
-    assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='workspace_fts'").get().n,0);
-    const created=f.run('people','create','--name','升级后人员');
-    assert.equal(created.status,0,created.stderr);
-    const backups=fs.readdirSync(path.join(f.dir,'backups')).filter((name)=>name.startsWith('before-schema-migration-'));
-    assert.equal(backups.length,1);
-    const backup=new (require('node:sqlite').DatabaseSync)(path.join(f.dir,'backups',backups[0]),{readOnly:true});
-    try {
-      assert.equal(backup.prepare('PRAGMA quick_check').get().quick_check,'ok');
-      assert.equal(backup.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='workspace_fts'").get().n,0);
-      assert.equal(backup.prepare("SELECT count(*) AS n FROM people WHERE name='升级后人员'").get().n,0);
-      assert.equal(backup.prepare("SELECT count(*) AS n FROM people WHERE id='U-ME'").get().n,1);
-    } finally {backup.close()}
-    assert.equal(f.db.prepare("SELECT count(*) AS n FROM people WHERE name='升级后人员'").get().n,1);
-    assert.equal(f.db.prepare("SELECT count(*) AS n FROM schema_migrations WHERE name='workspace_fts_v2'").get().n,1);
   } finally {f.close()}
 });
 
-test('CLI aborts schema upgrade when its pre-upgrade backup cannot be created', () => {
+test('CLI rejects a missing FTS table without rebuilding or modifying business data', () => {
   const f=fixture();
   try {
-    makeNeedsSchemaUpgrade(f.db);
-    const preload=path.join(f.dir,'backup-failure.cjs');
-    fs.writeFileSync(preload,`const fs=require('node:fs');const open=fs.openSync;fs.openSync=function(p,...args){if(String(p).includes('.pmbook-schema-tmp-'))throw new Error('注入备份失败');return open.call(this,p,...args)};`);
-    const env={...f.env,NODE_OPTIONS:`--require=${preload}`};
-    const res=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'people','create','--name','不能写','--data',f.file,'--json'],{env,encoding:'utf8'});
-    assert.notEqual(res.status,0);assert.match(res.stderr,/注入备份失败/);
+    makeSchemaIncomplete(f.db);
+    const before=readWorkspaceFromDb(f.db);
+    const res=f.run('people','create','--name','不能写');
+    assert.notEqual(res.status,0);assert.match(res.stderr,/缺少 workspace_fts/);
+    assert.deepEqual(readWorkspaceFromDb(f.db),before);
     assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='workspace_fts'").get().n,0);
+    assert.equal(fs.existsSync(path.join(f.dir,'backups')),false);
+  } finally {f.close()}
+});
+
+test('CLI rejects a missing unique module index without silently adding it', () => {
+  const f=fixture();
+  try {
+    f.db.exec('DROP INDEX uidx_contract_modules_id');
+    const res=f.run('people','create','--name','不能写');
+    assert.notEqual(res.status,0);assert.match(res.stderr,/合同功能模块唯一索引不完整/);
+    assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='uidx_contract_modules_id'").get().n,0);
     assert.equal(f.db.prepare("SELECT count(*) AS n FROM people WHERE name='不能写'").get().n,0);
-  } finally {f.close()}
-});
-
-test('CLI retries pre-upgrade backup if a concurrent client writes after VACUUM', () => {
-  const f=fixture();
-  try {
-    makeNeedsSchemaUpgrade(f.db);
-    const preload=path.join(f.dir,'backup-race.cjs');
-    const writer=`const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.env.TEST_DB);d.exec("INSERT INTO meta(key,value) VALUES('concurrent_marker','yes')");d.close()`;
-    fs.writeFileSync(preload,`
-      const { DatabaseSync }=require('node:sqlite'),cp=require('node:child_process');
-      const execute=DatabaseSync.prototype.exec;let fired=false;
-      DatabaseSync.prototype.exec=function(sql){const result=execute.call(this,sql);
-        if(!fired&&String(sql).startsWith('VACUUM INTO ')){fired=true;
-          const child=cp.spawnSync(process.execPath,['-e',${JSON.stringify(writer)}],{env:process.env,encoding:'utf8'});
-          if(child.status!==0)throw Error(child.stderr);
-        } return result;
-      };
-    `);
-    const env={...f.env,NODE_OPTIONS:`--require=${preload}`,TEST_DB:f.file};
-    const res=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'people','create','--name','升级后人员','--data',f.file,'--json'],{env,encoding:'utf8'});
-    assert.equal(res.status,0,res.stderr);
-    const files=fs.readdirSync(path.join(f.dir,'backups'));
-    const backups=files.filter((name)=>name.startsWith('before-schema-migration-'));
-    assert.equal(backups.length,1);assert.equal(files.some((name)=>name.startsWith('.pmbook-schema-tmp-')),false);
-    const backup=new (require('node:sqlite').DatabaseSync)(path.join(f.dir,'backups',backups[0]),{readOnly:true});
-    try {assert.equal(backup.prepare("SELECT value FROM meta WHERE key='concurrent_marker'").get().value,'yes');}
-    finally {backup.close()}
   } finally {f.close()}
 });
 
@@ -246,7 +217,7 @@ test('desktop open refuses retired and pending databases before schema migration
     try {
       require('../packages/sqlite/src/migrations.cjs').ensureWorkspaceSchema(db);
       db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run(marker,'/tmp/pmbook-another-workspace');
-      db.exec("DROP TABLE workspace_fts; DELETE FROM schema_migrations WHERE name='workspace_fts_v2'");
+      db.exec('DROP TABLE workspace_fts');
       db.close();db=null;const before=fs.readFileSync(file);
       assert.throws(()=>openDatabase(file),marker==='migration_pending'?/迁移尚未完成/:/退役/);
       assert.deepEqual(fs.readFileSync(file),before);

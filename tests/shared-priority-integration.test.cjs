@@ -8,8 +8,8 @@ const {spawnSync}=require('node:child_process');
 const {openDatabase,writeWorkspaceToDb,readWorkspaceFromDb,saveWorkspaceSafe}=require('../build/dist-electron/db.js');
 const cli=path.resolve(__dirname,'../scripts/pmbook-cli.mjs');
 const today=()=>{const d=new Date(),p=(x)=>String(x).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`};
-function item(id='WI-001') {return {id,projectId:'',relatedProjectIds:[],type:'任务',parentId:null,title:'待核对',status:'未开始',priority:'中',ownerId:'U-ME',participantIds:[],mentionParticipantsMigrated:true,assignments:[],raisedAt:'2026-01-01',raisedPrecision:'day',dueDate:'',plannedAt:'',lastMovedAt:'2026-01-01',nonWorklogMovedAt:'2026-01-01',nextFollowUpAt:'',contractId:'',contractModuleId:'',contractRef:null,riskFlag:false,summary:'旧描述',sources:[],actions:[],activities:[{id:'ACT-old',date:'2026-01-01',actor:'U-ME',kind:'progress',text:'历史记录',attachmentFileIds:['F-old'],mentions:['U-old']}],fileIds:['F-old']};}
-function setup(){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-priority-')),file=path.join(dir,'space.db'),db=openDatabase(file);writeWorkspaceToDb(db,{projects:[],people:[{id:'U-ME',name:'自己'}],workItems:[item()],contracts:[],worklogs:[],signals:[],meetings:[],files:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});const env={...process.env,HOME:dir,USERPROFILE:dir,PMBOOK_HOME:path.join(dir,'.pmbook'),APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'local'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),XDG_CACHE_HOME:path.join(dir,'cache'),TMPDIR:dir,NODE_NO_WARNINGS:'1'};delete env.PMBOOK_DATA;delete env.PMBOOK_DB;return {dir,file,db,run:(...args)=>spawnSync(process.execPath,[cli,...args,'--data',file,'--json'],{encoding:'utf8',env}),close(){db.close();fs.rmSync(dir,{recursive:true,force:true})}};}
+function item(id='WI-001') {return {id,projectId:'',relatedProjectIds:[],type:'任务',parentId:null,title:'待核对',status:'未开始',priority:'中',ownerId:'U-ME',participantIds:[],assignments:[],raisedAt:'2026-01-01',raisedPrecision:'day',dueDate:'',plannedAt:'',lastMovedAt:'2026-01-01',nonWorklogMovedAt:'2026-01-01',nextFollowUpAt:'',contractId:'',contractModuleId:'',contractRef:null,riskFlag:false,summary:'旧描述',sources:[],actions:[],activities:[{id:'ACT-old',date:'2026-01-01',actor:'U-ME',kind:'progress',text:'历史记录',attachmentFileIds:['F-old'],mentions:['U-old']}],fileIds:['F-old']};}
+function setup(){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-priority-')),file=path.join(dir,'space.db'),db=openDatabase(file);writeWorkspaceToDb(db,{projects:[],people:[{id:'U-ME',name:'自己'}],workItems:[item()],contracts:[],worklogs:[],signals:[],meetings:[],files:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});const env={...process.env,HOME:dir,USERPROFILE:dir,PMBOOK_HOME:path.join(dir,'.pmbook'),APPDATA:path.join(dir,'appdata'),LOCALAPPDATA:path.join(dir,'local'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),XDG_CACHE_HOME:path.join(dir,'cache'),TMPDIR:dir,NODE_NO_WARNINGS:'1'};delete env.PMBOOK_DATA;delete env.PMBOOK_DB;return {dir,file,db,run:(...args)=>spawnSync(process.execPath,[cli,...args,'--data',file,'--json'],{encoding:'utf8',env}),close(){db.close();fs.rmSync(dir,{recursive:true,force:true})}};}
 
 test('both interfaces use the shared priority rules without losing their existing source/activities behavior',async()=>{
  const {applyWorkItemPriority,isPriorityLevel}=await import('../packages/core/src/workItemPriority.ts');
@@ -25,15 +25,17 @@ test('both interfaces use the shared priority rules without losing their existin
  }finally{f.close()}
 });
 
-test('real CLI priority change still migrates historical mentions into participants',()=>{
+test('CLI priority changes preserve participants and editing a mention adds its person',()=>{
  const f=setup();try{
   const base=readWorkspaceFromDb(f.db),next=structuredClone(base);
   next.people.push({id:'U-01',name:'小明'});
-  next.workItems[0].summary='请 @小明(U-01) 核对';next.workItems[0].mentionParticipantsMigrated=false;
+  next.workItems[0].summary='请 @小明(U-01) 核对';
   saveWorkspaceSafe(f.db,next,{baseRevision:base.revision,baseSnapshot:base,expectedWorkspaceUid:base.workspaceUid});
   const result=f.run('items','update','--id','WI-001','--priority','高');assert.equal(result.status,0,result.stderr);
-  const updated=JSON.parse(result.stdout).item;assert.ok(updated.participantIds.includes('U-01'));assert.equal(updated.mentionParticipantsMigrated,true);
+  const updated=JSON.parse(result.stdout).item;assert.deepEqual(updated.participantIds,[]);
   assert.equal(updated.activities[0].text,'通过 pmbook CLI 更新字段：优先级');
+  const mentionEdit=f.run('items','update','--id','WI-001','--summary','请 @小明(U-01) 再次核对');
+  assert.equal(mentionEdit.status,0,mentionEdit.stderr);assert.deepEqual(JSON.parse(mentionEdit.stdout).item.participantIds,['U-01']);
  }finally{f.close()}
 });
 

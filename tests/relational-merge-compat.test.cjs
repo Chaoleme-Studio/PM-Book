@@ -41,7 +41,7 @@ test('relational snapshot merges on CLI write and does not undo unsaved desktop 
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-relational-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
   const item={id:'WI-1',projectId:'',type:'任务',title:'旧事项',status:'未开始',activities:[{date:'2026-12-01',actor:'A',kind:'progress',text:'before'}]};
-  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old',...empty(),workItems:[item],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old',...empty(),workItems:[item],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.workItems[0].activities=[];db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'projects','create','--name','CLI 创建项目','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(cli.status,0,cli.stderr);
@@ -72,7 +72,7 @@ test('relational project concurrent child modification never revives a deleted m
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-project-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
   const project={id:'P-1',name:'项目',members:[{since:'2026',role:'dev',personId:'U-A'},{since:'2026',role:'dev',personId:'U-B'}]};
-  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old',...empty(),projects:[project],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old',...empty(),projects:[project],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.projects[0].members=desktop.projects[0].members.filter(x=>x.personId!=='U-A');db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'projects','create','--name','CLI 项目','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(cli.status,0,cli.stderr);
@@ -97,7 +97,7 @@ test('actual desktop cancellation and CLI occurrence rescheduling both survive S
  try{
   db=openDatabase(file);
   const meeting={id:'MTG-1',projectId:'',title:'周会',date:'2027-01-01 09:00',location:'',attendees:[],mediaFiles:[],notesHtml:[],candidates:[],recurrence:{frequency:'weekly',exceptions:{}}};
-  require('../build/dist-electron/db.js').writeWorkspaceToDb(db,{workspaceUid:'ws-meeting',...empty(),signals:[],meetings:[meeting],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  require('../build/dist-electron/db.js').writeWorkspaceToDb(db,{workspaceUid:'ws-meeting',...empty(),signals:[],meetings:[meeting],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.meetings.find(x=>x.id==='MTG-1').recurrence.exceptions['2027-01-08']=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'meetings','update','--id','MTG-1','--occurrence','2027-01-15','--date','2027-01-16','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(cli.status,0,cli.stderr);
@@ -118,7 +118,7 @@ test('relational meeting concurrent candidate edit does not resurrect a deleted 
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-meeting-candidate-'));const file=path.join(dir,'db.sqlite');let db;
  try{
   const meeting={id:'MTG-1',projectId:'',title:'周会',date:'2027-01-01',attendees:[],candidates:[{text:'历史行动',ownerId:'U-A',parentId:null},{id:'C-2',text:'后续',confirmed:false}]};
-  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-meeting-old',...empty(),signals:[],meetings:[meeting],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-meeting-old',...empty(),signals:[],meetings:[meeting],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.meetings[0].candidates.shift();db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'meetings','update','--id','MTG-1','--title','已调整会议','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(cli.status,0,cli.stderr);
@@ -132,7 +132,7 @@ test('contract normalization and reordered keys preserve deletions without hidin
  const moduleA={id:'MOD-1',name:'甲',code:'01',scope:'in'},moduleB={id:'MOD-2',name:'乙',code:'02',scope:'in'};
  const wrap=(contract)=>({...empty(),contracts:[contract]});
  const base=wrap({id:'CT-1',name:'合同',modules:[moduleA,moduleB],installments:[{id:'I-1',amount:null}]});
- const canonical=wrap({name:'合同',id:'CT-1',modules:[{scope:'in',code:'01',name:'甲',parentId:null,contractId:'CT-1',id:'MOD-1'},{scope:'in',code:'02',name:'乙',parentId:null,contractId:'CT-1',id:'MOD-2'}],clauses:[],teams:[],attachments:[],installments:[{id:'I-1',amount:null,conditions:[],applyMaterials:[],extraMaterials:[],invoiceFiles:[],attachments:[],payments:[],receipts:[]}]});
+ const canonical=wrap({name:'合同',id:'CT-1',modules:[{scope:'in',code:'01',name:'甲',parentId:null,contractId:'CT-1',id:'MOD-1'},{scope:'in',code:'02',name:'乙',parentId:null,contractId:'CT-1',id:'MOD-2'}],clauses:[],teams:[],attachments:[],installments:[{id:'I-1',amount:null,conditions:[],applyMaterials:[],extraMaterials:[],attachments:[],payments:[]}]});
  assert.deepEqual(merge(base,{...empty(),contracts:[]},canonical).result.contracts,[]);
  const next=wrap({id:'CT-1',name:'合同',modules:[moduleB],installments:[{id:'I-1',amount:null}]});
  const other=structuredClone(canonical);other.contracts[0].modules[1].name='乙已修改';
@@ -146,7 +146,7 @@ test('relational contract concurrent module edit does not revive a deleted modul
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-contract-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
   const contract={id:'CT-1',projectId:'',direction:'receivable',name:'合同',modules:[{id:'MOD-1',code:'01',name:'甲',scope:'in'},{id:'MOD-2',code:'02',name:'乙',scope:'in'}]};
-  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-contract-old',...empty(),signals:[],meetings:[],files:[],contracts:[contract],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-contract-old',...empty(),signals:[],meetings:[],files:[],contracts:[contract],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.contracts[0].modules.shift();db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const cli=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),'projects','create','--name','触发迁移','--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(cli.status,0,cli.stderr);
@@ -181,7 +181,7 @@ test('relational report and actual CLI content edit preserve desktop explicit em
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-report-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
   const report={id:'REPORT-1',period:'周报',reportTitle:'周报',reportContentHtml:'<p>旧正文</p>',isFreeReport:true};
-  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old-report',...empty(),signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[report],notifications:[],notes:[],milestones:[],risks:[],mentionTodos:[]});
+  db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old-report',...empty(),signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[report],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.reportSnapshots[0].reportProjectId='';db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
   const run=(...args)=>{const result=spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),...args,'--data',file,'--json'],{cwd:process.cwd(),env,encoding:'utf8',timeout:30000});assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);};

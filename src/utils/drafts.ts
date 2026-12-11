@@ -30,8 +30,7 @@ interface DraftDiskBarrier { run(): Promise<boolean> }
 const draftDiskBarriers = new Map<string, DraftDiskBarrier>();
 let desktopDraftsHydrated = false;
 let hydrationInFlight: Promise<void> | null = null;
-let activeDraftNamespace = 'prod';
-let legacyFallbackDraftNamespace: string | null = null;
+let activeDraftNamespace = 'pending';
 let lastDraftVersionMs = 0;
 
 function nextDraftVersionMs(): number {
@@ -40,18 +39,10 @@ function nextDraftVersionMs(): number {
   return lastDraftVersionMs;
 }
 
-export function setActiveDraftNamespace(
-  namespace: string,
-  options?: { legacyFallbackNamespace?: string | null }
-): void {
+export function setActiveDraftNamespace(namespace: string): void {
   const clean = String(namespace ?? '').trim();
-  activeDraftNamespace = clean || 'prod';
-  const cleanFallback =
-    typeof options?.legacyFallbackNamespace === 'string'
-      ? options.legacyFallbackNamespace.trim()
-      : '';
-  legacyFallbackDraftNamespace =
-    cleanFallback && cleanFallback !== activeDraftNamespace ? cleanFallback : null;
+  if (!clean) throw new Error('A workspace draft namespace is required');
+  activeDraftNamespace = clean;
 }
 
 export function getActiveDraftNamespace(): string {
@@ -61,7 +52,7 @@ export function getActiveDraftNamespace(): string {
 function toScopedDraftKeyForNs(ns: string, draftKey: string): string {
   const raw = String(draftKey ?? '').trim();
   if (!raw) return raw;
-  return ns === 'prod' ? raw : `${ns}::${raw}`;
+  return `${ns}::${raw}`;
 }
 
 function toScopedDraftKey(draftKey: string): string {
@@ -73,20 +64,22 @@ function isDraftEnvelope(val: unknown): val is DraftEnvelope {
     val &&
       typeof val === 'object' &&
       (val as DraftEnvelope).__pmbookDraftEnvelope === 1 &&
+      typeof (val as DraftEnvelope).updatedAtMs === 'number' &&
+      Number.isFinite((val as DraftEnvelope).updatedAtMs) &&
+      (val as DraftEnvelope).updatedAtMs > 0 &&
       'payload' in (val as Record<string, unknown>)
   );
 }
 
-function unwrapDraftEntry(raw: unknown): CachedDraftEntry {
+function unwrapDraftEntry(raw: unknown): CachedDraftEntry | null {
   if (isDraftEnvelope(raw)) {
-    const ts = typeof raw.updatedAtMs === 'number' && Number.isFinite(raw.updatedAtMs) ? raw.updatedAtMs : 0;
     return {
-      updatedAtMs: ts,
+      updatedAtMs: raw.updatedAtMs,
       deleted: Boolean(raw.deleted),
       payload: raw.payload,
     };
   }
-  return { updatedAtMs: 0, deleted: false, payload: raw };
+  return null;
 }
 
 function cloneDraftPayload<T>(payload: T): T {
@@ -161,11 +154,11 @@ function dispatchDesktopDraftSave(scopedKey: string, payload: unknown, updatedAt
   return Promise.resolve(true);
 }
 
-function dispatchDesktopDraftClear(scopedKey: string, updatedAtMs: number): Promise<boolean> {
+function dispatchDesktopDraftClear(scopedKey: string, updatedAtMs: number, expectedUpdatedAtMs?: number): Promise<boolean> {
   try {
     if (typeof window !== 'undefined' && window.desktop?.clearDraftFile) {
-      return Promise.resolve(window.desktop.clearDraftFile(scopedKey, updatedAtMs))
-        .then((result) => result.ok).catch(() => false);
+      return Promise.resolve(window.desktop.clearDraftFile(scopedKey, updatedAtMs, expectedUpdatedAtMs))
+        .then((result) => result.ok && !result.skippedStale).catch(() => false);
     }
   } catch {
     return Promise.resolve(false);
@@ -189,17 +182,17 @@ function safeSaveDesktopDraft(scopedKey: string, payload: unknown, updatedAtMs: 
     });
 }
 
-function safeClearDesktopDraft(scopedKey: string, updatedAtMs: number): Promise<boolean> {
+function safeClearDesktopDraft(scopedKey: string, updatedAtMs: number, expectedUpdatedAtMs?: number): Promise<boolean> {
   const barrier = draftDiskBarriers.get(scopedKey);
   return barrier ? barrier.run().then((ok) => {
     if (!ok) return false;
     if (draftDiskBarriers.get(scopedKey) === barrier) draftDiskBarriers.delete(scopedKey);
-    return dispatchDesktopDraftClear(scopedKey, updatedAtMs).then((cleared) => {
+    return dispatchDesktopDraftClear(scopedKey, updatedAtMs, expectedUpdatedAtMs).then((cleared) => {
       if (cleared) retryPendingDraftBarriers();
       return cleared;
     });
   })
-    : dispatchDesktopDraftClear(scopedKey, updatedAtMs).then((cleared) => {
+    : dispatchDesktopDraftClear(scopedKey, updatedAtMs, expectedUpdatedAtMs).then((cleared) => {
       if (cleared) retryPendingDraftBarriers();
       return cleared;
     });
@@ -257,6 +250,7 @@ export async function hydrateDraftsFromDesktop(options?: { force?: boolean }): P
       if (map && typeof map === 'object') {
         for (const [key, val] of Object.entries(map)) {
           const diskEntry = unwrapDraftEntry(val);
+          if (!diskEntry) continue;
           if (diskEntry.updatedAtMs > lastDraftVersionMs) {
             lastDraftVersionMs = diskEntry.updatedAtMs;
           }
@@ -324,8 +318,7 @@ export function resetDraftCacheForTests(): void {
   draftDiskBarriers.clear();
   desktopDraftsHydrated = false;
   hydrationInFlight = null;
-  activeDraftNamespace = 'prod';
-  legacyFallbackDraftNamespace = null;
+  activeDraftNamespace = 'pending';
   lastDraftVersionMs = 0;
 }
 
@@ -351,14 +344,6 @@ export function loadFormDraft<T>(draftKey: string): T | null {
       return null;
     }
     return cloneDraftPayload(primaryWinner.payload) as T;
-  }
-
-  if (legacyFallbackDraftNamespace && legacyFallbackDraftNamespace !== activeDraftNamespace) {
-    const fallbackScopedKey = toScopedDraftKeyForNs(legacyFallbackDraftNamespace, draftKey);
-    const fallbackWinner = resolveWinnerForScopedKey(fallbackScopedKey);
-    if (fallbackWinner && !fallbackWinner.deleted && fallbackWinner.payload !== undefined) {
-      return cloneDraftPayload(fallbackWinner.payload) as T;
-    }
   }
 
   return null;
@@ -401,6 +386,13 @@ export function saveFormDraftWithStatus<T>(draftKey: string, payload: T): Promis
   return typeof window !== 'undefined' && window.desktop?.saveDraftFile
     ? safeSaveDesktopDraft(scopedKey, staged.payload, staged.versionMs)
     : Promise.resolve(staged.localSaved);
+}
+
+/** Preserve an asynchronous operation's draft in its originating workspace. */
+export function saveFormDraftForNamespace<T>(namespace: string, draftKey: string, payload: T): Promise<boolean> {
+  const clean = String(namespace ?? '').trim();
+  if (!clean) return Promise.resolve(false);
+  return writeScopedDraft(toScopedDraftKeyForNs(clean, draftKey), payload);
 }
 
 /** Stage each edit locally, but coalesce desktop disk writes while typing. */
@@ -522,12 +514,31 @@ export function clearFormDraft(draftKey: string): void {
   if (!primaryScopedKey) return;
   const versionMs = nextDraftVersionMs();
   void writeDraftTombstone(primaryScopedKey, versionMs);
-  if (legacyFallbackDraftNamespace && legacyFallbackDraftNamespace !== activeDraftNamespace) {
-    const fallbackScopedKey = toScopedDraftKeyForNs(legacyFallbackDraftNamespace, draftKey);
-    if (fallbackScopedKey && fallbackScopedKey !== primaryScopedKey) {
-      void writeDraftTombstone(fallbackScopedKey, versionMs);
-    }
-  }
+}
+
+export function clearFormDraftForNamespace(namespace: string, draftKey: string): void {
+  const clean = String(namespace ?? '').trim();
+  if (!clean) return;
+  const scoped = toScopedDraftKeyForNs(clean, draftKey);
+  if (scoped) void writeDraftTombstone(scoped, nextDraftVersionMs());
+}
+
+/** Return the persisted tombstone version only while this exact draft remains current. */
+export async function clearFormDraftForNamespaceIfCurrent(
+  namespace: string, draftKey: string, expectedPayload: unknown
+): Promise<number | null> {
+  const clean = String(namespace ?? '').trim();
+  if (!clean || typeof window === 'undefined' || !window.desktop?.clearDraftFile) return null;
+  const scoped = toScopedDraftKeyForNs(clean, draftKey);
+  const current = resolveWinnerForScopedKey(scoped);
+  if (!current || current.deleted || JSON.stringify(current.payload) !== JSON.stringify(expectedPayload)) return null;
+  const version = nextDraftVersionMs();
+  const cleared = await safeClearDesktopDraft(scoped, version, current.updatedAtMs);
+  const latest = resolveWinnerForScopedKey(scoped);
+  if (!cleared || !latest || latest.deleted || latest.updatedAtMs !== current.updatedAtMs ||
+      JSON.stringify(latest.payload) !== JSON.stringify(expectedPayload)) return null;
+  stageDraftTombstone(scoped, version);
+  return version;
 }
 
 export interface ItemDraftRecovery {
@@ -556,12 +567,7 @@ function remapEntityFormDrafts(remaps: Record<string, string> | undefined, optio
   const snapshot = (key: string): CachedDraftEntry | null => {
     const scopedKey = scoped(key);
     if (!snapshots.has(scopedKey)) {
-      let entry = resolveWinnerForScopedKey(scopedKey);
-      // Match loadFormDraft: a present primary tombstone suppresses fallback,
-      // but an old workspace draft may still live only in the legacy namespace.
-      if (!entry && legacyFallbackDraftNamespace && legacyFallbackDraftNamespace !== activeDraftNamespace) {
-        entry = resolveWinnerForScopedKey(toScopedDraftKeyForNs(legacyFallbackDraftNamespace, key));
-      }
+      const entry = resolveWinnerForScopedKey(scopedKey);
       if (entry) lastDraftVersionMs = Math.max(lastDraftVersionMs, entry.updatedAtMs);
       snapshots.set(scopedKey, entry && !entry.deleted ? entry : null);
     }

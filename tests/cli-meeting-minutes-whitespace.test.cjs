@@ -10,7 +10,7 @@ const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb } = require('../bu
 test('CLI meeting create and update preserve line breaks, whitespace and empty content', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-cli-minutes-'));
   const file = path.join(dir, 'workspace.db'); const db = openDatabase(file);
-  const input = { workspaceUid: 'minutes-ws', projects: [], people: [], workItems: [], worklogs: [], signals: [], files: [], contracts: [], meetings: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] };
+  const input = { workspaceUid: 'minutes-ws', projects: [], people: [], workItems: [], worklogs: [], signals: [], files: [], contracts: [], meetings: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] };
   try {
     writeWorkspaceToDb(db, input);
     const call = (...args) => {

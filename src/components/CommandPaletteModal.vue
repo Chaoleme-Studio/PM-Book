@@ -371,41 +371,6 @@ const results = computed<CmdRowEntry[]>(() => {
     });
   });
 
-  // 7.5 Personal @Todos (mentionTodos)
-  store.mentionTodos.forEach((todo) => {
-    const person = store.getPerson(todo.personId);
-    const targetItem = todo.targetItemId
-      ? store.workItems.find((w) => w.id === todo.targetItemId)
-      : undefined;
-    const snippet = findSnippet(
-      [
-        { text: todo.text },
-        { label: '@成员', text: person.name },
-        { label: '编号', text: `${todo.id} ${todo.targetItemId ?? ''}` },
-        { label: '截止', text: todo.dueDate ?? '' },
-      ],
-      q
-    );
-    if (!snippet) return;
-    const projName = store.getProject(todo.projectId)?.name;
-    rows.push({
-      key: `todo-${todo.id}`,
-      group: '历史 @待办',
-      badge: todo.status === 'done' ? '已办' : '历史 @待办',
-      tone: todo.status === 'done' ? 'ok' : 'accent',
-      title: `@${person.name} · ${todo.text}`,
-      snippet,
-      meta: `${projName ? `${projName} · ` : ''}${todo.status === 'done' ? '已完成' : '待办'}`,
-      action: () => {
-        if (targetItem) {
-          store.openInspector('item', targetItem.id);
-        } else {
-          navigateSafely('items', todo.projectId);
-        }
-      },
-    });
-  });
-
   // 8. Files (name, relativePath, preview)
   store.files.forEach((f) => {
     const snippet = findSnippet(
@@ -704,7 +669,7 @@ function moveSelection(delta: number): void {
           v-model="query"
           type="text"
           autocomplete="off"
-          placeholder="检索项目、需求与任务、合同模块、@待办、笔记、会议、里程碑、风险、文件名与路径..."
+          placeholder="检索项目、需求与任务、合同模块、笔记、会议、里程碑、风险、文件名与路径..."
           @keydown.down.prevent="moveSelection(1)"
           @keydown.up.prevent="moveSelection(-1)"
           @keydown.enter.prevent="runEntry(results[selectedIndex])"
@@ -765,7 +730,7 @@ function moveSelection(delta: number): void {
       </div>
 
       <div class="cmd-footer">
-        <span>检索项目、需求与任务、合同模块、@待办、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）</span>
+        <span>检索项目、需求与任务、合同模块、笔记、会议、里程碑、风险、文件名与路径（暂不检索 Word/Excel/PDF 正文）</span>
         <span class="cmd-footer-hint">↑↓ 选择 · Enter 打开</span>
       </div>
     </div>

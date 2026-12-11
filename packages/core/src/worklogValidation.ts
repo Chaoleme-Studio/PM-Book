@@ -30,16 +30,14 @@ const changed = (next: Worklog, previous: Worklog | undefined, key: keyof Worklo
 export function validateWorklogChange(
   next: Worklog, previous: Worklog | undefined, context: WorklogValidationContext
 ): string | undefined {
-  if (changed(next, previous, 'date') && !isValidCalendarDate(next.date)) return '请填写有效日期';
-  if (changed(next, previous, 'note') && !String(next.note || '').trim()) return '请填写工作内容';
-  if (changed(next, previous, 'hours') && !isValidWorklogHours(next.hours ?? null)) return '工时须留空或大于 0 且不超过 24 小时';
-  if (changed(next, previous, 'entryType') && next.entryType && !['actual', 'planned', 'prefill'].includes(next.entryType)) {
+  if (!isValidCalendarDate(next.date)) return '请填写有效日期';
+  if (!String(next.note || '').trim()) return '请填写工作内容';
+  if (!isValidWorklogHours(next.hours ?? null)) return '工时须留空或大于 0 且不超过 24 小时';
+  if (next.entryType && !['actual', 'planned', 'prefill'].includes(next.entryType)) {
     return '工作记录类型无效';
   }
-  if (changed(next, previous, 'attributionMode') && next.attributionMode &&
-      !['inherit', 'custom', 'unassigned'].includes(next.attributionMode)) return '工作记录归属方式无效';
-  if (changed(next, previous, 'contractScope') && next.contractScope &&
-      !['in', 'out'].includes(next.contractScope)) return '合同范围无效';
+  if (next.attributionMode && !['inherit', 'custom', 'unassigned'].includes(next.attributionMode)) return '工作记录归属方式无效';
+  if (next.contractScope && !['in', 'out'].includes(next.contractScope)) return '合同范围无效';
   const personChanged = changed(next, previous, 'personId');
   if (personChanged) {
     const person = context.people.find((entry) => entry.id === next.personId);
