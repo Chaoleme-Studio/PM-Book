@@ -57,6 +57,10 @@ test('quick capture retry locates a remapped signal by its persisted relational 
       el.value = text; el.setSelectionRange(text.length, text.length);
       el.dispatchEvent(new browser.Event('input', { bubbles: true })); await vue.nextTick();
     };
+    const chooseLi = async () => {
+      const person = [...target.querySelectorAll('[role="listbox"] [role="option"]')].find((option) => option.textContent.includes('李薇'));
+      assert.ok(person); person.click(); await tick();
+    };
     const submit = () => [...target.querySelectorAll('button')].find((button) => button.textContent.trim() === '创建任务').click();
 
     await open(); await chooseTask(); await input('计划标题\n第一段说明\n第二段说明');
@@ -74,6 +78,7 @@ test('quick capture retry locates a remapped signal by its persisted relational 
     assert.equal(store.workItems[0].summary, '第一段说明\n第二段说明');
     assert.equal(store.workItems[0].sources[0].quote, '计划标题\n第一段说明\n第二段说明');
     assert.equal(target.querySelector('textarea').value, '计划标题\n第一段说明\n第二段说明');
+    await input('修改后的标题 @李薇'); await chooseLi();
     await input('修改后的标题 @李薇\n修改后的摘要');
     browser.desktop.saveWorkspace = async () => ({ ok: true });
     submit(); await tick(); await tick();
@@ -81,7 +86,7 @@ test('quick capture retry locates a remapped signal by its persisted relational 
     assert.equal(store.workItems[0].title, '修改后的标题 @李薇');
     assert.equal(store.workItems[0].summary, '修改后的摘要');
     assert.deepEqual(store.workItems[0].participantIds, ['U-01']);
-    assert.equal(store.workItems[0].sources[0].quote, '修改后的标题 @李薇\n修改后的摘要');
+    assert.equal(store.workItems[0].sources[0].quote, '修改后的标题 @李薇(U-01)\n修改后的摘要');
     assert.equal(store.quickCaptureOpen, false);
     assert.equal(drafts.loadFormDraft('quick-capture'), null);
 
@@ -109,10 +114,11 @@ test('quick capture retry locates a remapped signal by its persisted relational 
     assert.equal(target.querySelector('textarea').value, '需要入箱的速记');
     assert.ok(drafts.loadFormDraft('quick-capture'));
     await input('补充修订的入箱速记 @李薇');
+    await chooseLi();
     browser.desktop.saveWorkspace = async () => ({ ok: true });
     submitSignal(); await tick(); await tick();
     assert.equal(store.signals.length, signalsBefore + 1, 'editing inbox capture before retry must not duplicate the signal');
-    assert.equal(store.signals[0].raw, '补充修订的入箱速记 @李薇');
+    assert.equal(store.signals[0].raw, '补充修订的入箱速记 @李薇(U-01)');
     assert.deepEqual(store.signals[0].mentions, ['U-01']);
     assert.equal(store.quickCaptureOpen, false);
 

@@ -19,8 +19,8 @@ import type {
   Worklog,
   WorkspaceConfig,
 } from '@/types/pmbook';
-import { computeExpectedWorkItemRelativeDir } from '@/utils/hierarchyRollup';
-import { formatLocalDate, getWeekRange, todayLocalStr } from '@/utils/week';
+import { computeExpectedWorkItemRelativeDir } from '@core/hierarchyRollup';
+import { formatLocalDate, getWeekRange, todayLocalStr } from '@core/week';
 
 export const PM_TODAY = todayLocalStr();
 
@@ -497,9 +497,9 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: true, riskNote: '第四家服务商报价延迟，影响下周采购上会节奏',
       summary: '跨季度长期需求：由甲方提出并经历两轮方案收敛，当前需补齐 2 家外部价格监控供应商比选报价后提交采购立项。',
       sources: [
-        { type: '会议原文', refId: 'MTG-001', label: `外部数据采购专题会 · ${md(sixDaysAgo)}`, quote: '刘处长：价格监控要再补充两家服务商比选，重点看数据更新频率与SKU覆盖率。' },
-        { type: '合同条款', refId: 'CT-001', label: '人保e采二期主合同 V2.1 · 第4.3条', quote: '乙方应协助完成外部比价数据源接入规范与评估报告。' },
-        { type: '本地文件', refId: 'F-004', label: '04 工作记录/01 商品管理/01.02 商品价格监控/外部数据采购_服务商需求与报价对比_v2.xlsx', quote: '已汇总首批3家服务商接口参数与年费区间。' },
+        { id: 'SRC-SEED-001', type: '会议原文', refId: 'MTG-001', label: `外部数据采购专题会 · ${md(sixDaysAgo)}`, quote: '刘处长：价格监控要再补充两家服务商比选，重点看数据更新频率与SKU覆盖率。' },
+        { id: 'SRC-SEED-002', type: '合同条款', refId: 'CT-001', label: '人保e采二期主合同 V2.1 · 第4.3条', quote: '乙方应协助完成外部比价数据源接入规范与评估报告。' },
+        { id: 'SRC-SEED-003', type: '本地文件', refId: 'F-004', label: '04 工作记录/01 商品管理/01.02 商品价格监控/外部数据采购_服务商需求与报价对比_v2.xlsx', quote: '已汇总首批3家服务商接口参数与年费区间。' },
       ],
       actions: [
         { id: 'A-1', title: '确认外部数据采购SKU范围与更新频次', ownerId: 'U-01', done: true },
@@ -525,8 +525,8 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: false,
       summary: '合同外需求分析：已输出首版全量 SKU 动销率与毛利分层报表，正等待甲方业务处室确认统计口径（未安排具体截止时间）。',
       sources: [
-        { type: '客户反馈', refId: '', label: `刘处长沟通 · ${raisedMonth}`, quote: '希望能按月看商城全量SKU的动销和滞销分布。' },
-        { type: '本地文件', refId: 'F-005', label: '04 工作记录/未关联合同模块的工作/商城全量SKU销售情况动态分析.xlsx', quote: '包含12万SKU分层透视结果。' },
+        { id: 'SRC-SEED-004', type: '客户反馈', refId: '', label: `刘处长沟通 · ${raisedMonth}`, quote: '希望能按月看商城全量SKU的动销和滞销分布。' },
+        { id: 'SRC-SEED-005', type: '本地文件', refId: 'F-005', label: '04 工作记录/未关联合同模块的工作/商城全量SKU销售情况动态分析.xlsx', quote: '包含12万SKU分层透视结果。' },
       ],
       actions: [
         { id: 'A-4', title: '导出全量SKU动销明细', ownerId: 'U-03', done: true },
@@ -549,7 +549,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: true, riskNote: '已超期且受信息安全部白名单审批阻塞，影响人保e采联调窗口',
       summary: '影响人保e采与信创基础平台联调，需集团安全部审批放行跨域 SameSite 策略白名单。',
       sources: [
-        { type: '会议原文', refId: 'MTG-002', label: `统一用户中心灰度评审会 · ${md(sevenDaysAgo)}`, quote: '陈志远提出旧版 IE/信创浏览器在切流后出现二次跳转，需黄涛协调安全策略。' },
+        { id: 'SRC-SEED-006', type: '会议原文', refId: 'MTG-002', label: `统一用户中心灰度评审会 · ${md(sevenDaysAgo)}`, quote: '陈志远提出旧版 IE/信创浏览器在切流后出现二次跳转，需黄涛协调安全策略。' },
       ],
       actions: [
         { id: 'A-6', title: '提交跨域白名单安全评估表', ownerId: 'U-02', done: true },
@@ -572,7 +572,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: false,
       summary: '领导在沟通过程中提过一次，因优先级保二期验收暂缓，但并未明确取消；保留低打扰定期回顾。',
       sources: [
-        { type: '手工记录', refId: '', label: `领导口头提及 · ${raisedMonth}`, quote: '张总在沟通时提过一句：员工惠采是不是能直接企微免密进？' },
+        { id: 'SRC-SEED-007', type: '手工记录', refId: '', label: `领导口头提及 · ${raisedMonth}`, quote: '张总在沟通时提过一句：员工惠采是不是能直接企微免密进？' },
       ],
       actions: [{ id: 'A-8', title: '输出一页纸可行性草图', ownerId: 'U-07', done: true }],
       activities: [
@@ -592,7 +592,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: true, riskNote: '超期且长期未获数据中心业务方签字确认兜底规则',
       summary: '长期遗留需求，映射规则已发数据中心业务方，等待签字确认。',
       sources: [
-        { type: '会议原文', refId: 'MTG-003', label: `主数据标准对齐会 · ${md(shiftLocalYmd(today, -38))}`, quote: '郭明完成38类大类映射，待业务方确认历史脏数据兜底策略。' },
+        { id: 'SRC-SEED-008', type: '会议原文', refId: 'MTG-003', label: `主数据标准对齐会 · ${md(shiftLocalYmd(today, -38))}`, quote: '郭明完成38类大类映射，待业务方确认历史脏数据兜底策略。' },
       ],
       actions: [{ id: 'A-9', title: '催办集团数据中心确认兜底规则', ownerId: 'U-ME', done: false }],
       activities: [
@@ -612,7 +612,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       riskFlag: false,
       summary: '多级专项示例（一级需求）：汇总全年帮扶县域成交额、客单价及重点单品复盘，拆分「选品及定价专题」与「结算专题」两级推进。',
       sources: [
-        { type: '会议原文', refId: 'MTG-001', label: `外部数据采购专题会 · ${md(sixDaysAgo)}`, quote: '顺带确认本周前把消费帮扶复盘PPT定稿发给张总审阅。' },
+        { id: 'SRC-SEED-009', type: '会议原文', refId: 'MTG-001', label: `外部数据采购专题会 · ${md(sixDaysAgo)}`, quote: '顺带确认本周前把消费帮扶复盘PPT定稿发给张总审阅。' },
       ],
       actions: [
         { id: 'A-10', title: '核对各省分公司帮扶订单汇总表', ownerId: 'U-03', done: true },
@@ -631,7 +631,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: null,
       riskFlag: false,
       summary: '验证主库宕机后 30 秒内自动接管且零数据丢失，输出可签字的验收演练报告。',
-      sources: [{ type: '合同条款', refId: '', label: '信创替代合同 V1.2 · 第5.1条', quote: 'RTO ≤ 30s，RPO = 0，需提供第三方或联合演练报告。' }],
+      sources: [{ id: 'SRC-SEED-010', type: '合同条款', refId: '', label: '信创替代合同 V1.2 · 第5.1条', quote: 'RTO ≤ 30s，RPO = 0，需提供第三方或联合演练报告。' }],
       actions: [
         { id: 'A-12', title: '执行 5000 TPS 模拟断电切换', ownerId: 'U-13', done: true },
         { id: 'A-13', title: '赵静复核业务无感恢复日志并出具报告', ownerId: 'U-05', done: false },
@@ -650,7 +650,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: null,
       riskFlag: false,
       summary: '长周期明确终止示例：经过调研后因合规与税务链条风险决策不再实施，退出待办队列但完整保留历史原因。',
-      sources: [{ type: '会议原文', refId: 'MTG-002', label: `SSO 灰度风险评审会 · ${md(sevenDaysAgo)}`, quote: '张总明确：虚拟卡券税务链条复杂，本项目不再推进。' }],
+      sources: [{ id: 'SRC-SEED-011', type: '会议原文', refId: 'MTG-002', label: `SSO 灰度风险评审会 · ${md(sevenDaysAgo)}`, quote: '张总明确：虚拟卡券税务链条复杂，本项目不再推进。' }],
       actions: [],
       activities: [
         { id: 'ACT-S15', date: tenDaysAgo, actor: '我自己 (秦经理)', kind: 'terminated', text: '标记「已终止」：合规审计风险高，张总确认不再实施。' },
@@ -669,7 +669,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: { contractId: 'CT-001', version: 'V2.1', clause: '第7.2条' },
       riskFlag: true, riskNote: '今日到期：仍缺「软件测试报告终版」和「试运行问题汇总」',
       summary: '直接关联二期付款 35% 节点，当前还缺「软件测试报告终版」和「试运行问题汇总」。',
-      sources: [{ type: '合同条款', refId: 'CT-001', label: '人保e采二期主合同 V2.1 · 第7.2条', quote: '提交完整初验文档并签署初验合格单后支付合同总额35%。' }],
+      sources: [{ id: 'SRC-SEED-012', type: '合同条款', refId: 'CT-001', label: '人保e采二期主合同 V2.1 · 第7.2条', quote: '提交完整初验文档并签署初验合格单后支付合同总额35%。' }],
       actions: [
         { id: 'A-14', title: '核对01-12类基线与研发手册归档情况', ownerId: 'U-ME', done: true },
         { id: 'A-15', title: '催收赵静签署软件测试报告终版', ownerId: 'U-05', done: false },
@@ -688,7 +688,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: null,
       riskFlag: true, riskNote: '误报率阈值需二轮评审定夺，避免正常投标企业被误拦截',
       summary: '内审部希望把阈值收紧，但可能导致同园区企业正常投标被误拦截，需二轮评审定夺（未安排具体截止时间）。',
-      sources: [{ type: '客户反馈', refId: '', label: `内审合规部评审意见 · ${md(fourteenDaysAgo)}`, quote: '需要平衡召回率与误报率，下轮评审前给三组阈值对比。' }],
+      sources: [{ id: 'SRC-SEED-013', type: '客户反馈', refId: '', label: `内审合规部评审意见 · ${md(fourteenDaysAgo)}`, quote: '需要平衡召回率与误报率，下轮评审前给三组阈值对比。' }],
       actions: [{ id: 'A-17', title: '跑三组历史标段回测误报率', ownerId: 'U-03', done: false }],
       activities: [{ id: 'ACT-S19', date: shiftLocalYmd(today, -8), actor: '周晓敏', kind: 'progress', text: '已抽取近半年 1,200 个标段作为回测样本。' }],
       fileIds: [],
@@ -703,7 +703,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: null,
       riskFlag: false,
       summary: '普通两级场景（模块 01.01 商品标准化直挂任务）+ 多人 @ 参与同一任务演示：请 @李薇 核对电商类目口径，请 @郭明 同步主数据映射脚本，并请 @刘处长 确认最终标准分类表。',
-      sources: [{ type: '合同条款', refId: 'CT-001', label: '01.01 商品标准化功能模块', quote: '完成商城商品标准分类编码与集团主数据国标映射。' }],
+      sources: [{ id: 'SRC-SEED-014', type: '合同条款', refId: 'CT-001', label: '01.01 商品标准化功能模块', quote: '完成商城商品标准分类编码与集团主数据国标映射。' }],
       actions: [],
       activities: [{ id: 'ACT-S20', date: today, actor: '我自己 (秦经理)', kind: 'created', text: '建立商品标准化核验任务，并 @李薇 @郭明 @刘处长 分别跟进各自确认项。' }],
       fileIds: [],
@@ -778,7 +778,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       contractRef: null,
       riskFlag: false,
       summary: '合同外未关联模块工作示例：临时交办任务，未关联合同功能模块且未安排具体截止时间。',
-      sources: [{ type: '手工记录', refId: '', label: '临时交办', quote: '准备下季度运营汇报提纲。' }],
+      sources: [{ id: 'SRC-SEED-015', type: '手工记录', refId: '', label: '临时交办', quote: '准备下季度运营汇报提纲。' }],
       actions: [],
       activities: [{ id: 'ACT-S25', date: today, actor: '我自己 (秦经理)', kind: 'created', text: '登记合同外临时交办任务。' }],
       fileIds: [],
@@ -1001,7 +1001,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
   ];
 
   // Align sample file mappings cleanly to V2 directories; retain only 99-未归档
-  // for staging & path-repair demos without emitting legacy V1 folder badges.
+  // for staging and path-repair demos.
   const files: LocalFileRef[] = [
     { id: 'F-001', projectId: 'P-001', folder: '04 工作记录', relativePath: '04 工作记录/01_人保e采二期_项目章程与SOW_签字版.pdf', name: '01_人保e采二期_项目章程与SOW_签字版.pdf', size: '4.2 MB', updatedAt: shiftLocalYmd(today, -150), ext: 'pdf', status: 'ok', acceptanceCode: '01', linkedItems: ['WI-009'], preview: '【项目章程摘要】项目目标：完成人保e采商城二期交易链路重构、外部比价集成及信创兼容适配。总工期11个月，预算420人天。' },
     { id: 'F-002', projectId: 'P-001', folder: '00 需求对接', relativePath: '00 需求对接/03_需求规格说明书_V2.4_基线版.docx', name: '03_需求规格说明书_V2.4_基线版.docx', size: '11.8 MB', updatedAt: shiftLocalYmd(today, -95), ext: 'docx', status: 'ok', acceptanceCode: '03', linkedItems: ['WI-009'], preview: '【SRS V2.4 基线】覆盖采购寻源、协议供货、外部价格监控、预算校验及统一用户中心单点登录共 6 大模块 142 项功能需求。' },
@@ -1034,33 +1034,33 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
         { id: 'MOD-005', contractId: 'CT-001', parentId: null, code: '05', name: '协议员工惠采扩展（合同外增补）', scope: 'out', description: '客户口头新增需求，当前不在主合同交付范围内', sortOrder: 5 },
       ],
       clauses: [
-        { no: '第4.3条', title: '外部商品数据接口与比价服务', linkedItemIds: ['WI-001'] },
-        { no: '第7.2条', title: '初验交付物清单与二期款触发条件', linkedItemIds: ['WI-009'] },
+        { id: 'CLAUSE-SEED-001', no: '第4.3条', title: '外部商品数据接口与比价服务', linkedItemIds: ['WI-001'] },
+        { id: 'CLAUSE-SEED-002', no: '第7.2条', title: '初验交付物清单与二期款触发条件', linkedItemIds: ['WI-009'] },
       ],
       installments: [
         {
           id: 'INS-1', name: '第一期 · 合同首付款 (30%)', amount: 858000, status: '已到账',
           conditions: [
-            { text: '双方法定代表人或授权代表签署盖章正式合同', met: true },
-            { text: '项目启动会召开并确认《项目章程》', met: true },
+            { id: 'COND-SEED-001', text: '双方法定代表人或授权代表签署盖章正式合同', met: true },
+            { id: 'COND-SEED-002', text: '项目启动会召开并确认《项目章程》', met: true },
           ],
           applyMaterials: [
-            { name: '盖章版正式合同扫描件.pdf', ready: true },
-            { name: '首付款请款函与增值税专票（6%）', ready: true },
+            { id: 'MAT-SEED-001', name: '盖章版正式合同扫描件.pdf', ready: true },
+            { id: 'MAT-SEED-002', name: '首付款请款函与增值税专票（6%）', ready: true },
           ],
-          payments: [{ date: shiftLocalYmd(today, -165), amount: 858000, channel: '对公银行转账', note: '人保电商基本户全额支付' }],
+          payments: [{ id: 'PAY-SEED-001', date: shiftLocalYmd(today, -165), amount: 858000, channel: '对公银行转账', note: '人保电商基本户全额支付' }],
           attachments: [{ id: 'BATT-SEED-001', name: '工行电子回单_85.8万.pdf', category: '银行回单', verified: true }],
         },
         {
           id: 'INS-2', name: '第二期 · 系统初验款 (35%)', amount: 1001000, status: '准备申请中',
           conditions: [
-            { text: '完成全部功能研发与第三方安全漏洞复测通过', met: true },
-            { text: '齐套提交 17 类初验材料并签署《初验合格单》', met: false },
+            { id: 'COND-SEED-003', text: '完成全部功能研发与第三方安全漏洞复测通过', met: true },
+            { id: 'COND-SEED-004', text: '齐套提交 17 类初验材料并签署《初验合格单》', met: false },
           ],
           applyMaterials: [
-            { name: '人保e采二期初验合格单（待甲方签字）', ready: false },
-            { name: '软件测试报告终版（赵静整理中）', ready: false },
-            { name: '二期付款申请表及开票信息核对单', ready: true },
+            { id: 'MAT-SEED-003', name: '人保e采二期初验合格单（待甲方签字）', ready: false },
+            { id: 'MAT-SEED-004', name: '软件测试报告终版（赵静整理中）', ready: false },
+            { id: 'MAT-SEED-005', name: '二期付款申请表及开票信息核对单', ready: true },
           ],
           payments: [],
           attachments: [{ id: 'BATT-SEED-002', name: '尚未收到银行回单（待初验签字后开票请款）', category: '银行回单', verified: false }],
@@ -1068,10 +1068,10 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
         {
           id: 'INS-3', name: '第三期 · 终验及质保尾款 (35%)', amount: 1001000, status: '未触发',
           conditions: [
-            { text: '系统稳定试运行满 30 天无 P0/P1 故障', met: false },
-            { text: '签署《项目终验报告》并完成运维移交', met: false },
+            { id: 'COND-SEED-005', text: '系统稳定试运行满 30 天无 P0/P1 故障', met: false },
+            { id: 'COND-SEED-006', text: '签署《项目终验报告》并完成运维移交', met: false },
           ],
-          applyMaterials: [{ name: '试运行总结报告与项目终验报告', ready: false }],
+          applyMaterials: [{ id: 'MAT-SEED-006', name: '试运行总结报告与项目终验报告', ready: false }],
           payments: [],
           attachments: [{ id: 'BATT-SEED-003', name: '待终验节点触发', category: '银行回单', verified: false }],
         },
@@ -1085,19 +1085,19 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
         { id: 'MOD-006', contractId: 'CT-002', parentId: null, code: '01', name: '统一认证与 SSO 网关', scope: 'in', sortOrder: 1 },
         { id: 'MOD-006-01', contractId: 'CT-002', parentId: 'MOD-006', code: '01.01', name: '跨域 Cookie 与信创浏览器兼容', scope: 'in', sortOrder: 1 },
       ],
-      clauses: [{ no: '第3.2条', title: '存量业务系统平滑迁移与单点登录兼容', linkedItemIds: ['WI-003'] }],
+      clauses: [{ id: 'CLAUSE-SEED-003', no: '第3.2条', title: '存量业务系统平滑迁移与单点登录兼容', linkedItemIds: ['WI-003'] }],
       installments: [
         {
           id: 'INS-4', name: '第一期 · 架构评审通过款 (40%)', amount: 580000, status: '已到账',
-          conditions: [{ text: '概要设计与安全架构评审签字通过', met: true }],
-          applyMaterials: [{ name: '架构评审纪要签字扫描件.pdf', ready: true }],
-          payments: [{ date: shiftLocalYmd(today, -120), amount: 580000, channel: '对公银行转账', note: '一期全额到账' }],
+          conditions: [{ id: 'COND-SEED-007', text: '概要设计与安全架构评审签字通过', met: true }],
+          applyMaterials: [{ id: 'MAT-SEED-007', name: '架构评审纪要签字扫描件.pdf', ready: true }],
+          payments: [{ id: 'PAY-SEED-002', date: shiftLocalYmd(today, -120), amount: 580000, channel: '对公银行转账', note: '一期全额到账' }],
           attachments: [{ id: 'BATT-SEED-004', name: '建行回单_58万.pdf', category: '银行回单', verified: true }],
         },
         {
           id: 'INS-5', name: '第二期 · 灰度上线验收款 (60%)', amount: 870000, status: '未触发',
-          conditions: [{ text: '全量业务系统完成 SSO 切流并稳定运行 15 天', met: false }],
-          applyMaterials: [{ name: '灰度切流验证报告', ready: false }],
+          conditions: [{ id: 'COND-SEED-008', text: '全量业务系统完成 SSO 切流并稳定运行 15 天', met: false }],
+          applyMaterials: [{ id: 'MAT-SEED-008', name: '灰度切流验证报告', ready: false }],
           payments: [],
           attachments: [{ id: 'BATT-SEED-005', name: '待灰度上线验收完成后请款', category: '银行回单', verified: false }],
         },
@@ -1106,17 +1106,17 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
   ];
 
   const worklogs: Worklog[] = [
-    { id: 'WL-1', date: overdueDate, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-009', contractId: 'CT-001', contractModuleId: 'MOD-004', contractScope: 'in', hours: 3.0, workCategory: '测试验收', entryType: 'actual', note: '盘点 17 类软件验收文档，核对初验材料缺口并协调赵静补齐测试报告终版。' },
-    { id: 'WL-2', date: overdueDate, personId: 'U-ME', projectId: 'P-002', itemId: 'WI-003', contractId: 'CT-002', contractModuleId: 'MOD-006-01', contractScope: 'in', hours: 2.0, workCategory: '会议协调', entryType: 'actual', note: '协调安全部黄涛与陈志远对齐旧版浏览器 Cookie 跨域白名单审批路径。' },
+    { id: 'WL-1', date: overdueDate, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-009', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-004', contractScope: 'in', hours: 3.0, workCategory: '测试验收', entryType: 'actual', note: '盘点 17 类软件验收文档，核对初验材料缺口并协调赵静补齐测试报告终版。' },
+    { id: 'WL-2', date: overdueDate, personId: 'U-ME', projectId: 'P-002', itemId: 'WI-003', contractId: 'CT-002', attributionMode: 'custom', contractModuleId: 'MOD-006-01', contractScope: 'in', hours: 2.0, workCategory: '会议协调', entryType: 'actual', note: '协调安全部黄涛与陈志远对齐旧版浏览器 Cookie 跨域白名单审批路径。' },
     { id: 'WL-3', date: overdueDate, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-016', attributionMode: 'unassigned', contractScope: 'out', hours: 1.5, workCategory: '项目管理', entryType: 'actual', note: '临时项目协调：与甲方刘处长电话沟通下季度运营汇报提纲和议程。' },
-    { id: 'WL-4', date: fourDaysAgo, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', contractId: 'CT-001', contractModuleId: 'MOD-001-02', contractScope: 'in', hours: 3.5, workCategory: '需求沟通', entryType: 'actual', note: '复核外部数据采购三家服务商报价表，明确补充比价命中率指标。' },
-    { id: 'WL-5', date: fourDaysAgo, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-006', contractId: 'CT-001', contractModuleId: 'MOD-003', contractScope: 'in', hours: 2.5, workCategory: '项目管理', entryType: 'actual', note: '统筹消费帮扶复盘专项整体框架，拆分选品及定价与结算专题。' },
-    { id: 'WL-6', date: fourDaysAgo, personId: 'U-01', projectId: 'P-001', itemId: 'WI-001', contractId: 'CT-001', contractModuleId: 'MOD-001-02', contractScope: 'in', hours: 6.0, workCategory: '需求沟通', entryType: 'actual', note: '对接第四家比价服务商数聚通，收集接口文档与补充报价。' },
-    { id: 'WL-7', date: fourDaysAgo, personId: 'U-03', projectId: 'P-001', itemId: 'WI-014', contractId: 'CT-001', contractModuleId: 'MOD-003-01', contractScope: 'in', hours: 5.5, workCategory: '方案设计', entryType: 'actual', note: '核对帮扶县域农副产品 SKU 毛利与定价区间统计表。' },
+    { id: 'WL-4', date: fourDaysAgo, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-001-02', contractScope: 'in', hours: 3.5, workCategory: '需求沟通', entryType: 'actual', note: '复核外部数据采购三家服务商报价表，明确补充比价命中率指标。' },
+    { id: 'WL-5', date: fourDaysAgo, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-006', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-003', contractScope: 'in', hours: 2.5, workCategory: '项目管理', entryType: 'actual', note: '统筹消费帮扶复盘专项整体框架，拆分选品及定价与结算专题。' },
+    { id: 'WL-6', date: fourDaysAgo, personId: 'U-01', projectId: 'P-001', itemId: 'WI-001', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-001-02', contractScope: 'in', hours: 6.0, workCategory: '需求沟通', entryType: 'actual', note: '对接第四家比价服务商数聚通，收集接口文档与补充报价。' },
+    { id: 'WL-7', date: fourDaysAgo, personId: 'U-03', projectId: 'P-001', itemId: 'WI-014', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-003-01', contractScope: 'in', hours: 5.5, workCategory: '方案设计', entryType: 'actual', note: '核对帮扶县域农副产品 SKU 毛利与定价区间统计表。' },
     { id: 'WL-8', date: fourDaysAgo, personId: 'U-13', projectId: 'P-004', itemId: 'WI-007', attributionMode: 'unassigned', contractScope: 'out', hours: 7.0, workCategory: '测试验收', entryType: 'actual', note: '完成达梦 DM8 主备集群 5000 TPS 故障切换压测，实测 RTO 14.2s。' },
-    { id: 'WL-9', date: fiveDaysAgo, personId: 'U-02', projectId: 'P-002', itemId: 'WI-003', contractId: 'CT-002', contractModuleId: 'MOD-006-01', contractScope: 'in', hours: 8.0, workCategory: '开发实现', entryType: 'actual', note: '排查信创浏览器 SSO 切流 Cookie 丢失根因并提交安全白名单申请。' },
-    { id: 'WL-10', date: today, personId: 'U-01', projectId: 'P-001', itemId: 'WI-011', contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in', hours: 4.0, workCategory: '方案设计', entryType: 'actual', note: '完成商品标准化类目国标编码映射表初版核验。' },
-    { id: 'WL-11', date: today, personId: 'U-11', projectId: 'P-001', itemId: 'WI-015', contractId: 'CT-001', contractModuleId: 'MOD-003-01', contractScope: 'in', hours: 3.0, workCategory: '项目管理', entryType: 'actual', note: '梳理各省分公司消费帮扶对账口径与开票结算清单。' },
+    { id: 'WL-9', date: fiveDaysAgo, personId: 'U-02', projectId: 'P-002', itemId: 'WI-003', contractId: 'CT-002', attributionMode: 'custom', contractModuleId: 'MOD-006-01', contractScope: 'in', hours: 8.0, workCategory: '开发实现', entryType: 'actual', note: '排查信创浏览器 SSO 切流 Cookie 丢失根因并提交安全白名单申请。' },
+    { id: 'WL-10', date: today, personId: 'U-01', projectId: 'P-001', itemId: 'WI-011', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-001-01', contractScope: 'in', hours: 4.0, workCategory: '方案设计', entryType: 'actual', note: '完成商品标准化类目国标编码映射表初版核验。' },
+    { id: 'WL-11', date: today, personId: 'U-11', projectId: 'P-001', itemId: 'WI-015', contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-003-01', contractScope: 'in', hours: 3.0, workCategory: '项目管理', entryType: 'actual', note: '梳理各省分公司消费帮扶对账口径与开票结算清单。' },
     { id: 'WL-12', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-016', attributionMode: 'unassigned', contractScope: 'out', hours: 1.5, workCategory: '项目管理', entryType: 'actual', note: '整理合同外临时交办的下季度运营汇报提纲。' },
     { id: 'WL-13', sampleFixtureKey: 'recurring-analysis-actual-v1', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-018', recurringOccurrenceDate: previousThursday, attributionMode: 'inherit', hours: 1.5, workCategory: '方案设计', entryType: 'actual', syncToItemProgress: true, note: '复核上期商品标准化数据并登记工作记录。' },
     { id: 'WL-14', sampleFixtureKey: 'recurring-risk-planned-v1', date: sampleFriday, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-019', recurringOccurrenceDate: sampleFriday, attributionMode: 'inherit', hours: 1, workCategory: '项目管理', entryType: 'planned', syncToItemProgress: false, note: '计划为本期项目风险回顾预留时间。' },
@@ -1202,7 +1202,7 @@ export function createSeedWorkspace(): PersistedWorkspaceData {
       projectId: 'P-001',
       linkedMeetingIds: ['MTG-001'],
       tags: ['初验', '收口核对'],
-      contentHtml: '<p>二期初验 35% 付款条件卡点同步：</p><ul><li>请 <span class="pm-mention" data-person-id="U-01">@李薇(U-01)</span> 本周内补齐外部比价服务商第四家报价命中率对比。</li><li>请 <span class="pm-mention" data-person-id="U-05">@赵静(U-05)</span> 在 04 工作记录目录确认《软件测试报告终版》签字版。</li></ul>',
+      contentHtml: '<p>二期初验 35% 付款条件卡点同步：</p><ul><li>请 <span class="pm-mention" data-person-id="U-01">@李薇</span> 本周内补齐外部比价服务商第四家报价命中率对比。</li><li>请 <span class="pm-mention" data-person-id="U-05">@赵静</span> 在 04 工作记录目录确认《软件测试报告终版》签字版。</li></ul>',
       pinned: false,
       createdAt: `${twoDaysAgo} 16:20`,
       updatedAt: `${yesterday} 10:15`,

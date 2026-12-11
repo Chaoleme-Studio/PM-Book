@@ -1,6 +1,8 @@
 'use strict';
 
 const { and, eq } = require('drizzle-orm');
+const { randomUUID } = require('node:crypto');
+const { childIdentities } = require('./child-identities.cjs');
 const { integer, real, sqliteTable, text } = require('drizzle-orm/sqlite-core');
 const { zeroDefaultInteger } = require('./column-defaults.cjs');
 const { drizzleNodeSqlite } = require('./node-sqlite-driver.cjs');
@@ -21,7 +23,7 @@ CREATE TABLE contract_modules (
 );
 CREATE TABLE contract_clauses (
   contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK(position >= 0),
-  clause_no TEXT, title TEXT, PRIMARY KEY(contract_id,position)
+  clause_id TEXT, clause_no TEXT, title TEXT, PRIMARY KEY(contract_id,position)
 );
 CREATE TABLE contract_clause_items (
   contract_id TEXT NOT NULL, clause_position INTEGER NOT NULL CHECK(clause_position >= 0), position INTEGER NOT NULL CHECK(position >= 0), item_id TEXT NOT NULL,
@@ -42,13 +44,13 @@ CREATE TABLE contract_installments (
   installment_id TEXT, name TEXT, team_name TEXT, amount REAL, status TEXT, PRIMARY KEY(contract_id,position)
 );
 CREATE TABLE installment_conditions (
-  contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), position INTEGER NOT NULL CHECK(position >= 0), text TEXT, met INTEGER CHECK(met IN (0,1)),
+  contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), position INTEGER NOT NULL CHECK(position >= 0), condition_id TEXT, text TEXT, met INTEGER CHECK(met IN (0,1)),
   PRIMARY KEY(contract_id,installment_position,position),
   FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
 );
 CREATE TABLE installment_materials (
   contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), kind TEXT NOT NULL CHECK(kind IN ('apply','extra')),
-  position INTEGER NOT NULL CHECK(position >= 0), name TEXT, ready INTEGER CHECK(ready IN (0,1)), PRIMARY KEY(contract_id,installment_position,kind,position),
+  position INTEGER NOT NULL CHECK(position >= 0), material_id TEXT, name TEXT, ready INTEGER CHECK(ready IN (0,1)), PRIMARY KEY(contract_id,installment_position,kind,position),
   FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
 );
 CREATE TABLE contract_attachments (
@@ -63,7 +65,7 @@ CREATE TABLE installment_attachments (
 );
 CREATE TABLE installment_payments (
   contract_id TEXT NOT NULL, installment_position INTEGER NOT NULL CHECK(installment_position >= 0), position INTEGER NOT NULL CHECK(position >= 0),
-  date TEXT, amount REAL, channel TEXT, note TEXT, PRIMARY KEY(contract_id,installment_position,position),
+  payment_id TEXT, date TEXT, amount REAL, channel TEXT, note TEXT, PRIMARY KEY(contract_id,installment_position,position),
   FOREIGN KEY(contract_id,installment_position) REFERENCES contract_installments(contract_id,position) ON DELETE CASCADE
 );
 `;
@@ -78,16 +80,16 @@ CREATE INDEX IF NOT EXISTS idx_contract_clause_items_item ON contract_clause_ite
 const definitions = [
   ['contracts', ['id'], { id: 'text', project_id: 'text', direction: 'text', code: 'text', version: 'text', name: 'text', vendor: 'text', total_amount: 'real', paid_amount: 'real', sign_date: 'text', created_by: 'text', updated_by: 'text', source: 'text', sort_order: 'int' }],
   ['contract_modules', ['contract_id', 'module_id'], { contract_id: 'text', module_id: 'text', position: 'int', parent_id: 'text', code: 'text', code_source: 'text', name: 'text', scope: 'text', description: 'text', sort_order: 'real' }],
-  ['contract_clauses', ['contract_id', 'position'], { contract_id: 'text', position: 'int', clause_no: 'text', title: 'text' }],
+  ['contract_clauses', ['contract_id', 'position'], { contract_id: 'text', position: 'int', clause_id: 'text', clause_no: 'text', title: 'text' }],
   ['contract_clause_items', ['contract_id', 'clause_position', 'position'], { contract_id: 'text', clause_position: 'int', position: 'int', item_id: 'text' }],
   ['contract_teams', ['contract_id', 'position'], { contract_id: 'text', position: 'int', team_id: 'text', name: 'text', lead_id: 'text', scope: 'text' }],
   ['contract_team_members', ['contract_id', 'team_position', 'position'], { contract_id: 'text', team_position: 'int', position: 'int', person_id: 'text' }],
   ['contract_installments', ['contract_id', 'position'], { contract_id: 'text', position: 'int', installment_id: 'text', name: 'text', team_name: 'text', amount: 'real', status: 'text' }],
-  ['installment_conditions', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', text: 'text', met: 'int' }],
-  ['installment_materials', ['contract_id', 'installment_position', 'kind', 'position'], { contract_id: 'text', installment_position: 'int', kind: 'text', position: 'int', name: 'text', ready: 'int' }],
+  ['installment_conditions', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', condition_id: 'text', text: 'text', met: 'int' }],
+  ['installment_materials', ['contract_id', 'installment_position', 'kind', 'position'], { contract_id: 'text', installment_position: 'int', kind: 'text', position: 'int', material_id: 'text', name: 'text', ready: 'int' }],
   ['contract_attachments', ['contract_id', 'position'], { contract_id: 'text', position: 'int', attachment_id: 'text', name: 'text', category: 'text', path: 'text', verified: 'int', added_at: 'text' }],
   ['installment_attachments', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', attachment_id: 'text', name: 'text', category: 'text', path: 'text', verified: 'int', added_at: 'text' }],
-  ['installment_payments', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', date: 'text', amount: 'real', channel: 'text', note: 'text' }],
+  ['installment_payments', ['contract_id', 'installment_position', 'position'], { contract_id: 'text', installment_position: 'int', position: 'int', payment_id: 'text', date: 'text', amount: 'real', channel: 'text', note: 'text' }],
 ].map(([name, keys, fields]) => {
   const columns = Object.fromEntries(Object.entries(fields).map(([key, type]) => [key,
     name === 'contracts' && key === 'sort_order' ? zeroDefaultInteger(key)
@@ -107,7 +109,7 @@ const moduleFields = { codeSource: 'code_source', description: 'description', so
 const attachmentFields = { id: 'attachment_id', name: 'name', category: 'category', path: 'path', verified: 'verified', addedAt: 'added_at' };
 const contractFields = new Set(['id', ...Object.keys(mainFields), 'modules', 'clauses', 'teams', 'attachments', 'installments']);
 const moduleAllowed = new Set(['id', 'contractId', 'parentId', 'code', 'codeSource', 'name', 'scope', 'description', 'sortOrder']);
-const clauseAllowed = new Set(['no', 'title', 'linkedItemIds']);
+const clauseAllowed = new Set(['id', 'no', 'title', 'linkedItemIds']);
 const teamAllowed = new Set(['id', 'name', 'leadId', 'memberIds', 'scope']);
 const attachmentAllowed = new Set(Object.keys(attachmentFields));
 const installmentAllowed = new Set([
@@ -118,12 +120,11 @@ const installmentAllowed = new Set([
 function contractTableState(connection) {
   const columns = connection.prepare("PRAGMA table_info('contracts')").all();
   if (!columns.length) return 'missing';
-  return columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalContracts(connection) {
   const state = contractTableState(connection);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error('合同表尚未初始化。');
 }
 
@@ -151,6 +152,15 @@ function checkStrings(obj, names, label) { for (const name of names) checkScalar
 function checkBoolean(obj, names, label) { for (const name of names) checkScalar(obj[name], 'boolean', `${label}.${name}`); }
 function checkNumbers(obj, names, label) { for (const name of names) checkScalar(obj[name], 'number', `${label}.${name}`); }
 
+function checkIdentities(entries, label) {
+  const seen = new Set();
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim()) throw new Error(`${label}缺少稳定 ID。`);
+    if (seen.has(entry.id)) throw new Error(`${label}的 ID 重复。`);
+    seen.add(entry.id);
+  }
+}
+
 function validateAttachment(att, label) {
   checkObject(att, attachmentAllowed, label);
   checkStrings(att, ['id', 'name', 'category', 'path', 'addedAt'], label);
@@ -163,7 +173,7 @@ function validateModuleTree(modules, contractId) {
     checkObject(module, moduleAllowed, `合同 ${contractId} 功能模块`);
     if (typeof module.id !== 'string' || !module.id) throw new Error(`合同 ${contractId} 存在缺少 ID 的功能模块。`);
     if (byId.has(module.id)) throw new Error(`合同 ${contractId} 的功能模块 ${module.id} 重号，无法安全保存。`);
-    if (module.contractId !== undefined && module.contractId !== '' && module.contractId !== contractId) {
+    if (module.contractId !== contractId) {
       throw new Error(`功能模块 ${module.id} 的合同归属不一致。`);
     }
     checkStrings(module, ['contractId', 'code', 'codeSource', 'name', 'scope', 'description'], `功能模块 ${module.id}`);
@@ -203,6 +213,7 @@ function validateContract(contract, id) {
   checkNumbers(contract, ['totalAmount', 'paidAmount'], `合同 ${id}`);
   const modules = list(contract.modules, `合同 ${id} 的功能模块`);
   validateModuleTree(modules, id);
+  for (const key of ['clauses', 'teams', 'attachments', 'installments']) checkIdentities(list(contract[key], key), `合同 ${id} 的 ${key}`);
   for (const clause of list(contract.clauses, `合同 ${id} 的条款`)) {
     checkObject(clause, clauseAllowed, `合同 ${id} 条款`);
     checkStrings(clause, ['no', 'title'], `合同 ${id} 条款`);
@@ -220,21 +231,24 @@ function validateContract(contract, id) {
     checkStrings(installment, ['id', 'name', 'teamName', 'status'], label);
     if (!Object.hasOwn(installment, 'amount')) throw new Error(`${label}缺少金额，无法安全保存。`);
     checkScalar(installment.amount, 'number', `${label}.amount`, true);
+    for (const key of ['conditions', 'applyMaterials', 'extraMaterials', 'attachments', 'payments']) {
+      checkIdentities(list(installment[key], key), `${label}的 ${key}`);
+    }
     for (const c of list(installment.conditions, `${label}条件`)) {
-      checkObject(c, new Set(['text', 'met']), `${label}条件`);
+      checkObject(c, new Set(['id', 'text', 'met']), `${label}条件`);
       checkStrings(c, ['text'], label);
       checkBoolean(c, ['met'], label);
     }
     for (const key of ['applyMaterials', 'extraMaterials']) {
       for (const m of list(installment[key], `${label}材料`)) {
-        checkObject(m, new Set(['name', 'ready']), `${label}材料`);
+        checkObject(m, new Set(['id', 'name', 'ready']), `${label}材料`);
         checkStrings(m, ['name'], label);
         checkBoolean(m, ['ready'], label);
       }
     }
     for (const att of list(installment.attachments, `${label}附件`)) validateAttachment(att, `${label}附件`);
     for (const pay of list(installment.payments, `${label}流水`)) {
-      checkObject(pay, new Set(['date', 'amount', 'channel', 'note']), `${label}流水`);
+      checkObject(pay, new Set(['id', 'date', 'amount', 'channel', 'note']), `${label}流水`);
       checkStrings(pay, ['date', 'channel', 'note'], label);
       checkNumbers(pay, ['amount'], label);
     }
@@ -263,7 +277,7 @@ function canonicalContract(contract) {
   const result = { id: contract.id, ...fromScalars(projectScalars(contract, mainFields), mainFields) };
   result.modules = list(contract.modules, '功能模块').map((module) => ({
     id: module.id,
-    contractId: module.contractId || contract.id,
+    contractId: module.contractId,
     parentId: module.parentId ?? null,
     code: module.code ?? '',
     name: module.name ?? '',
@@ -271,7 +285,7 @@ function canonicalContract(contract) {
     ...fromScalars(projectScalars(module, moduleFields), moduleFields),
   }));
   result.clauses = list(contract.clauses, '条款').map((clause) => ({
-    ...fromScalars(projectScalars(clause, { no: 'clause_no', title: 'title' }), { no: 'clause_no', title: 'title' }),
+    ...fromScalars(projectScalars(clause, { id: 'clause_id', no: 'clause_no', title: 'title' }), { id: 'clause_id', no: 'clause_no', title: 'title' }),
     linkedItemIds: list(clause.linkedItemIds, '条款事项').slice(),
   }));
   const teams = list(contract.teams, '团队').map((team) => ({
@@ -286,13 +300,13 @@ function canonicalContract(contract) {
       ...fromScalars(projectScalars(installment, { id: 'installment_id', name: 'name', teamName: 'team_name', status: 'status' }), { id: 'installment_id', name: 'name', teamName: 'team_name', status: 'status' }),
       amount: installment.amount,
     };
-    entry.conditions = list(installment.conditions, '付款条件').map((condition) => fromScalars(projectScalars(condition, { text: 'text', met: 'met' }), { text: 'text', met: 'met' }, ['met']));
-    entry.applyMaterials = list(installment.applyMaterials, '付款申请材料').map((material) => fromScalars(projectScalars(material, { name: 'name', ready: 'ready' }), { name: 'name', ready: 'ready' }, ['ready']));
-    const extra = list(installment.extraMaterials, '额外材料').map((material) => fromScalars(projectScalars(material, { name: 'name', ready: 'ready' }), { name: 'name', ready: 'ready' }, ['ready']));
+    entry.conditions = list(installment.conditions, '付款条件').map((condition) => fromScalars(projectScalars(condition, { id: 'condition_id', text: 'text', met: 'met' }), { id: 'condition_id', text: 'text', met: 'met' }, ['met']));
+    entry.applyMaterials = list(installment.applyMaterials, '付款申请材料').map((material) => fromScalars(projectScalars(material, { id: 'material_id', name: 'name', ready: 'ready' }), { id: 'material_id', name: 'name', ready: 'ready' }, ['ready']));
+    const extra = list(installment.extraMaterials, '额外材料').map((material) => fromScalars(projectScalars(material, { id: 'material_id', name: 'name', ready: 'ready' }), { id: 'material_id', name: 'name', ready: 'ready' }, ['ready']));
     if (extra.length) entry.extraMaterials = extra;
     const batchAttachments = list(installment.attachments, '批次附件').map((att) => fromScalars(projectScalars(att, attachmentFields), attachmentFields, ['verified']));
     if (batchAttachments.length) entry.attachments = batchAttachments;
-    entry.payments = list(installment.payments, '收付款流水').map((payment) => fromScalars(projectScalars(payment, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }), { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
+    entry.payments = list(installment.payments, '收付款流水').map((payment) => fromScalars(projectScalars(payment, { id: 'payment_id', date: 'date', amount: 'amount', channel: 'channel', note: 'note' }), { id: 'payment_id', date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
     return entry;
   });
   return result;
@@ -313,7 +327,7 @@ function contractRows(contract, sortOrder) {
     ...projectScalars(module, moduleFields),
   }));
   list(contract.clauses, '条款').forEach((clause, position) => {
-    grouped.contract_clauses.push({ contract_id: id, position, ...projectScalars(clause, { no: 'clause_no', title: 'title' }) });
+    grouped.contract_clauses.push({ contract_id: id, position, ...projectScalars(clause, { id: 'clause_id', no: 'clause_no', title: 'title' }) });
     list(clause.linkedItemIds, '条款事项').forEach((item, index) => grouped.contract_clause_items.push({ contract_id: id, clause_position: position, position: index, item_id: item }));
   });
   list(contract.teams, '团队').forEach((team, position) => {
@@ -323,12 +337,12 @@ function contractRows(contract, sortOrder) {
   list(contract.attachments, '合同附件').forEach((att, position) => grouped.contract_attachments.push({ contract_id: id, position, ...projectScalars(att, attachmentFields) }));
   list(contract.installments, '付款批次').forEach((ins, position) => {
     grouped.contract_installments.push({ contract_id: id, position, ...projectScalars(ins, { id: 'installment_id', name: 'name', teamName: 'team_name', amount: 'amount', status: 'status' }) });
-    list(ins.conditions, '付款条件').forEach((entry, index) => grouped.installment_conditions.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { text: 'text', met: 'met' }) }));
+    list(ins.conditions, '付款条件').forEach((entry, index) => grouped.installment_conditions.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { id: 'condition_id', text: 'text', met: 'met' }) }));
     for (const [key, kind] of [['applyMaterials', 'apply'], ['extraMaterials', 'extra']]) {
-      list(ins[key], '付款材料').forEach((entry, index) => grouped.installment_materials.push({ contract_id: id, installment_position: position, kind, position: index, ...projectScalars(entry, { name: 'name', ready: 'ready' }) }));
+      list(ins[key], '付款材料').forEach((entry, index) => grouped.installment_materials.push({ contract_id: id, installment_position: position, kind, position: index, ...projectScalars(entry, { id: 'material_id', name: 'name', ready: 'ready' }) }));
     }
     list(ins.attachments, '批次附件').forEach((entry, index) => grouped.installment_attachments.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, attachmentFields) }));
-    list(ins.payments, '流水').forEach((entry, index) => grouped.installment_payments.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }) }));
+    list(ins.payments, '流水').forEach((entry, index) => grouped.installment_payments.push({ contract_id: id, installment_position: position, position: index, ...projectScalars(entry, { id: 'payment_id', date: 'date', amount: 'amount', channel: 'channel', note: 'note' }) }));
   });
   return grouped;
 }
@@ -369,7 +383,7 @@ function decodeContracts(rows) {
       ...fromScalars(module, moduleFields),
     }));
     contract.clauses = clauses(id).map((clause) => ({
-      ...fromScalars(clause, { no: 'clause_no', title: 'title' }),
+      ...fromScalars(clause, { id: 'clause_id', no: 'clause_no', title: 'title' }),
       linkedItemIds: clauseItems(id, clause.position).map((item) => item.item_id),
     }));
     const teamRows = teams(id).map((team) => ({
@@ -385,13 +399,13 @@ function decodeContracts(rows) {
         ...fromScalars(ins, { id: 'installment_id', name: 'name', teamName: 'team_name', status: 'status' }),
         amount: ins.amount,
       };
-      entry.conditions = conditions(id, ip).map((c) => fromScalars(c, { text: 'text', met: 'met' }, ['met']));
-      entry.applyMaterials = materials(id, ip, 'apply').map((m) => fromScalars(m, { name: 'name', ready: 'ready' }, ['ready']));
-      const extra = materials(id, ip, 'extra').map((m) => fromScalars(m, { name: 'name', ready: 'ready' }, ['ready']));
+      entry.conditions = conditions(id, ip).map((c) => fromScalars(c, { id: 'condition_id', text: 'text', met: 'met' }, ['met']));
+      entry.applyMaterials = materials(id, ip, 'apply').map((m) => fromScalars(m, { id: 'material_id', name: 'name', ready: 'ready' }, ['ready']));
+      const extra = materials(id, ip, 'extra').map((m) => fromScalars(m, { id: 'material_id', name: 'name', ready: 'ready' }, ['ready']));
       if (extra.length) entry.extraMaterials = extra;
       const attachments = batchAtts(id, ip).map((e) => fromScalars(e, attachmentFields, ['verified']));
       if (attachments.length) entry.attachments = attachments;
-      entry.payments = payments(id, ip).map((pay) => fromScalars(pay, { date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
+      entry.payments = payments(id, ip).map((pay) => fromScalars(pay, { id: 'payment_id', date: 'date', amount: 'amount', channel: 'channel', note: 'note' }));
       return entry;
     });
     return contract;
@@ -401,7 +415,6 @@ function decodeContracts(rows) {
 function readContracts(connection) {
   const state = contractTableState(connection);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   const db = drizzleNodeSqlite(connection);
   const rows = Object.fromEntries(definitions.map(({ name, table }) => [name, db.select().from(table).all()]));
   return decodeContracts(rows);
@@ -467,6 +480,17 @@ function upsertContract(connection, contract, sortOrder, options = {}) {
     const effectiveSort = currentMain.length && !options.updateSortOrder ? currentMain[0].sort_order : sortOrder;
     const desired = contractRows(input, effectiveSort);
     insertOrUpdate(db, main, currentMain, desired.contracts);
+    // Positional rows can move while their identities remain fixed. Stage IDs
+    // inside this transaction before reordering, avoiding transient collisions.
+    for (const spec of childIdentities.filter((entry) => entry.table.startsWith('contract_') || entry.table.startsWith('installment_'))) {
+      const definition = byName[spec.table];
+      const existing = existingRows(db, definition, id);
+      const wanted = desired[spec.table];
+      const previous = new Map(existing.map((row) => [keyOf(definition, row), row[spec.id]]));
+      if (!wanted.some((row) => previous.has(keyOf(definition, row)) && previous.get(keyOf(definition, row)) !== row[spec.id])) continue;
+      const stage = connection.prepare(`UPDATE ${spec.table} SET ${spec.id}=? WHERE rowid=?`);
+      for (const row of connection.prepare(`SELECT rowid FROM ${spec.table} WHERE contract_id=?`).all(id)) stage.run(`STAGE-${randomUUID()}`, row.rowid);
+    }
     const before = Object.fromEntries(ownedTables.map((definition) => [definition.name, existingRows(db, definition, id)]));
     for (const definition of [...ownedTables].reverse()) deleteMissing(db, definition, before[definition.name], desired[definition.name]);
     for (const definition of ownedTables) insertOrUpdate(db, definition, before[definition.name], desired[definition.name]);

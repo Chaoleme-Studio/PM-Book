@@ -3,16 +3,17 @@ import { computed, ref, watch } from 'vue';
 import { Check, Pencil, Trash2, X } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import MentionEditor from '@/components/MentionEditor.vue';
+import { displayMentionText } from '@/utils/mentions';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
-import { getWeekRange, isDateInWeek } from '@/utils/week';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { getWeekRange, isDateInWeek } from '@core/week';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { meetingOccurrences, resolveMeetingWorklog } from '@core/meetingSchedule';
 import {
   findContractAndModule,
   flattenHierarchyTree,
   resolveItemAttribution,
   resolveWorklogAttribution,
-} from '@/utils/hierarchyRollup';
+} from '@core/hierarchyRollup';
 import type {
   Contract,
   ContractScope,
@@ -620,7 +621,7 @@ function startEdit(wl: Worklog): void {
 
   if (wl.attributionMode === 'unassigned') {
     editModuleSelection.value = '__UNASSIGNED__';
-  } else if (wl.attributionMode === 'inherit' || wl.attributionMode === null) {
+  } else if (wl.attributionMode !== 'custom') {
     editModuleSelection.value = '__INHERIT__';
   } else if (wl.contractModuleId) {
     editModuleSelection.value = wl.contractModuleId;
@@ -688,9 +689,9 @@ function saveEdit(worklogId: string): void {
     nextModuleId = editModuleSelection.value;
   }
 
-  // Keep older attribution fields untouched unless the associated object or
-  // the module selection changed. A scope-only edit must not rewrite them.
-  const preserveHistoricalAttribution = Boolean(
+  // Preserve the current attribution while editing unrelated fields.
+  // A scope-only edit must not rewrite the selected contract or module.
+  const preserveAttribution = Boolean(
     existing && editAttributionBaseline?.id === worklogId &&
     editItemId.value === editAttributionBaseline.itemId && editMeetingId.value === editAttributionBaseline.meetingId &&
     editModuleSelection.value === editAttributionBaseline.module
@@ -704,7 +705,7 @@ function saveEdit(worklogId: string): void {
     meetingId: editMeetingId.value,
     ...(editMeetingOccurrenceDate.value !== (existing?.meetingOccurrenceDate ?? '') ? { meetingOccurrenceDate: editMeetingOccurrenceDate.value } : {}),
     ...(editRecurringOccurrenceDate.value !== (existing?.recurringOccurrenceDate ?? '') ? { recurringOccurrenceDate: editRecurringOccurrenceDate.value } : {}),
-    ...(!preserveHistoricalAttribution ? {
+    ...(!preserveAttribution ? {
       attributionMode,
       contractId: nextContractId,
       contractModuleId: nextModuleId,
@@ -1215,7 +1216,7 @@ function removeWorklog(wl: Worklog): void {
                       >
                         {{ entryTypeBadge(wl.entryType)!.label }}
                       </span>
-                      <span>{{ wl.note }}</span>
+                      <span>{{ displayMentionText(wl.note, store.people) }}</span>
                     </div>
                   </td>
                   <td class="mono tabular col-nowrap">

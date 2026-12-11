@@ -50,7 +50,7 @@ const relationDefs = {
   linkedItemIds: { name: 'work_item_links', fields: { value: 'linked_item_id' }, simple: true },
   fileIds: { name: 'work_item_files', fields: { value: 'file_id' }, simple: true },
   assignments: { name: 'work_item_assignments', fields: { id: 'assignment_id', personId: 'person_id', task: 'task', status: 'status', dueDate: 'due_date', updatedAt: 'updated_at' } },
-  sources: { name: 'work_item_sources', fields: { type: 'type', refId: 'ref_id', label: 'label', quote: 'quote' } },
+  sources: { name: 'work_item_sources', fields: { id: 'source_id', type: 'type', refId: 'ref_id', label: 'label', quote: 'quote' } },
   actions: { name: 'work_item_actions', fields: { id: 'action_id', title: 'title', ownerId: 'owner_id', done: 'done' }, booleans: ['done'] },
   activities: { name: 'work_item_activities', fields: { id: 'activity_id', date: 'date', actor: 'actor', kind: 'kind', text: 'text', worklogId: 'worklog_id', recurringOccurrenceDate: 'recurring_occurrence_date' }, nested: ['attachmentFileIds', 'mentions'] },
   recurringCompletions: { name: 'work_item_recurring_completions', fields: { id: 'completion_id', occurrenceDate: 'occurrence_date', completedAt: 'completed_at', note: 'note' } },
@@ -123,17 +123,37 @@ CREATE INDEX idx_work_item_activity_date ON work_item_activities(item_id,date);
 CREATE INDEX idx_work_item_activity_worklog ON work_item_activities(worklog_id);
 CREATE INDEX idx_work_item_file ON work_item_files(file_id,item_id);`;
 
-const workItemsCreateDDL = `${itemDDL};${relationDDL('work_items')}${indexesDDL}`;
+const workItemTypeGuardsDDL = `
+CREATE TRIGGER IF NOT EXISTS work_items_type_insert_guard
+BEFORE INSERT ON work_items
+WHEN NEW.type IS NULL OR NEW.type NOT IN ('需求','任务')
+BEGIN SELECT RAISE(ABORT, '事项类型只支持需求或任务'); END;
+CREATE TRIGGER IF NOT EXISTS work_items_type_update_guard
+BEFORE UPDATE OF type ON work_items
+WHEN NEW.type IS NULL OR NEW.type NOT IN ('需求','任务')
+BEGIN SELECT RAISE(ABORT, '事项类型只支持需求或任务'); END;`;
+
+const activityIdentityDDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS uidx_work_item_activity_identity ON work_item_activities(item_id,activity_id);
+CREATE TRIGGER IF NOT EXISTS work_item_activity_id_insert_guard
+BEFORE INSERT ON work_item_activities
+WHEN NEW.activity_id IS NULL OR length(trim(NEW.activity_id)) = 0
+BEGIN SELECT RAISE(ABORT, '推进记录缺少稳定 ID'); END;
+CREATE TRIGGER IF NOT EXISTS work_item_activity_id_update_guard
+BEFORE UPDATE OF activity_id ON work_item_activities
+WHEN NEW.activity_id IS NULL OR length(trim(NEW.activity_id)) = 0
+BEGIN SELECT RAISE(ABORT, '推进记录缺少稳定 ID'); END;`;
+
+const workItemsCreateDDL = `${itemDDL};${relationDDL('work_items')}${indexesDDL}${workItemTypeGuardsDDL}${activityIdentityDDL}`;
 
 function workItemsTableState(db) {
   const columns = db.prepare("PRAGMA table_info('work_items')").all();
   if (!columns.length) return 'missing';
-  return columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalWorkItems(db) {
   const state = workItemsTableState(db);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error('事项表尚未初始化。');
 }
 
@@ -164,7 +184,7 @@ function validateItem(item, id) {
   checkKnown(item, allowed, label);
   if (typeof id !== 'string' || !id || item.id !== id) throw new Error('事项 ID 缺失或与数据库主键不一致。');
   for (const key of textFields) checkOptionalString(item, key, label, ['parentId', 'dueDate', 'attributionMode', 'contractScope'].includes(key));
-  if (item.type !== undefined && item.type !== '需求' && item.type !== '任务') throw new Error(`${label} 的类型只支持需求或任务。`);
+  if (item.type !== '需求' && item.type !== '任务') throw new Error(`${label} 的类型只支持需求或任务。`);
   for (const key of booleanFields) checkOptionalBoolean(item, key, label);
   for (const key of numberFields) {
     if (item[key] !== undefined && item[key] !== null && (typeof item[key] !== 'number' || !Number.isFinite(item[key]))) {
@@ -184,6 +204,7 @@ function validateItem(item, id) {
   }
   for (const [key, definition] of Object.entries(relationDefs)) {
     const entries = normalizeCollection(item[key], `${label} 的 ${key}`);
+    const childIds = new Set();
     for (const [index, entry] of entries.entries()) {
       const childLabel = `${label} 的 ${key}[${index}]`;
       if (definition.simple) {
@@ -191,6 +212,13 @@ function validateItem(item, id) {
       } else {
         const keys = new Set([...Object.keys(definition.fields), ...(definition.nested || [])]);
         checkKnown(entry, keys, childLabel);
+        if (['sources', 'actions', 'assignments', 'activities', 'recurringCompletions'].includes(key)) {
+          if (typeof entry.id !== 'string' || !entry.id.trim()) throw new Error(`${childLabel} 缺少稳定 ID。`);
+          const identity = key === 'recurringCompletions' ? entry.occurrenceDate : entry.id;
+          if (typeof identity !== 'string' || !identity.trim()) throw new Error(`${childLabel} 缺少有效身份。`);
+          if (childIds.has(identity)) throw new Error(`${childLabel} 的身份重复。`);
+          childIds.add(identity);
+        }
         for (const childKey of Object.keys(definition.fields)) {
           if (definition.booleans?.includes(childKey)) checkOptionalBoolean(entry, childKey, childLabel);
           else checkOptionalString(entry, childKey, childLabel);
@@ -334,7 +362,6 @@ function readFromTables(db, mainTable, onlyItemId, projectId) {
 function readWorkItems(db) {
   const state = workItemsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   return readFromTables(db, items);
 }
 
@@ -342,7 +369,6 @@ function readWorkItems(db) {
 function queryWorkItems(db, filters = {}) {
   const state = workItemsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (filters.project) {
     const orphan = db.prepare(`SELECT r.item_id FROM work_item_related_projects r
       WHERE r.project_id = ? AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id = r.item_id) LIMIT 1`).get(filters.project);
@@ -412,6 +438,8 @@ function deleteWorkItem(db, id) {
 module.exports = {
   workItemsTable: items,
   workItemsCreateDDL,
+  workItemTypeGuardsDDL,
+  activityIdentityDDL,
   workItemsTableState,
   readWorkItems,
   queryWorkItems,

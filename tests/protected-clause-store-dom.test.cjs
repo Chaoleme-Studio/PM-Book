@@ -79,7 +79,7 @@ test('clause conflict retry preserves unrelated external clause changes and cont
       const ct=next.contracts.find((entry)=>entry.id==='CT-001');
       ct.clauses.find((entry)=>entry.no===firstNo).title='外部同条款标题';
       ct.clauses.find((entry)=>entry.no===secondNo).title='外部其他条款标题';
-      ct.clauses.push({no:'新增条款99',title:'外部新增条款',linkedItemIds:[]});
+      ct.clauses.push({id:'CLAUSE-external',no:'新增条款99',title:'外部新增条款',linkedItemIds:[]});
       ct.vendor='外部供应商';
       saveWorkspaceSafe(external,next,{baseRevision:base.revision,baseSnapshot:base,expectedWorkspaceUid:base.workspaceUid});
     } finally {external.close();}

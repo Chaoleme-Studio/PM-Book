@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-vue-next';
+import { createChildId } from '@core/activityId';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import { usePmBookStore } from '@/stores/pmbook';
@@ -246,13 +247,6 @@ function cancelChapterForm(): void {
   });
 }
 
-function nextChapterId(existing: MeetingChapter[]): string {
-  let n = existing.length + 1;
-  const used = new Set(existing.map((ch) => ch.id));
-  while (used.has(`CH-${n}`)) n += 1;
-  return `CH-${n}`;
-}
-
 async function saveChapterDraft(overwriteConflict = false): Promise<void> {
   const mtg = store.meetings.find((entry) => entry.id === props.meeting.id);
   if (!mtg) return;
@@ -312,7 +306,7 @@ async function saveChapterDraft(overwriteConflict = false): Promise<void> {
     }
     nextChapters = existing.map((chapter) => chapter.id === targetId ? updated : chapter);
   } else {
-    nextChapters = [...existing, { id: nextChapterId(existing), title, ...(timestamp ? { timestamp } : {}), summary }];
+    nextChapters = [...existing, { id: createChildId('CH'), title, ...(timestamp ? { timestamp } : {}), summary }];
   }
 
   store.updateMeeting(meetingId, { chapters: nextChapters });

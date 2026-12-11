@@ -1,8 +1,8 @@
 import type { Ref } from 'vue';
 import type { FreeNote, NotificationLevel, Person, Project, ReportSnapshot, ReportSnapshotEntry, ReportSnapshotReferences, Worklog } from '@/types/pmbook';
-import { getWeekRange } from '@/utils/week';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { reportKindLabels, reportTextToHtml, type ReportKind } from '@/utils/reports';
+import { getWeekRange } from '@core/week';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { deriveReportSourceProject, reportKindLabels, reportTextToHtml, type ReportKind } from '@core/reports';
 
 type SnapshotOverride = {
   markdown?: string;
@@ -124,6 +124,7 @@ export function createReportActions(deps: Dependencies) {
       markdown: override?.markdown || defaultMd,
       entries,
       referenceIds,
+      reportSourceProjectId: deriveReportSourceProject({ entries, referenceIds }),
     });
     persist();
     pushToast(`已冻结 ${week.label} 完整周报快照（${sumH.toFixed(1)}h）`, 'success');
@@ -184,6 +185,7 @@ export function createReportActions(deps: Dependencies) {
       markdown: override?.markdown || defaultMd,
       entries,
       referenceIds,
+      reportSourceProjectId: deriveReportSourceProject({ entries, referenceIds }),
     };
     reportSnapshots.value.unshift(snap);
     persist();
@@ -194,7 +196,7 @@ export function createReportActions(deps: Dependencies) {
   function createReport(input: {
     kind?: ReportKind; title?: string; projectId?: string; contentText?: string; contentHtml?: string;
     preserveSourceProject?: boolean;
-    source?: Pick<ReportSnapshot, 'markdown' | 'entries' | 'referenceIds' | 'totalHours' | 'totalDays' | 'hoursPerDay' | 'summary' | 'period'>;
+    source?: Pick<ReportSnapshot, 'markdown' | 'entries' | 'referenceIds' | 'reportSourceProjectId' | 'totalHours' | 'totalDays' | 'hoursPerDay' | 'summary' | 'period'>;
   } = {}): ReportSnapshot | null {
     if (!ensureWorkspaceWritable()) return null;
     const kind = input.kind ?? 'weekly';
@@ -213,7 +215,9 @@ export function createReportActions(deps: Dependencies) {
       ...(input.source?.hoursPerDay ? { hoursPerDay: input.source.hoursPerDay } : {}),
       reportKind: kind,
       reportTitle: title,
-      ...(input.preserveSourceProject ? {} : { reportProjectId: input.projectId ?? '' }),
+      ...(input.preserveSourceProject
+        ? { reportSourceProjectId: input.source?.reportSourceProjectId ?? deriveReportSourceProject(input.source ?? {}) }
+        : { reportProjectId: input.projectId ?? '' }),
       reportTags: [],
       reportContentHtml: input.contentHtml ?? reportTextToHtml(input.contentText ?? ''),
       reportPinned: false,

@@ -86,7 +86,7 @@ test('CLI preserves explicit opt-out across target changes, while legacy unbound
 });
 
 test('future and planned worklogs never mask staleness, while cross-day advances effective progress for actual worklogs', async () => {
-  const { getEffectiveLastMovedAt, getEffectiveStaleDays } = await import('../src/utils/itemActivity.ts');
+  const { getEffectiveLastMovedAt, getEffectiveStaleDays } = await import('../packages/core/src/itemActivity.ts');
 
   withWorkspace(({ run, read, change }) => {
     const project = run('projects', 'create', '--name', '未来工时测试').project;
@@ -131,7 +131,7 @@ test('frozen report snapshots preserve frozen project/person names and remap str
     configFile: false,
     cacheDir: path.join(tempDir, 'vite-cache'),
     server: { middlewareMode: true },
-    resolve: { alias: { '@': path.join(root, 'src') } },
+    resolve: { alias: { '@': path.join(root, 'src'), '@core': path.join(root, 'packages/core/src') } },
     logLevel: 'silent',
   });
   const saved = new Map();

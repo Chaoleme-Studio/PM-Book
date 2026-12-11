@@ -1,10 +1,13 @@
 'use strict';
 
 const { isDeepStrictEqual } = require('node:util');
+const fs = require('node:fs');
+const path = require('node:path');
 const { asc, eq, or, sql } = require('drizzle-orm');
 const { integer, real, sqliteTable, text } = require('drizzle-orm/sqlite-core');
 const { zeroDefaultInteger } = require('./column-defaults.cjs');
 const { drizzleNodeSqlite } = require('./node-sqlite-driver.cjs');
+const { findProjectDirectoryConflict } = require('../../core/src/projectDirectories.ts');
 
 const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -82,12 +85,11 @@ const allowedMember = new Set(['personId', 'role', 'since']);
 function projectsTableState(db) {
   const columns = db.prepare("PRAGMA table_info('projects')").all();
   if (!columns.length) return 'missing';
-  return columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalProjects(db) {
   const state = projectsTableState(db);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error('项目表尚未初始化。');
 }
 
@@ -114,12 +116,15 @@ function validateProject(project, id) {
     if (project[key] !== undefined && typeof project[key] !== 'boolean') throw new Error(`项目 ${id} 的 ${key} 不是布尔值。`);
   }
   if (project.members !== undefined && !Array.isArray(project.members)) throw new Error(`项目 ${id} 的成员列表无效。`);
+  const memberIds = new Set();
   for (const member of project.members || []) {
     if (!member || typeof member !== 'object' || Array.isArray(member)) throw new Error(`项目 ${id} 的成员不是对象。`);
     for (const key of Object.keys(member)) {
       if (!allowedMember.has(key) && member[key] !== undefined) throw new Error(`项目 ${id} 的成员包含尚未映射的字段 ${key}。`);
     }
     if (typeof member.personId !== 'string' || !member.personId) throw new Error(`项目 ${id} 的成员缺少人员 ID。`);
+    if (memberIds.has(member.personId)) throw new Error(`项目 ${id} 的成员身份重复。`);
+    memberIds.add(member.personId);
     for (const key of ['role', 'since']) {
       if (member[key] !== undefined && typeof member[key] !== 'string') throw new Error(`项目 ${id} 的成员 ${key} 不是字符串。`);
     }
@@ -145,7 +150,6 @@ function projectToRow(project, sortOrder) {
 function readProjects(connection) {
   const state = projectsTableState(connection);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   const db = drizzleNodeSqlite(connection);
   const rows = db.select().from(projects).orderBy(asc(projects.sortOrder)).all();
   const members = db.select().from(projectMembers).orderBy(asc(projectMembers.projectId), asc(projectMembers.position)).all();
@@ -182,6 +186,23 @@ function withProjectTransaction(connection, callback) {
   }
 }
 
+function canonicalProjectPath(raw) {
+  if (!raw || !raw.trim()) return '';
+  // A path from another platform cannot be resolved against this machine.
+  if (process.platform !== 'win32' && /^[A-Za-z]:[\\/]/.test(raw)) return raw;
+  const resolved = path.resolve(raw);
+  let ancestor = resolved;
+  const suffix = [];
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    suffix.unshift(path.basename(ancestor));
+    ancestor = parent;
+  }
+  try { ancestor = fs.realpathSync(ancestor); } catch { /* keep the resolved lexical path */ }
+  return path.join(ancestor, ...suffix);
+}
+
 function upsertProject(connection, project, sortOrder, options = {}) {
   assertRelationalProjects(connection);
   const input = project;
@@ -190,6 +211,15 @@ function upsertProject(connection, project, sortOrder, options = {}) {
   const row = projectToRow(input, sortOrder);
   return withProjectTransaction(connection, () => {
     const db = drizzleNodeSqlite(connection);
+    const current = connection.prepare('SELECT root_path FROM projects WHERE id=?').get(id);
+    const nextRoot = input.rootPath || '';
+    if (nextRoot.trim() && (!current || (current.root_path || '') !== nextRoot)) {
+      const otherProjects = connection.prepare("SELECT id,name,root_path AS rootPath FROM projects WHERE id<>? AND root_path IS NOT NULL AND trim(root_path)<>''")
+        .all(id).map((entry) => ({ ...entry, rootPath: canonicalProjectPath(entry.rootPath) }));
+      const conflict = findProjectDirectoryConflict(canonicalProjectPath(nextRoot), otherProjects, id,
+        process.platform === 'win32' || process.platform === 'darwin');
+      if (conflict) throw new Error(`目录与项目「${conflict.name}」的目录重叠，请选择独立文件夹。`);
+    }
     const updates = { ...row };
     delete updates.id;
     if (!options.updateSortOrder) delete updates.sortOrder;

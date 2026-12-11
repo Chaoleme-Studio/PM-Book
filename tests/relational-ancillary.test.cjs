@@ -45,10 +45,10 @@ test('project assignment preserves missing vs explicit empty vs explicit null; r
   try {
     db.exec(ancillaryCreateDDL.report_snapshots);
     const base = data().report_snapshots;
-    const missing = { ...base, id: 'R-missing' };
+    const missing = { ...base, id: 'R-missing', reportSourceProjectId: 'P-old' };
     delete missing.reportProjectId;
     const cleared = { ...base, id: 'R-cleared', reportProjectId: '' };
-    const nullExplicit = { ...base, id: 'R-null', reportProjectId: null };
+    const nullExplicit = { ...base, id: 'R-null', reportProjectId: null, reportSourceProjectId: 'P-old' };
     const inputs = [missing, cleared, nullExplicit];
     inputs.forEach((r, i) => upsertAncillary(db, 'report_snapshots', r, i));
     const result = readAncillary(db, 'report_snapshots');
@@ -68,7 +68,7 @@ test('project assignment preserves missing vs explicit empty vs explicit null; r
   }
 });
 
-test('unknown fields, mismatched IDs and legacy payload tables are rejected cleanly', () => {
+test('unknown fields and mismatched IDs are rejected cleanly', () => {
   const db = new DatabaseSync(':memory:');
   try {
     relationalTables(db);
@@ -80,16 +80,6 @@ test('unknown fields, mismatched IDs and legacy payload tables are rejected clea
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    for (const name of names) legacy.exec(`CREATE TABLE ${name}(id TEXT PRIMARY KEY,sort_order INTEGER NOT NULL,payload TEXT NOT NULL)`);
-    for (const name of names) {
-      assert.equal(ancillaryTableState(legacy, name), 'legacy');
-      assert.throws(() => readAncillary(legacy, name), /payload/);
-    }
-  } finally {
-    legacy.close();
-  }
 });
 
 test('row update and delete affect only owning relation; failed tag insert rolls all changes back', () => {

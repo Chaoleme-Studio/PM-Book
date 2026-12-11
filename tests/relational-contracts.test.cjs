@@ -29,20 +29,20 @@ function fixture(id = 'CT-1') {
       { id: 'MOD-1', contractId: id, parentId: null, code: '01', codeSource: 'explicit', name: '商品', scope: 'in', description: '原始需求', sortOrder: 1 },
       { id: 'MOD-2', contractId: id, parentId: 'MOD-1', code: '01.02', name: '标准化', scope: 'out', sortOrder: 2 },
     ],
-    clauses: [{ no: '一', title: '条款', linkedItemIds: ['WI-1', 'WI-1', 'WI-2'] }],
+    clauses: [{ id: 'C-1', no: '一', title: '条款', linkedItemIds: ['WI-1', 'WI-1', 'WI-2'] }],
     teams: [{ id: 'T-1', name: '团队', leadId: 'U-1', memberIds: ['U-1', 'U-deleted', 'U-1'], scope: '范围' }],
     attachments: [{ id: 'A-1', name: '合同.pdf', category: '合同扫描件', path: '\\\\srv\\share\\合同.pdf', verified: false, addedAt: '2026-12-10' }],
     installments: [{
       id: 'I-1', name: '首付款', teamName: '团队', amount: null, status: '未填写',
-      conditions: [{ text: '验收', met: false }, { text: '签字', met: true }],
-      applyMaterials: [{ name: '申请单', ready: true }],
-      extraMaterials: [{ name: '材料', ready: false }],
+      conditions: [{ id: 'COND-1', text: '验收', met: false }, { id: 'COND-2', text: '签字', met: true }],
+      applyMaterials: [{ id: 'MAT-1', name: '申请单', ready: true }],
+      extraMaterials: [{ id: 'MAT-2', name: '材料', ready: false }],
       attachments: [
         { id: 'BA-1', name: '凭证', category: '其他材料', path: '/tmp/only-a-string', verified: true },
         { id: 'INV-1', name: '发票.pdf', category: '发票', path: '/tmp/invoice.pdf', verified: false },
         { id: 'REC-1', name: '回单.pdf', category: '银行回单', path: '/tmp/receipt.pdf', verified: true },
       ],
-      payments: [{ date: '2026-12-01', amount: 0.1, channel: '银行', note: '首期' }, { date: '2026-12-02', amount: 100.005, channel: '银行', note: '次期' }],
+      payments: [{ id: 'PAY-1', date: '2026-12-01', amount: 0.1, channel: '银行', note: '首期' }, { id: 'PAY-2', date: '2026-12-02', amount: 100.005, channel: '银行', note: '次期' }],
     }],
   };
 }
@@ -106,8 +106,6 @@ test('ambiguous modules, missing parents, cycles, unknown fields or legacy paylo
   const legacy = new DatabaseSync(':memory:');
   try {
     legacy.exec('CREATE TABLE contracts(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,direction TEXT NOT NULL,sort_order INTEGER NOT NULL,payload TEXT NOT NULL)');
-    assert.equal(contractTableState(legacy), 'legacy');
-    assert.throws(() => readContracts(legacy), /payload/);
     assert.throws(() => ensureWorkspaceSchema(legacy), /payload/);
   } finally {
     legacy.close();

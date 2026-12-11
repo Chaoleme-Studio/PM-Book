@@ -43,11 +43,11 @@ test('only an explicitly selected scope is frozen for new and unassigned worklog
   contracts[0].modules[0].scope = 'out';
   assert.equal(attr(custom).contractScope, 'out');
   assert.equal(attr(fixed).contractScope, 'in');
-  // Null and a missing mode remain different for old records.
   const other = { id: 'OTHER', scope: 'in' };
   contracts[0].modules.push(other);
-  assert.equal(attr({ contractId: 'C', contractModuleId: 'OTHER' }).contractModuleId, 'OTHER');
-  assert.equal(attr({ attributionMode: null, contractId: 'C', contractModuleId: 'OTHER' }).contractModuleId, 'M');
+  assert.throws(() => attr({ contractId: 'C', contractModuleId: 'OTHER' }), /缺少明确归属方式/);
+  assert.equal(attr({ attributionMode: 'custom', contractId: 'C', contractModuleId: 'OTHER' }).contractModuleId, 'OTHER');
+  assert.throws(() => attr({ attributionMode: null, contractId: 'C', contractModuleId: 'OTHER' }), /归属方式无效/);
 });
 
 test('cross-project automatic attribution follows actual project without changing explicit or unknown history', () => {

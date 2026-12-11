@@ -8,7 +8,7 @@ const store = usePmBookStore();
 const segments = computed(() => splitMentionText(props.text || '', store.people));
 </script>
 
-<template><span><span v-for="(part, index) in segments" :key="index" :class="{ 'mention-highlight': part.mentioned }" :title="part.display ? part.text : undefined">{{ part.display || part.text }}</span></span></template>
+<template><span><span v-for="(part, index) in segments" :key="index" :class="{ 'mention-highlight': part.mentioned }">{{ part.display || part.text }}</span></span></template>
 
 <style scoped>
 .mention-highlight { color: var(--accent); font-weight: 650; }

@@ -68,12 +68,11 @@ CREATE INDEX IF NOT EXISTS idx_person_tags_value ON person_tags(value)`;
 function peopleTableState(db) {
   const cols = db.prepare("PRAGMA table_info('people')").all();
   if (!cols.length) return 'missing';
-  return cols.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalPeople(db) {
   const state = peopleTableState(db);
-  if (state === 'legacy') throw new Error('不支持旧版 payload 格式数据库，请清空或新建数据库。');
   if (state === 'missing') throw new Error('人员表尚未初始化。');
 }
 
@@ -118,7 +117,6 @@ function toRow(person, sortOrder) {
 function readPeople(connection) {
   const state = peopleTableState(connection);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('不支持旧版 payload 格式数据库，请清空或新建数据库。');
   const db = drizzleNodeSqlite(connection);
   const rows = db.select().from(people).orderBy(asc(people.sortOrder)).all();
   const tags = db.select().from(personTags).orderBy(asc(personTags.personId), asc(personTags.tagOrder)).all();

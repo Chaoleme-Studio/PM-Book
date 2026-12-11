@@ -69,7 +69,7 @@ test('contract XLSX preserves literal text, codes and arbitrary-depth hierarchy 
   try {
     const { exportContractModulesXlsx, contractModuleWorkbookRows } = await server.ssrLoadModule('/src/utils/contractModulesXlsx.ts');
     const { parseXlsxBufferToRows } = await server.ssrLoadModule('/src/utils/xlsxParser.ts');
-    const { parseContractModuleRows } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
+    const { parseContractModuleRows } = await server.ssrLoadModule('/packages/core/src/hierarchyRollup.ts');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     setActivePinia(createPinia());
     store = usePmBookStore();

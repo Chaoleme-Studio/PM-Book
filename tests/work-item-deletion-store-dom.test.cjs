@@ -125,7 +125,7 @@ test('inspector deletes transactionally through Store and SQLite, preserving chi
     const middle = store.createWorkItem({ title: '中间需求', type: '需求', projectId, parentId: root2.id, contractScope: 'in', openInInspector: false });
     const child2 = store.createWorkItem({ title: '继承需求', type: '需求', projectId, parentId: middle.id, openInInspector: false });
     const grandchild = store.createWorkItem({ title: '不同模块的后代', type: '任务', projectId, parentId: child2.id, contractId: 'CT-001', contractModuleId: 'MOD-005', openInInspector: false });
-    const { resolveItemAttribution } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
+    const { resolveItemAttribution } = await server.ssrLoadModule('/packages/core/src/hierarchyRollup.ts');
     const effective = (id) => resolveItemAttribution(store.workItems.find((item) => item.id === id), new Map(store.workItems.map((item) => [item.id, item])), store.contracts);
     const before = effective(grandchild.id);
     assert.equal(before.contractScope, 'in');

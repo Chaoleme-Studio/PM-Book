@@ -9,6 +9,7 @@ export interface Settings {
   showTaskbar: boolean;
   closeToTray: boolean;
   dbDir?: string;
+  projectBaseDir?: string;
 }
 
 export const defaultSettings: Settings = {
@@ -17,6 +18,7 @@ export const defaultSettings: Settings = {
   showTaskbar: true,
   closeToTray: true,
   dbDir: '',
+  projectBaseDir: '',
 };
 
 export function isSettingForPlatform(platform: NodeJS.Platform, key: unknown, value: unknown): key is SettingKey {
@@ -39,6 +41,7 @@ export function readSettings(baseDir: string): Settings {
       showTaskbar: typeof parsed.showTaskbar === 'boolean' ? parsed.showTaskbar : defaultSettings.showTaskbar,
       closeToTray: typeof parsed.closeToTray === 'boolean' ? parsed.closeToTray : defaultSettings.closeToTray,
       dbDir: typeof parsed.dbDir === 'string' ? parsed.dbDir : '',
+      projectBaseDir: typeof parsed.projectBaseDir === 'string' ? parsed.projectBaseDir : '',
     };
   } catch {
     return { ...defaultSettings };

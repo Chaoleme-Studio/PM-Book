@@ -47,8 +47,6 @@ test('relational people roundtrip seed workspace and reject legacy payload table
     const legacyFile = path.join(f.dir, 'legacy.db');
     const legacy = new DatabaseSync(legacyFile);
     legacy.exec('CREATE TABLE people(id TEXT PRIMARY KEY,name TEXT NOT NULL,sort_order INTEGER NOT NULL,payload TEXT NOT NULL)');
-    assert.equal(peopleTableState(legacy), 'legacy');
-    assert.throws(() => readPeople(legacy), /payload|不支持/);
     legacy.close();
     assert.throws(() => openDatabase(legacyFile), /payload|不支持/);
   } finally {

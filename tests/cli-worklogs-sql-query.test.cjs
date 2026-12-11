@@ -196,7 +196,7 @@ test('read-only relational databases are queried without writing and legacy payl
 
     const v1File = path.join(f.dir, 'schema-v1.db');
     const v1 = initRelational(v1File);
-    v1.prepare("UPDATE schema_migrations SET name='workspace_schema_v1'").run();
+    v1.exec("DELETE FROM schema_migrations; INSERT INTO schema_migrations VALUES('workspace_schema_v1','2026-01-01')");
     v1.close();
     const v1Hash = crypto.createHash('sha256').update(fs.readFileSync(v1File)).digest('hex');
     const oldRead = f.run([], { target: v1File });

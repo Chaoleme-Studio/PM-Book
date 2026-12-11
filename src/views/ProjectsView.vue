@@ -673,9 +673,9 @@ function submitEditProject(): void {
                           <option v-if="assignablePeople.length === 0" value="" disabled>
                             暂无可用活跃成员
                           </option>
-                          <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                          <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                             <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
-                              {{ person.name }}（{{ person.title || person.dept || '内部成员' }}）
+                              {{ person.name }}（{{ person.title || person.dept || '项目成员' }}）
                             </option>
                           </optgroup>
                           <optgroup v-if="externalActivePeople.length > 0" label="外部对接人">
@@ -883,9 +883,9 @@ function submitEditProject(): void {
                   <option v-if="assignablePeople.length === 0" value="" disabled>
                     暂无可用活跃成员
                   </option>
-                  <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                  <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                     <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
-                      {{ person.name }}（{{ person.title || person.dept || '内部成员' }}）
+                      {{ person.name }}（{{ person.title || person.dept || '项目成员' }}）
                     </option>
                   </optgroup>
                   <optgroup v-if="externalActivePeople.length > 0" label="外部对接人">

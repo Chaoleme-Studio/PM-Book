@@ -40,7 +40,10 @@ if (process.isMainFrame) {
   contextBridge.exposeInMainWorld('desktop', {
     platform: process.platform,
     getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
+    getHomeDir: (): Promise<string> => ipcRenderer.invoke('settings:get-home-dir'),
+    switchHome: (mode: 'move' | 'use'): Promise<boolean> => ipcRenderer.invoke('settings:switch-home', mode),
     setSetting: (key: SettingKey, value: boolean): Promise<Settings> => ipcRenderer.invoke('settings:set', key, value),
+    setProjectBaseDir: (dir: string): Promise<Settings> => ipcRenderer.invoke('settings:set-project-base', dir),
     loadWorkspace: (options?: { sampleMode?: boolean; background?: boolean }): Promise<{
       data: unknown | null;
       storagePath: string;

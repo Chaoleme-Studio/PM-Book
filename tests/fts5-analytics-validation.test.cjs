@@ -14,12 +14,12 @@ const { ensureWorkspaceSchema } = require('../packages/sqlite/src/migrations.cjs
 const { rebuildWorkspaceFts, searchWorkspaceFts } = require('../packages/sqlite/src/search-fts.cjs');
 const { queryWorkspaceAnalytics } = require('../packages/sqlite/src/analytics-queries.cjs');
 const { upsertProject } = require('../packages/sqlite/src/projects.cjs');
-const { upsertPerson, readPeople } = require('../packages/sqlite/src/people.cjs');
-const { upsertWorkItem, readWorkItems } = require('../packages/sqlite/src/work-items.cjs');
+const { upsertPerson } = require('../packages/sqlite/src/people.cjs');
+const { upsertWorkItem } = require('../packages/sqlite/src/work-items.cjs');
 const { upsertMeeting } = require('../packages/sqlite/src/meetings.cjs');
 const { upsertContract } = require('../packages/sqlite/src/relational-contracts.cjs');
 const { upsertAncillary } = require('../packages/sqlite/src/relational-ancillary.cjs');
-const { upsertWorklog, readWorklogs } = require('../packages/sqlite/src/worklogs.cjs');
+const { upsertWorklog } = require('../packages/sqlite/src/worklogs.cjs');
 
 const cli = path.resolve(__dirname, '../scripts/pmbook-cli.mjs');
 
@@ -203,7 +203,7 @@ test('queryWorkspaceAnalytics SQL GROUP BY excludes planned/prefill hours and ma
   }
 });
 
-test('legacy payload databases are explicitly rejected across schema migration, repositories, and CLI', () => {
+test('unsupported payload databases are rejected at the database entry and CLI', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-legacy-payload-reject-'));
   const dbPath = path.join(dir, 'legacy.db');
   const db = new DatabaseSync(dbPath);
@@ -216,9 +216,6 @@ test('legacy payload databases are explicitly rejected across schema migration, 
       CREATE TABLE worklogs(id TEXT PRIMARY KEY, sort_order INTEGER NOT NULL, payload TEXT NOT NULL);
     `);
     assert.throws(() => ensureWorkspaceSchema(db), /不支持旧版 payload/);
-    assert.throws(() => readPeople(db), /payload/);
-    assert.throws(() => readWorkItems(db), /payload/);
-    assert.throws(() => readWorklogs(db), /payload/);
   } finally {
     db.close();
   }

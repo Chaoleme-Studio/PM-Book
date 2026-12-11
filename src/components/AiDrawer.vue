@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
-import { classifyTodoTimeBucket } from '@/utils/v2Migration';
+import { flattenHierarchyTree } from '@core/hierarchyRollup';
+import { classifyTodoTimeBucket } from '@core/workItemTime';
 import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import type { AiCitation, WorkItem } from '@/types/pmbook';
 

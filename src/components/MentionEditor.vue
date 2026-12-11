@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useAttrs, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { applyMentionEditorEdit, createTemporaryMentionPerson, decodeMentionEditorText, encodeMentionEditorText, mentionToken, splitMentionText } from '@/utils/mentions';
+import { applyMentionEditorEdit, createTemporaryMentionPerson, decodeMentionEditorText, encodeMentionEditorText, mentionPersonDescription, mentionToken, splitMentionText } from '@/utils/mentions';
 import type { Person } from '@/types/pmbook';
 
 defineOptions({ inheritAttrs: false });
@@ -28,7 +28,7 @@ const segments = computed(() => splitMentionText(encodeMentionEditorText(editorS
 // can render long transcripts directly until there is an actual mention to color.
 const hasHighlightedMentions = computed(() => segments.value.some((part) => part.mentioned));
 const maxMentionQueryLength = computed(() => store.activePeople.reduce((max, person) =>
-  Math.max(max, (person.name || '').length, (person.short || '').length, (person.dept || '').length, (person.id || '').length), 80));
+  Math.max(max, (person.name || '').length, (person.short || '').length, (person.dept || '').length, (person.title || '').length), 80));
 watch(() => props.modelValue, (value) => {
   if ((value || '') !== encodeMentionEditorText(editorState.value)) {
     editorState.value = decodeMentionEditorText(value || '', store.people);
@@ -41,7 +41,7 @@ const suggestions = computed(() => {
   if (!match.value) return [];
   const query = match.value.query.toLocaleLowerCase();
   return [...store.activePeople].filter((person) => !person.temporary)
-    .filter((person) => `${person.name} ${person.short} ${person.dept} ${person.id}`.toLocaleLowerCase().includes(query))
+    .filter((person) => `${person.name} ${person.short} ${person.dept} ${person.title}`.toLocaleLowerCase().includes(query))
     .sort((a, b) => Number(Boolean(a.external)) - Number(Boolean(b.external)) || a.name.localeCompare(b.name, 'zh-CN'))
     .slice(0, 10);
 });
@@ -250,7 +250,7 @@ defineExpose({ focus: () => input.value?.focus() });
         @click="selectPerson(person)"
       >
         <span>@{{ person.name }}</span>
-        <small>{{ person.dept || person.id }}{{ person.temporary ? ' · 临时' : person.external ? ' · 外部' : '' }}</small>
+        <small>{{ mentionPersonDescription(person) }}</small>
       </button>
       <button v-if="temporaryName" type="button" @mousedown.prevent @click="createTemporaryMention">使用“{{ temporaryName }}”（临时）</button>
       <div class="mention-editor__hint">Enter 选择唯一同名成员；有重名时用 ↑↓ 选择，空格可使用临时人员</div>

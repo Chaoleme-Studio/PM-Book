@@ -11,8 +11,8 @@ import { PM_STATUSES } from '@/data/seed';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft, scheduleFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { linkedMeetingsForItems, meetingItemScope } from '@/utils/meetingItemLinks';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { linkedMeetingsForItems, meetingItemScope } from '@core/meetingItemLinks';
 import {
   createParentValidator,
   computeExpectedWorkItemRelativeDir,
@@ -21,7 +21,7 @@ import {
   normalizeBoundFolderPath,
   resolveItemAttribution,
   type RollupBucket,
-} from '@/utils/hierarchyRollup';
+} from '@core/hierarchyRollup';
 import type {
   ActivityEntry,
   AssignmentStatus,
@@ -2042,7 +2042,7 @@ onUnmounted(() => {
                     <option v-if="itemOwner?.archived" :value="itemOwner.id" disabled>
                       @{{ itemOwner.name }}（已停用·仅历史保留）
                     </option>
-                    <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                    <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                       <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
                         @{{ p.name }}
                       </option>
@@ -2620,7 +2620,7 @@ onUnmounted(() => {
                 @change="handleAddParticipant"
               >
                 <option value="">+ 添加参与人...</option>
-                <optgroup v-if="availableInternalParticipants.length > 0" label="内部活跃成员">
+                <optgroup v-if="availableInternalParticipants.length > 0" label="活跃项目成员">
                   <option v-for="p in availableInternalParticipants" :key="p.id" :value="p.id">
                     @{{ p.name }}
                   </option>
@@ -2731,7 +2731,7 @@ onUnmounted(() => {
                 aria-label="分工执行人"
                 @change="confirmAssignmentPerson"
               >
-                <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                   <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
                     @{{ p.name }}
                   </option>
@@ -3584,7 +3584,7 @@ onUnmounted(() => {
               <template v-if="itemWorklogs.length > 0">
                 <div v-for="wl in itemWorklogs" :key="wl.id" class="source-row">
                   <div class="insp-flex-main">
-                    <strong>{{ wl.date }}</strong> · {{ store.getPerson(wl.personId).name.split(' ')[0] }}：{{ wl.note }}
+                    <strong>{{ wl.date }}</strong> · {{ store.getPerson(wl.personId).name.split(' ')[0] }}：<MentionText :text="wl.note" />
                   </div>
                   <span
                     class="mono pill insp-no-shrink"
@@ -3753,7 +3753,7 @@ onUnmounted(() => {
                     {{ isCurrentWeekWorklog(log.date) ? '本周' : '历史' }}
                   </span>
                   <div class="insp-min-w-0">
-                    <strong>{{ log.date }}</strong> · {{ log.projectId ? (store.getProject(log.projectId)?.name || log.projectId) : '日常跨项目协调' }}：{{ log.note }}
+                    <strong>{{ log.date }}</strong> · {{ log.projectId ? (store.getProject(log.projectId)?.name || log.projectId) : '日常跨项目协调' }}：<MentionText :text="log.note" />
                   </div>
                 </div>
                 <span

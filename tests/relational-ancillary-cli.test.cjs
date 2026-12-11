@@ -23,7 +23,7 @@ test('real CLI rejects a stale report version, then updates a freshly read versi
   db.exec(WORKSPACE_SCHEMA);
   db.exec("INSERT INTO meta VALUES('initialized','1'),('workspace_uid','ws-test'),('revision','1')");
   const names = ['signals', 'notes', 'notifications', 'risks', 'report_snapshots'];
-  const report = { id: 'REPORT-1', period: '历史周报', createdAt: '2026-12-10', totalHours: 3, totalDays: 0.375, summary: '摘要', markdown: '# 原文', entries: [{ date: '2026-12-10', personId: 'U-old', projectId: 'P-old', itemId: 'WI-old', hours: 3, note: '内容' }], referenceIds: { projectIds: ['P-old'], personIds: ['U-old'], itemIds: ['WI-old'] }, reportTitle: '人工撰写', reportContentHtml: '<p>不能丢失</p>', isFreeReport: true };
+  const report = { id: 'REPORT-1', reportSourceProjectId: 'P-old', period: '历史周报', createdAt: '2026-12-10', totalHours: 3, totalDays: 0.375, summary: '摘要', markdown: '# 原文', entries: [{ date: '2026-12-10', personId: 'U-old', projectId: 'P-old', itemId: 'WI-old', hours: 3, note: '内容' }], referenceIds: { projectIds: ['P-old'], personIds: ['U-old'], itemIds: ['WI-old'] }, reportTitle: '人工撰写', reportContentHtml: '<p>不能丢失</p>', isFreeReport: true };
   upsertAncillary(db, 'report_snapshots', report, 0);
   upsertAncillary(db, 'signals', { id: 'SIG-1', createdAt: '2026-12-10', projectId: 'P-old', raw: '速记', mentions: ['TMP-old'], sourceHint: '速记', aiSuggestion: '', __quickCaptureToken: 'same-token' }, 0);
   upsertAncillary(db, 'notes', { id: 'NOTE-1', title: '笔记', projectId: '', tags: ['业务'], contentHtml: '<p>原始</p>', pinned: false, createdAt: '2026', updatedAt: '2026' }, 0);

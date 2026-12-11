@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue';
 import { Clock, FolderPlus, Zap } from 'lucide-vue-next';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isPlannedWorklog } from '@core/itemActivity';
 import { isActiveWorkItem, workItemStatusLabel } from '@/utils/workItemDisplay';
-import { getWeekRange, isDateInWeek } from '@/utils/week';
+import { getWeekRange, isDateInWeek } from '@core/week';
 import type { Meeting, MeetingCandidate, Project, ProjectHealth, ProjectRole, SemanticTone, WorkItem } from '@/types/pmbook';
 
 interface RichSegment {
@@ -379,7 +379,7 @@ function getMeetingElapsedDays(dateStr: string): number {
             {{ store.people.length }} 位已维护成员
           </div>
           <div class="signal-sub">
-            <span>统一记录内部团队与外部甲方、领导对接人</span>
+            <span>统一记录项目成员与外部甲方、领导对接人</span>
           </div>
         </div>
 
@@ -820,7 +820,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                 <span class="pill slate">本周</span>
               </div>
               <button type="button" class="text-btn" @click="store.navigate('people')">
-                活跃内部 {{ store.internalActivePeople.length }} / 共 {{ store.people.length }} 人 →
+                活跃项目成员 {{ store.internalActivePeople.length }} / 共 {{ store.people.length }} 人 →
               </button>
             </div>
             <div class="panel-body">
@@ -857,7 +857,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                 </div>
               </template>
               <div v-else class="empty-block-sm">
-                暂无内部人员记录
+                暂无项目成员记录
               </div>
             </div>
           </div>

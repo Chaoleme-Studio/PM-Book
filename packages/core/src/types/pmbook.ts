@@ -86,6 +86,7 @@ export interface Project {
 }
 
 export interface SourceRef {
+  id: string;
   type: '会议原文' | '会议关联' | '合同条款' | '客户反馈' | '本地文件' | '手工记录';
   refId: string;
   label: string;
@@ -130,7 +131,7 @@ export interface RecurringCompletion {
 }
 
 export interface ActivityEntry {
-  id?: string;
+  id: string;
   date: string;
   actor: string;
   kind: 'created' | 'progress' | 'meeting' | 'status' | 'terminated';
@@ -159,7 +160,6 @@ export interface WorkItem {
   priority: PriorityLevel;
   ownerId: string;
   participantIds?: string[];
-  /** One-time migration marker so a later manual removal is not undone on reload. */
   assignments?: WorkItemAssignment[];
   devStage?: string;
   raisedAt: string;
@@ -309,6 +309,7 @@ export interface ContractModule {
 }
 
 export interface ContractClause {
+  id: string;
   no: string;
   title: string;
   linkedItemIds: string[];
@@ -341,11 +342,11 @@ export interface PaymentInstallment {
   teamName?: string;
   amount: number | null;
   status: InstallmentStatus;
-  conditions: { text: string; met: boolean }[];
-  applyMaterials: { name: string; ready: boolean }[];
-  extraMaterials?: { name: string; ready: boolean }[];
+  conditions: { id: string; text: string; met: boolean }[];
+  applyMaterials: { id: string; name: string; ready: boolean }[];
+  extraMaterials?: { id: string; name: string; ready: boolean }[];
   attachments?: BatchAttachment[];
-  payments: { date: string; amount: number; channel: string; note: string }[];
+  payments: { id: string; date: string; amount: number; channel: string; note: string }[];
 }
 
 export interface Contract {
@@ -534,6 +535,8 @@ export interface ReportSnapshot {
   reportKind?: 'daily' | 'weekly' | 'monthly' | 'other';
   reportTitle?: string;
   reportProjectId?: string;
+  /** Project inferred once when a report snapshot is created. */
+  reportSourceProjectId?: string;
   reportTags?: string[];
   reportContentHtml?: string;
   reportPinned?: boolean;

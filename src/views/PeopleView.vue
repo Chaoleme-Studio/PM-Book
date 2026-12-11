@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import { Archive, Pencil, RotateCcw, UserPlus } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isDateInWeek } from '@/utils/week';
-import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isDateInWeek } from '@core/week';
+import { isPlannedWorklog } from '@core/itemActivity';
 import { isActiveWorkItem } from '@/utils/workItemDisplay';
 import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Person, WorkItem } from '@/types/pmbook';
@@ -398,7 +398,7 @@ function submitEditPerson(): void {
         <div class="view-title-row">
           <h1 class="view-title">全局共享人员资源池</h1>
           <span class="pill accent tabular">
-            内部 {{ store.internalActivePeople.length }} 人 · 活跃总计 {{ store.activePeople.filter((p) => !p.temporary).length }} 人 · 已停用 {{ store.archivedPeople.filter((p) => !p.temporary).length }} 人
+            项目成员 {{ store.internalActivePeople.length }} 人 · 活跃总计 {{ store.activePeople.filter((p) => !p.temporary).length }} 人 · 已停用 {{ store.archivedPeople.filter((p) => !p.temporary).length }} 人
           </span>
         </div>
         <p class="view-subtitle">
@@ -422,7 +422,7 @@ function submitEditPerson(): void {
             :class="{ active: scopeFilter === 'internal' }"
             @click="scopeFilter = 'internal'"
           >
-            内部成员 ({{ internalCount }})
+            项目成员 ({{ internalCount }})
           </button>
           <button
             type="button"
@@ -473,7 +473,7 @@ function submitEditPerson(): void {
       <div class="panel-head">
         <div class="panel-title">
           <span>录入新成员至共享人员池</span>
-          <span class="pill slate">支持内部成员与外部客户联系人</span>
+          <span class="pill slate">支持项目成员与外部客户联系人</span>
         </div>
         <div class="switch-row-inline">
           <span class="switch-label-sm">外部 / 客户人员</span>

@@ -67,6 +67,17 @@ test('project root binding waits for media relocation before scanning or initial
     const moveResult = { newRootPath: '/selected', matchedExact: [], unresolved: [], truncated: false, truncationReasons: [] };
     browser.desktop = { selectDirectory: async () => '/selected', batchRelocate: async () => moveResult, scanDirectory: async () => ({}) };
 
+    const isolation = await mount('src/views/ProjectsView.vue');
+    isolation.project.rootPath = '/project-parent/first';
+    browser.desktop.getSettings = async () => ({ projectBaseDir: '/project-parent' });
+    const originalCount = isolation.store.projects.length;
+    assert.equal(await isolation.store.createProject({ name: '不能绑定上级目录', rootPath: '/project-parent' }), null);
+    assert.equal(await isolation.store.createProject({ name: '不能嵌套已有目录', rootPath: '/project-parent/first/child' }), null);
+    assert.equal(isolation.store.projects.length, originalCount);
+    assert.ok(isolation.store.toasts.some((entry) => entry.message.includes('独立项目文件夹')));
+    assert.ok(isolation.store.toasts.some((entry) => entry.message.includes('目录重叠')));
+    delete browser.desktop.getSettings;
+
     for (const file of ['src/views/ProjectsView.vue', 'src/views/FilesView.vue']) {
       const { store, project, target } = await mount(file);
       let fail = true;

@@ -1,9 +1,9 @@
 import type { Person } from '@/types/pmbook';
 
-/** Compact name used in a plain-text mention, including legacy customer labels. */
+/** Compact name used in a mention token. */
 export function mentionName(person: Person): string {
   const full = person.name.trim();
-  return full.split(/[\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+/)[0] || person.id;
+  return full.split(/[\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+/)[0] || '未命名人员';
 }
 
 /** Persist the selected identity so a later rename or same-name member cannot retarget it. */
@@ -12,7 +12,14 @@ export function mentionToken(person: Person): string {
   return `@${name}(${person.id})`;
 }
 
-const TEMPORARY_ID = /^U-TMP-[a-f0-9]{32}$/i;
+/** Describe a suggestion using only information meant for people to read. */
+export function mentionPersonDescription(person: Person): string {
+  const details = [person.dept, person.title].map((value) => value?.trim()).filter(Boolean);
+  if (person.temporary) details.push('临时');
+  else if (person.external) details.push('外部');
+  else if (!details.length) details.push('项目成员');
+  return details.join(' · ');
+}
 
 /** Generate a draft-only identity; the store persists it only with its source. */
 export function createTemporaryMentionPerson(rawName: string): Person {
@@ -40,27 +47,30 @@ export interface MentionSegment {
   display?: string;
 }
 
-/** Segment text without injecting HTML. Historical plain-text mentions remain readable. */
+/** Segment explicit mentions without injecting HTML or inferring an identity from a name. */
 export function splitMentionText(text: string, people: Person[]): MentionSegment[] {
   if (!text.includes('@')) return [{ text, mentioned: false }];
   const result: MentionSegment[] = [];
-  const candidates = people.map(mentionName).filter(Boolean).sort((a, b) => b.length - a.length);
   const pattern = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)(?:\(([^()\s]+)\))?/g;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const value = match[1];
     const id = match[2];
     const person = id ? people.find((candidate) => candidate.id === id) : undefined;
-    const explicit = Boolean(id && (person || TEMPORARY_ID.test(id)));
-    const name = explicit ? value : candidates.find((candidate) => value === candidate);
-    if (!name || match.index === undefined) continue;
-    const end = match.index + 1 + name.length + (explicit && id ? id.length + 2 : 0);
+    const explicit = Boolean(id && (person || /^U-[\w.-]+$/i.test(id)));
+    if (!explicit || match.index === undefined) continue;
+    const end = match.index + match[0].length;
     if (match.index > cursor) result.push({ text: text.slice(cursor, match.index), mentioned: false });
-    result.push({ text: text.slice(match.index, end), mentioned: true, ...(explicit ? { display: `@${person?.name.trim() || value}` } : {}) });
+    result.push({ text: text.slice(match.index, end), mentioned: true, display: `@${person?.name.trim() || value}` });
     cursor = end;
   }
   if (cursor < text.length) result.push({ text: text.slice(cursor), mentioned: false });
   return result.length ? result : [{ text, mentioned: false }];
+}
+
+/** Human-readable text for previews and exports. */
+export function displayMentionText(text: string, people: Person[]): string {
+  return splitMentionText(text, people).map((part) => part.display || part.text).join('');
 }
 
 export interface MentionEditorRange {

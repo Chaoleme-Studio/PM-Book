@@ -8,7 +8,7 @@ const dbModule = process.env.PMBOOK_TEST_DB_MODULE || path.resolve('build/dist-e
 const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb, saveWorkspaceSafe, mergeWorkspacesThreeWay } = require(dbModule);
 
 test('recurring task dates are windowed, inclusive and anchored to the original day', async () => {
-  const { getRecurringTaskOccurrences: occurrences, isRecurringTaskEnded } = await import('../src/utils/recurringTasks.ts');
+  const { getRecurringTaskOccurrences: occurrences, isRecurringTaskEnded } = await import('../packages/core/src/recurringTasks.ts');
   const monthly = { frequency: 'monthly', startDate: '2028-01-31' };
   assert.deepEqual(occurrences(monthly, '2028-02-01', '2028-05-31'), ['2028-02-29', '2028-03-31', '2028-04-30', '2028-05-31']);
   assert.deepEqual(occurrences({ ...monthly, until: '2028-03-31' }, '2028-02-29', '2028-04-30'), ['2028-02-29', '2028-03-31']);

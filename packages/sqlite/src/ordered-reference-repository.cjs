@@ -39,12 +39,11 @@ function orderedReferenceRepository({ tableName, label, textFields, numberFields
 
   function tableState(db) {
     const columns = db.prepare(`PRAGMA table_info('${tableName}')`).all();
-    return !columns.length ? 'missing' : columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+    return !columns.length ? 'missing' : 'relational';
   }
 
   function assertRelational(db) {
     const state = tableState(db);
-    if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
     if (state === 'missing') throw new Error(`${label}表尚未初始化。`);
   }
 
@@ -103,7 +102,6 @@ function orderedReferenceRepository({ tableName, label, textFields, numberFields
   function read(db) {
     const state = tableState(db);
     if (state === 'missing') return [];
-    if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
     return readTables(db, main);
   }
 

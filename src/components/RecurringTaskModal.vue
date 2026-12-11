@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isValidCalendarDate } from '@/utils/meetingSchedule';
+import { isValidCalendarDate } from '@core/meetingSchedule';
 
 const props = defineProps<{ initialDate?: string; defaultProjectId?: string }>();
 const emit = defineEmits<{ close: []; created: [itemId: string] }>();

@@ -219,7 +219,7 @@ test('concurrent desktop title edit merges with CLI progress, worklog and status
   let db;
   try {
     const person = { id: 'U-ME', name: '我', tags: [] };
-    const item = { id: 'WI-001', projectId: '', type: '任务', title: '原事项', status: '未开始', ownerId: 'U-ME', participantIds: ['U-ME'], fileIds: ['F-1'], activities: [{ date: '2026-12-01', actor: 'A', kind: 'progress', text: '无 ID 历史推进' }] };
+    const item = { id: 'WI-001', projectId: '', type: '任务', title: '原事项', status: '未开始', ownerId: 'U-ME', participantIds: ['U-ME'], fileIds: ['F-1'], activities: [{ id: 'ACT-before', date: '2026-12-01', actor: 'A', kind: 'progress', text: '已有推进' }] };
     db = openDatabase(f.file);
     writeWorkspaceToDb(db, { workspaceUid: 'ws-merge', projects: [], people: [person], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [] });
     const base = readWorkspaceFromDb(db);
@@ -236,7 +236,7 @@ test('concurrent desktop title edit merges with CLI progress, worklog and status
     assert.equal(current.status, '进行中');
     assert.deepEqual(current.fileIds, ['F-1']);
     assert.deepEqual(current.participantIds, ['U-ME']);
-    assert.equal(current.activities.filter((a) => a.text === '无 ID 历史推进').length, 1);
+    assert.equal(current.activities.filter((a) => a.text === '已有推进').length, 1);
     assert.ok(current.activities.some((a) => a.text === 'CLI 新推进'));
     assert.ok(saved.worklogs.some((w) => w.id === logged.id));
   } finally {

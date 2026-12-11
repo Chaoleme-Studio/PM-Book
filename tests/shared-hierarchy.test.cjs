@@ -59,7 +59,7 @@ test('shared hierarchy preserves cycle, missing-parent and collapse semantics', 
   assert.equal(byItemId.get('D').cumulativeHours, 2);
 });
 
-test('worklog attribution caching preserves the distinction between absent and legacy null mode', async () => {
+test('worklog attribution caching preserves explicit inherit and custom modes', async () => {
   const { computeHierarchyRollup } = await import('../packages/core/src/hierarchyRollup.ts');
   const contracts = [{ id: 'CT-1', modules: [
     { id: 'MOD-A', contractId: 'CT-1', scope: 'in' },
@@ -69,7 +69,7 @@ test('worklog attribution caching preserves the distinction between absent and l
   const common = { itemId: 'WI-1', projectId: 'P-1', contractId: 'CT-1', contractModuleId: 'MOD-B', hours: 1 };
   const result = computeHierarchyRollup({
     workItems: [item], contracts,
-    worklogs: [{ id: 'WL-1', ...common }, { id: 'WL-2', ...common, attributionMode: null }],
+    worklogs: [{ id: 'WL-1', ...common, attributionMode: 'custom' }, { id: 'WL-2', ...common, attributionMode: 'inherit' }],
   });
   assert.equal(result.byModuleId.get('MOD-A').directHours, 1);
   assert.equal(result.byModuleId.get('MOD-B').directHours, 1);

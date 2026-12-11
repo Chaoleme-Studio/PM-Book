@@ -26,11 +26,11 @@ import {
   ZoomIn,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { createTemporaryMentionPerson } from '@/utils/mentions';
+import { createTemporaryMentionPerson, displayMentionText, mentionPersonDescription } from '@/utils/mentions';
 import { clearFormDraft, clearFormDraftForNamespace, clearFormDraftForNamespaceIfCurrent, flushPendingFormDraftSaves, getActiveDraftNamespace, loadFormDraft, saveFormDraftForNamespace, type ItemDraftRecovery } from '@/utils/drafts';
 import type { FreeNote, Meeting, Person, ReportSnapshotEntry } from '@/types/pmbook';
-import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@/utils/reports';
-import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@core/reports';
+import { resolveMeetingWorklog } from '@core/meetingSchedule';
 import MeetingMinutesEditor from '@/features/reports/MeetingMinutesEditor.vue';
 import NoteAssociations from '@/features/reports/NoteAssociations.vue';
 import { useLongContentDraft } from '@/features/reports/useLongContentDraft';
@@ -78,7 +78,7 @@ const richMentionOptions = computed(() => {
   if (!richMention.value) return [];
   const query = richMention.value.query.toLocaleLowerCase();
   return [...store.activePeople].filter((person) => !person.temporary)
-    .filter((person) => `${person.name} ${person.short} ${person.dept} ${person.id}`.toLocaleLowerCase().includes(query))
+    .filter((person) => `${person.name} ${person.short} ${person.dept} ${person.title}`.toLocaleLowerCase().includes(query))
     .sort((a, b) => Number(Boolean(a.external)) - Number(Boolean(b.external)) || a.name.localeCompare(b.name, 'zh-CN'))
     .slice(0, 10);
 });
@@ -309,6 +309,10 @@ function sanitizeNode(node: Node, doc: Document): Node | null {
       cleanEl.className = 'pm-mention';
       cleanEl.setAttribute('data-person-id', personId);
       cleanEl.setAttribute('contenteditable', 'false');
+      const person = store.people.find((candidate) => candidate.id === personId);
+      const display = person?.name.trim() || (el.textContent ?? '').replace(/\(U-[\w.-]+\)$/, '');
+      cleanEl.textContent = person ? `@${display}` : display;
+      return cleanEl;
     }
   } else if (tag === 'a') {
     const href = el.getAttribute('href') ?? '';
@@ -399,9 +403,13 @@ function htmlToPlainText(html: string, preserveMentions = false): string {
     const element = node as HTMLElement;
     const tag = element.tagName.toLowerCase();
     const personId = element.dataset.personId;
-    if (preserveMentions && tag === 'span' && element.classList.contains('pm-mention') && personId && (element.textContent ?? '').startsWith('@')) {
-      parts.push(`${element.textContent}(${personId})`);
-      return;
+    if (tag === 'span' && element.classList.contains('pm-mention') && personId) {
+      const person = store.people.find((candidate) => candidate.id === personId);
+      const display = person ? `@${person.name.trim()}` : (element.textContent ?? '').replace(/\(U-[\w.-]+\)$/, '');
+      if (display.startsWith('@')) {
+        parts.push(preserveMentions ? `${display}(${personId})` : display);
+        return;
+      }
     }
     if (tag === 'br') {
       parts.push('\n');
@@ -660,16 +668,23 @@ const {
   displayTime: displayNoteTime, textLength: plainTextLength, status: lastSavedLabel, conflict: externalConflict,
 });
 
-const notePreviewCache = new Map<string, { content: string; lines?: string[]; preview: string }>();
+const mentionNames = computed(() => store.people.map((person) => `${person.id}\u0000${person.name}`).join('\n'));
+watch(mentionNames, () => {
+  for (const element of Array.from(canvasRef.value?.querySelectorAll<HTMLElement>('.pm-mention[data-person-id]') ?? [])) {
+    const person = store.people.find((candidate) => candidate.id === element.dataset.personId);
+    if (person) element.textContent = `@${person.name.trim()}`;
+  }
+});
+const notePreviewCache = new Map<string, { content: string; lines?: string[]; mentionNames: string; preview: string }>();
 function getNotePreview(note: FreeNote): string {
   const meeting = meetingForReport(note.id);
   const cached = notePreviewCache.get(note.id);
-  if (cached && cached.content === note.contentHtml && cached.lines === meeting?.notesHtml) return cached.preview;
-  const text = (meeting ? (meeting.notesHtml ?? []).join('\n') : htmlToPlainText(note.contentHtml)).replace(/\s+/g, ' ').trim();
+  if (cached && cached.content === note.contentHtml && cached.lines === meeting?.notesHtml && cached.mentionNames === mentionNames.value) return cached.preview;
+  const text = (meeting ? displayMentionText((meeting.notesHtml ?? []).join('\n'), store.people) : htmlToPlainText(note.contentHtml)).replace(/\s+/g, ' ').trim();
   const preview = !text
     ? meeting ? '暂无会议纪要' : '暂无正文，支持直接粘贴网页 / 飞书 / Word / Notion 富文本…'
     : text.length > 64 ? `${text.slice(0, 64)}…` : text;
-  notePreviewCache.set(note.id, { content: note.contentHtml, lines: meeting?.notesHtml, preview });
+  notePreviewCache.set(note.id, { content: note.contentHtml, lines: meeting?.notesHtml, mentionNames: mentionNames.value, preview });
   return preview;
 }
 
@@ -2358,12 +2373,12 @@ function handleSendToAi(): void {
           <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" class="report-snapshot-details">
             <summary>查看原始快照与来源（不会随正文编辑改变）</summary>
             <div v-if="activeReport.referenceRemapWarning" role="alert">来源编号曾被重分配，原文中的旧编号请核对。</div>
-            <pre class="report-paper">{{ activeReport.markdown || activeReport.summary }}</pre>
-            <div v-if="activeReport.referenceIds">项目：{{ activeReport.referenceIds.projectIds.join('、') || '无' }}；人员：{{ activeReport.referenceIds.personIds.join('、') || '无' }}；事项：{{ activeReport.referenceIds.itemIds.join('、') || '无' }}；里程碑：{{ activeReport.referenceIds.milestoneIds?.join('、') || '无' }}；风险：{{ activeReport.referenceIds.riskIds?.join('、') || '无' }}</div>
+            <pre class="report-paper">{{ displayMentionText(activeReport.markdown || activeReport.summary || '', store.people) }}</pre>
+            <div v-if="activeReport.referenceIds">项目：{{ activeReport.referenceIds.projectIds.join('、') || '无' }}；人员：{{ activeReport.referenceIds.personIds.map((id) => store.getPerson(id).name).join('、') || '无' }}；事项：{{ activeReport.referenceIds.itemIds.join('、') || '无' }}；里程碑：{{ activeReport.referenceIds.milestoneIds?.join('、') || '无' }}；风险：{{ activeReport.referenceIds.riskIds?.join('、') || '无' }}</div>
             <div v-for="(entry, index) in activeReport.entries ?? []" :key="index" class="report-snapshot-entry">
-              {{ entry.date }} · {{ entry.personName || entry.personId }} · {{ entry.projectName || entry.projectId || '跨项目' }}
+              {{ entry.date }} · {{ entry.personName || store.getPerson(entry.personId).name }} · {{ entry.projectName || entry.projectId || '跨项目' }}
               · {{ entry.entryType === 'planned' || entry.entryType === 'prefill' ? '计划/预填' : '实际' }}
-              · {{ entry.hours === null ? '待补工时' : `${entry.hours}h` }} · {{ entry.note }}
+              · {{ entry.hours === null ? '待补工时' : `${entry.hours}h` }} · {{ displayMentionText(entry.note, store.people) }}
               <span v-if="entry.worklogId"> · 工作记录 {{ entry.worklogId }}</span>
               <span v-if="entry.meetingId || entry.meetingTitle || entry.meetingOccurrenceDate || entry.meetingActualDate"> · 会议 {{ snapshotMeetingText(entry) }}</span>
               <span v-if="entry.itemId"> · 事项 {{ entry.itemId }}</span>
@@ -2616,7 +2631,7 @@ function handleSendToAi(): void {
             <button v-for="(person, index) in richMentionOptions" :key="person.id" type="button" role="option"
               :aria-selected="index === richMentionIndex" :class="{ active: index === richMentionIndex }"
               @mousedown.prevent @click="insertRichMention(person)">
-              <span>@{{ person.name }}</span><small>{{ person.dept || person.id }}{{ person.external ? ' · 外部' : '' }}</small>
+              <span>@{{ person.name }}</span><small>{{ mentionPersonDescription(person) }}</small>
             </button>
             <button v-if="richMention.query.trim() && richMention.query.length <= 80" type="button" @mousedown.prevent @click="insertRichMention(createTemporaryMentionPerson(richMention.query))">
               使用“{{ richMention.query }}”（临时）

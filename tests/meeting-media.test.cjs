@@ -16,7 +16,7 @@ test('meeting media remains removed after reload without deleting the original f
     configFile: false,
     cacheDir: path.join(tempDir, 'vite-cache'),
     server: { middlewareMode: true },
-    resolve: { alias: { '@': path.join(root, 'src') } },
+    resolve: { alias: { '@': path.join(root, 'src'), '@core': path.join(root, 'packages/core/src') } },
     logLevel: 'silent',
   });
   const saved = new Map();

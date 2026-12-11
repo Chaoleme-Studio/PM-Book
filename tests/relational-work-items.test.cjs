@@ -14,12 +14,12 @@ const base = {
   recurringCompletions: [{ id: 'RC-1', occurrenceDate: '2026-12-03', completedAt: '2026-12-04', note: '完成' }],
   participantIds: ['U-2', 'U-1', 'U-2'],
   assignments: [{ id: 'ASG-1', personId: 'U-2', task: '对接', status: '进行中', dueDate: '2027-01-01' }],
-  linkedItemIds: ['WI-2', 'WI-missing'], sources: [{ type: '会议原文', refId: 'MTG-1', label: '会议', quote: '确定调研' }],
-  actions: [{ id: 'A-1', title: '核实', ownerId: 'U-1', done: false }, { id: 'A-1', title: '补充', ownerId: 'U-2', done: true }],
+  linkedItemIds: ['WI-2', 'WI-missing'], sources: [{ id: 'SRC-1', type: '会议原文', refId: 'MTG-1', label: '会议', quote: '确定调研' }],
+  actions: [{ id: 'A-1', title: '核实', ownerId: 'U-1', done: false }, { id: 'A-2', title: '补充', ownerId: 'U-2', done: true }],
   activities: [
-    { date: '2026-12-10', actor: '历史人员姓名（非 ID）', kind: 'progress', text: '无 ID 的历史推进', mentions: ['U-1', 'U-2', 'U-1'], attachmentFileIds: ['F-2', 'F-1'] },
+    { id: 'ACT-0', date: '2026-12-10', actor: '人员姓名', kind: 'progress', text: '推进记录', mentions: ['U-1', 'U-2', 'U-1'], attachmentFileIds: ['F-2', 'F-1'] },
     { id: 'ACT-1', date: '2026-12-11', actor: '会议行动确认', kind: 'meeting', text: '会议决议', worklogId: 'WL-1' },
-    { id: 'ACT-1', date: '2026-12-12', actor: '已离职成员', kind: 'progress', text: '重复 ID 历史推进' },
+    { id: 'ACT-2', date: '2026-12-12', actor: '已离职成员', kind: 'progress', text: '另一条推进' },
   ],
   fileIds: ['F-2', 'F-missing', 'F-2'], summary: '描述', createdBy: 'U-ME', updatedBy: '外部 AI', source: 'cli',
   __itemsQuickCreateToken: 'quick-create-test-token', __quickCaptureToken: 'quick-capture-test-token',
@@ -47,16 +47,16 @@ test('relational roundtrip preserves scalar fields and ordered relations while r
     for (const key of ['id', 'projectId', 'relatedProjectIds', 'type', 'title', 'parentId', 'status', 'ownerId', 'endDate', 'priority', 'contractId', 'contractModuleId', 'contractScope', 'riskFlag', 'contractRef', 'recurrence', 'recurringCompletions', 'participantIds', 'assignments', 'linkedItemIds', 'sources', 'actions', 'fileIds', 'summary', 'createdBy', 'updatedBy', 'source']) {
       assert.deepEqual(first[key], base[key], key);
     }
-    assert.equal(first.activities[0].id, undefined);
-    assert.equal(first.activities[0].actor, '历史人员姓名（非 ID）');
+    assert.equal(first.activities[0].id, 'ACT-0');
+    assert.equal(first.activities[0].actor, '人员姓名');
     assert.deepEqual(first.activities[0].mentions, base.activities[0].mentions);
     assert.deepEqual(first.activities[0].attachmentFileIds, base.activities[0].attachmentFileIds);
-    assert.deepEqual(first.activities.slice(1).map((entry) => entry.id), ['ACT-1', 'ACT-1']);
+    assert.deepEqual(first.activities.slice(1).map((entry) => entry.id), ['ACT-1', 'ACT-2']);
     assert.equal(next.parentId, 'WI-1');
     assert.equal(other.parentId, 'WI-missing');
-    const { normalizeWorkItemV2 } = await import('../packages/core/src/v2Migration.ts');
-    assert.equal(normalizeWorkItemV2(first).dueDate, '');
-    assert.equal(normalizeWorkItemV2(next).dueDate, '2027-03-01');
+    const { normalizeWorkItem } = await import('../packages/core/src/workspaceNormalization.ts');
+    assert.equal(normalizeWorkItem(first).dueDate, '');
+    assert.equal(normalizeWorkItem(next).dueDate, '2027-03-01');
     const cols = db.prepare("PRAGMA table_info('work_items')").all().map((c) => c.name);
     assert.ok(cols.includes('title') && cols.includes('due_date') && cols.includes('parent_id') && cols.includes('quick_create_token') && cols.includes('quick_capture_token'));
     assert.equal(first.__itemsQuickCreateToken, base.__itemsQuickCreateToken);
@@ -94,7 +94,7 @@ test('unchanged and scalar-only updates do not rewrite relations; changed activi
     db.exec('COMMIT');
     assert.deepEqual(db.prepare('SELECT * FROM audits').all(), []);
     const changed = structuredClone(base);
-    changed.activities.unshift({ date: '2026-12-13', actor: '我', kind: 'progress', text: '新推进' });
+    changed.activities.unshift({ id: 'ACT-new', date: '2026-12-13', actor: '我', kind: 'progress', text: '新推进' });
     db.exec('BEGIN IMMEDIATE');
     upsertWorkItem(db, changed, 0);
     db.exec('COMMIT');
@@ -117,7 +117,7 @@ test('large relations are chunked and write errors rollback atomically', () => {
       id: 'WI-large',
       parentId: null,
       fileIds: Array.from({ length: 1500 }, (_, i) => `F-${i}`),
-      activities: [{ date: '2026-12-10', actor: '我', kind: 'progress', text: '大量附件', attachmentFileIds: Array.from({ length: 1500 }, (_, i) => `F-${i}`) }],
+      activities: [{ id: 'ACT-large', date: '2026-12-10', actor: '我', kind: 'progress', text: '大量附件', attachmentFileIds: Array.from({ length: 1500 }, (_, i) => `F-${i}`) }],
     };
     db.exec('BEGIN IMMEDIATE');
     upsertWorkItem(db, many, 0);
@@ -137,13 +137,15 @@ test('large relations are chunked and write errors rollback atomically', () => {
   }
 });
 
-test('unknown or invalid values and legacy payload tables are rejected cleanly', () => {
+test('unknown or invalid values are rejected cleanly', () => {
   const bad = [
     { ...base, custom: { x: 1 } },
     { ...base, activities: [{ ...base.activities[0], futureField: 'x' }] },
     { ...base, actions: [{ ...base.actions[0], done: 'false' }] },
     { ...base, participantIds: ['U-1', 42] },
     { ...base, priority: null },
+    { ...base, type: undefined },
+    { ...base, type: '专项' },
   ];
   const db = new DatabaseSync(':memory:');
   try {
@@ -158,12 +160,4 @@ test('unknown or invalid values and legacy payload tables are rejected cleanly',
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    legacy.exec('CREATE TABLE work_items(id TEXT PRIMARY KEY,sort_order INTEGER,payload TEXT NOT NULL)');
-    assert.equal(workItemsTableState(legacy), 'legacy');
-    assert.throws(() => readWorkItems(legacy), /payload/);
-  } finally {
-    legacy.close();
-  }
 });

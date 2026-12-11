@@ -22,7 +22,7 @@ function fixture() {
       { id: 'WL-1', personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', date: '2028-01-01', hours: 8, note: '父级工时' },
       { id: 'WL-2', personId: 'U-ME', projectId: 'P-001', itemId: 'WI-002', date: '2028-01-02', hours: 4, note: '继承父级合同' },
     ],
-    contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [], clauses: [{ no: '1', linkedItemIds: ['WI-001'] }] }],
+    contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [], clauses: [{ id: 'CLAUSE-1', no: '1', linkedItemIds: ['WI-001'] }] }],
     files: [{ id: 'F-1', projectId: 'P-001', name: '原文件.txt', linkedItems: ['WI-001'], activityId: 'ACT-1' }],
     meetings: [{ id: 'MTG-1', projectId: 'P-001', title: '会议', candidates: [{ id: 'C-1', targetItemId: 'WI-001', confirmed: true, mode: 'append' }] }],
     risks: [{ id: 'RSK-1', projectId: 'P-001', linkedItemId: 'WI-001' }],
@@ -84,8 +84,8 @@ test('reparented children preserve inherited module and contract scope without c
   const db = openDatabase(path.join(dir, 'workspace.db'));
   try {
     const data = fixture();
-    data.contracts[0].modules.push({ id: 'MOD-1', name: '合同外模块', scope: 'in' });
-    data.contracts.push({ id: 'CT-2', projectId: 'P-001', name: '其他合同', modules: [{ id: 'MOD-2', name: '上级模块', scope: 'in' }], clauses: [] });
+    data.contracts[0].modules.push({ id: 'MOD-1', contractId: 'CT-001', name: '合同外模块', scope: 'in' });
+    data.contracts.push({ id: 'CT-2', projectId: 'P-001', name: '其他合同', modules: [{ id: 'MOD-2', contractId: 'CT-2', name: '上级模块', scope: 'in' }], clauses: [] });
     data.workItems.push({ ...data.workItems[0], id: 'WI-ROOT', title: '更上级', parentId: null, contractId: 'CT-2', contractModuleId: 'MOD-2', contractScope: 'in', activities: [] });
     Object.assign(data.workItems[0], { parentId: 'WI-ROOT', contractId: 'CT-001', contractModuleId: 'MOD-1', contractScope: 'out' });
     data.workItems.push({ ...data.workItems[1], id: 'WI-UNASSIGNED', title: '明确不归属', attributionMode: 'unassigned', contractScope: 'out' });
@@ -114,7 +114,7 @@ test('deeper descendants retain scope even when their direct parent attribution 
   const db = openDatabase(path.join(dir, 'workspace.db'));
   try {
     const data = fixture();
-    data.contracts[0].modules.push({ id: 'MOD-IN', name: '合同内模块', scope: 'in' }, { id: 'MOD-OUT', name: '合同外模块', scope: 'out' });
+    data.contracts[0].modules.push({ id: 'MOD-IN', contractId: 'CT-001', name: '合同内模块', scope: 'in' }, { id: 'MOD-OUT', contractId: 'CT-001', name: '合同外模块', scope: 'out' });
     data.workItems.push({ ...data.workItems[0], id: 'WI-ROOT', title: '上级', parentId: null, contractId: 'CT-001', contractModuleId: 'MOD-IN', contractScope: undefined, activities: [] });
     Object.assign(data.workItems[0], { parentId: 'WI-ROOT', contractId: '', contractModuleId: '', contractScope: 'in' });
     data.workItems.push({ ...data.workItems[1], id: 'WI-GRANDCHILD', title: '合同外模块的孙项', parentId: 'WI-002', contractId: 'CT-001', contractModuleId: 'MOD-OUT', contractScope: undefined, attributionMode: 'custom' });

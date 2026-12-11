@@ -32,7 +32,10 @@ declare global {
     desktop?: {
       platform: NodeJS.Platform;
       getSettings(): Promise<Settings>;
+      getHomeDir(): Promise<string>;
+      switchHome(mode: 'move' | 'use'): Promise<boolean>;
       setSetting(key: SettingKey, value: boolean): Promise<Settings>;
+      setProjectBaseDir(dir: string): Promise<Settings>;
       loadWorkspace(options?: { sampleMode?: boolean; background?: boolean }): Promise<{
         data: unknown | null;
         storagePath: string;

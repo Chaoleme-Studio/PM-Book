@@ -8,7 +8,7 @@ test('cross-project worklog does not inherit another project module',()=>{
  const run=(...args)=>spawnSync(process.execPath,[path.resolve('scripts/pmbook-cli.mjs'),...args,'--data',file,'--json'],{encoding:'utf8',env});
  try{
   const wi={id:'WI-001',projectId:'P-1',relatedProjectIds:['P-2'],title:'跨项目事项',type:'任务',parentId:null,status:'进行中',ownerId:'U-ME',participantIds:[],contractId:'CT-1',contractModuleId:'MOD-1',contractScope:'in',activities:[],assignments:[],sources:[],actions:[],fileIds:[]};
-  const data={workspaceUid:'contract-only',hoursPerDay:8,projects:[{id:'P-1',name:'甲项目'},{id:'P-2',name:'乙项目'}],people:[{id:'U-ME',name:'本人'}],workItems:[wi],contracts:[{id:'CT-1',projectId:'P-1',name:'甲合同',modules:[{id:'MOD-1',name:'甲模块',scope:'in'}],clauses:[]},{id:'CT-2',projectId:'P-2',name:'乙合同',modules:[{id:'MOD-2',name:'乙模块',scope:'in'}],clauses:[]}],worklogs:[],signals:[],meetings:[],files:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]};
+  const data={workspaceUid:'contract-only',hoursPerDay:8,projects:[{id:'P-1',name:'甲项目'},{id:'P-2',name:'乙项目'}],people:[{id:'U-ME',name:'本人'}],workItems:[wi],contracts:[{id:'CT-1',projectId:'P-1',name:'甲合同',modules:[{id:'MOD-1',contractId:'CT-1',name:'甲模块',scope:'in'}],clauses:[]},{id:'CT-2',projectId:'P-2',name:'乙合同',modules:[{id:'MOD-2',contractId:'CT-2',name:'乙模块',scope:'in'}],clauses:[]}],worklogs:[],signals:[],meetings:[],files:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]};
   writeWorkspaceToDb(db,data);
   const r=run('worklogs','add','--item','WI-001','--project','P-2','--date','2026-12-01','--hours','2','--note','乙合同投入');assert.equal(r.status,0,r.stderr);const result=JSON.parse(r.stdout).worklog;
   assert.equal(result.projectId,'P-2');

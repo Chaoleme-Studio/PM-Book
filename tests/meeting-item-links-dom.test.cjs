@@ -73,6 +73,26 @@ test('meeting links work in both views and deleted targets remain historical', {
     assert.ok(readWorkspaceFromDb(db).workItems.find((entry) => entry.id === task.id).sources
       .some((entry) => entry.type === '会议关联' && entry.refId === first.id), 'manual link must survive a SQLite read');
 
+    store.addMeetingCandidate(first.id, 'U-ME', '待删除的未确认行动项');
+    await tick();
+    const pending = store.meetings.find((entry) => entry.id === first.id).candidates[0];
+    const deleteActionButton = () => root.querySelector('[aria-label="删除行动项"]');
+    assert.ok(deleteActionButton(), '未确认行动项应有删除入口');
+    deleteActionButton().click(); await tick();
+    assert.match(store.confirmDialog.message, /任务和已记录的推进会保留/);
+    store.closeConfirmDialog();
+    assert.ok(first.candidates.some((entry) => entry.id === pending.id), '取消确认不能删除行动项');
+    deleteActionButton().click(); await tick();
+    store.updateMeetingCandidate(first.id, pending.id, { text: '其他来源更新后的行动项' });
+    store.confirmActiveDialog(); await tick();
+    assert.ok(first.candidates.some((entry) => entry.id === pending.id), '确认期间发生变更时不能删除新内容');
+    deleteActionButton().click(); await tick();
+    store.confirmActiveDialog(); await tick();
+    assert.equal(first.candidates.some((entry) => entry.id === pending.id), false);
+    assert.equal(await store.flushPendingPersistence(), true);
+    assert.equal(readWorkspaceFromDb(db).meetings.find((entry) => entry.id === first.id).candidates.length, 0,
+      '删除未确认行动项必须写入数据库');
+
     store.addMeetingCandidate(first.id, 'U-ME', '跟进数据核实', task.id, projectId);
     const candidate = store.meetings.find((entry) => entry.id === first.id).candidates[0];
     store.confirmMeetingCandidate(first.id, candidate.id, projectId); await tick();
@@ -124,6 +144,16 @@ test('meeting links work in both views and deleted targets remain historical', {
     assert.ok(deleted.confirmed && deleted.targetItemId);
     assert.equal(deleted.deletedTargetItemTitle, undefined);
     const replacementId = deleted.targetItemId;
+    await tick();
+    assert.ok(deleteActionButton(), '已生成任务的行动项仍应有删除入口');
+    deleteActionButton().click(); await tick();
+    assert.match(store.confirmDialog.message, /需求、任务和已记录的推进会保留/);
+    store.confirmActiveDialog(); await tick();
+    assert.equal(await store.flushPendingPersistence(), true);
+    const afterCandidateRemoval = readWorkspaceFromDb(db);
+    assert.equal(afterCandidateRemoval.meetings.find((entry) => entry.id === first.id).candidates.length, 0);
+    assert.ok(afterCandidateRemoval.workItems.some((entry) => entry.id === replacementId),
+      '删除会议行动项不能连带删除已生成任务');
     store.deleteMeeting(first.id);
     assert.ok(store.workItems.some((entry) => entry.id === replacementId), 'deleting meeting keeps the generated task');
     store.openInspector('item', replacementId); await mount(InspectorPanel);

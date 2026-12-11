@@ -3,15 +3,15 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ArrowLeft, ExternalLink } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
+import { isPlannedWorklog } from '@core/itemActivity';
 import { isActiveWorkItem, workItemStatusLabel, workItemTypeLabel } from '@/utils/workItemDisplay';
-import { getWeekRange, isDateInWeek } from '@/utils/week';
-import { isValidCalendarDate } from '@/utils/meetingSchedule';
+import { getWeekRange, isDateInWeek } from '@core/week';
+import { isValidCalendarDate } from '@core/meetingSchedule';
 import {
   findContractAndModule,
   flattenHierarchyTree,
   resolveItemAttribution,
-} from '@/utils/hierarchyRollup';
+} from '@core/hierarchyRollup';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartPalette, getChartTokens, getStatusChartColor } from '@/utils/chartTheme';
 import AnalyticsBudgetTab from '@/features/analytics/AnalyticsBudgetTab.vue';
@@ -1754,7 +1754,7 @@ const budgetSingleProjectContractGroups = computed<ContractModuleGroupView[]>(()
                 ? `共 ${store.activeProjects.length} 个未归档项目`
                 : includeInactiveOrExternalPeople
                   ? `共 ${activePeopleLibraryCount} 名在库成员（含停用/外部）`
-                  : `共 ${activePeopleLibraryCount} 名内部活跃成员`
+                  : `共 ${activePeopleLibraryCount} 名活跃项目成员`
             }}
           </div>
         </div>

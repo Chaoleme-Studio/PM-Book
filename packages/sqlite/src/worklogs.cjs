@@ -72,17 +72,26 @@ const worklogsIndexesDDL = `
   CREATE INDEX idx_worklogs_meeting_date ON worklogs(meeting_id, date);
   CREATE INDEX idx_worklogs_module_date ON worklogs(contract_module_id, date)`;
 
-const worklogsCreateDDL = `${worklogsDDL};${worklogsIndexesDDL}`;
+const worklogAttributionGuardsDDL = `
+CREATE TRIGGER IF NOT EXISTS worklog_attribution_insert_guard BEFORE INSERT ON worklogs
+WHEN (NEW.attribution_mode IS NOT NULL AND NEW.attribution_mode NOT IN ('inherit','custom','unassigned'))
+  OR (NEW.attribution_mode IS NULL AND COALESCE(NEW.contract_module_id,'') <> '')
+BEGIN SELECT RAISE(ABORT, '工作记录的合同归属方式无效'); END;
+CREATE TRIGGER IF NOT EXISTS worklog_attribution_update_guard BEFORE UPDATE OF attribution_mode,contract_module_id ON worklogs
+WHEN (NEW.attribution_mode IS NOT NULL AND NEW.attribution_mode NOT IN ('inherit','custom','unassigned'))
+  OR (NEW.attribution_mode IS NULL AND COALESCE(NEW.contract_module_id,'') <> '')
+BEGIN SELECT RAISE(ABORT, '工作记录的合同归属方式无效'); END;`;
+
+const worklogsCreateDDL = `${worklogsDDL};${worklogsIndexesDDL};${worklogAttributionGuardsDDL}`;
 
 function worklogsTableState(db) {
   const cols = db.prepare("PRAGMA table_info('worklogs')").all();
   if (!cols.length) return 'missing';
-  return cols.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalWorklogs(db) {
   const state = worklogsTableState(db);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error('工作记录表尚未初始化。');
 }
 
@@ -113,14 +122,12 @@ function fromRow(row) {
 function readWorklogs(db) {
   const state = worklogsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   return drizzleNodeSqlite(db).select().from(worklogs).orderBy(asc(worklogs.sortOrder)).all().map(fromRow);
 }
 
 function queryWorklogs(db, filters = {}) {
   const state = worklogsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
 
   const applyFilters = (rows) => rows.filter((row) =>
     (!filters.project || row.projectId === filters.project) &&
@@ -145,7 +152,6 @@ function queryWorklogs(db, filters = {}) {
 function queryWorklogAttributionGroups(db, filters = {}) {
   const state = worklogsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   const where = [];
   if (filters.project) where.push(eq(worklogs.projectId, filters.project));
   if (filters.person) where.push(eq(worklogs.personId, filters.person));
@@ -170,7 +176,6 @@ function queryWorklogAttributionGroups(db, filters = {}) {
 function queryAnalyticsWorklogs(db, filters = {}) {
   const state = worklogsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   const where = [];
   if (filters.project) where.push(eq(worklogs.projectId, filters.project));
   if (filters.person) where.push(eq(worklogs.personId, filters.person));
@@ -213,6 +218,7 @@ module.exports = {
   worklogsDDL,
   worklogsCreateDDL,
   worklogsIndexesDDL,
+  worklogAttributionGuardsDDL,
   worklogsTableState,
   readWorklogs,
   queryWorklogs,

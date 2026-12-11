@@ -63,7 +63,7 @@ test('SQLite supports daily/manual backups and non-reusable IDs', () => {
       writeWorkspaceToDb(db, {
         projects: [{ id: 'P-001', code: 'PRJ-001', name: '测试项目A', archived: false }],
         people: [{ id: 'U-ME', name: '我自己' }],
-        workItems: [{ id: 'WI-005', projectId: 'P-001', status: '进行中', title: '测试事项', ownerId: 'U-ME', lastMovedAt: '2026-12-01' }],
+        workItems: [{ id: 'WI-005', projectId: 'P-001', type: '任务', status: '进行中', title: '测试事项', ownerId: 'U-ME', lastMovedAt: '2026-12-01' }],
         worklogs: [{ id: 'WL-001', date: '2026-12-01', personId: 'U-ME', projectId: 'P-001', itemId: 'WI-005', hours: 2, note: '测试记录' }],
         theme: 'dark',
         hoursPerDay: 7.5,
@@ -627,7 +627,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
       const oldItemObj = deskReassign.workItems.find((w) => w.id === cliItem.id);
       oldItemObj.activities = oldItemObj.activities.filter((a) => a.worklogId !== cliWl.id);
       const newItemObj = deskReassign.workItems.find((w) => w.id === deskItem.id);
-      newItemObj.activities.unshift({ date: movedWl.date, actor: '我自己', kind: 'progress', text: `[工时 ${movedWl.hours}h] ${movedWl.note}`, worklogId: cliWl.id });
+      newItemObj.activities.unshift({ id: 'ACT-reassigned', date: movedWl.date, actor: '我自己', kind: 'progress', text: `[工时 ${movedWl.hours}h] ${movedWl.note}`, worklogId: cliWl.id });
       const resReassign = saveWorkspaceSafe(db, deskReassign, { baseRevision: revReassign, baseSnapshot: snapReassign });
       assert.equal(resReassign.merged, true);
       const afterReassignDb = readWorkspaceFromDb(db);
@@ -640,7 +640,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
       snapBack.worklogs.find((wl) => wl.id === cliWl.id).itemId = cliItem.id;
       snapBack.worklogs.find((wl) => wl.id === cliWl.id).projectId = cliProj.id;
       snapBack.workItems.find((w) => w.id === deskItem.id).activities = snapBack.workItems.find((w) => w.id === deskItem.id).activities.filter((a) => a.worklogId !== cliWl.id);
-      snapBack.workItems.find((w) => w.id === cliItem.id).activities.unshift({ date: movedWl.date, actor: '我自己', kind: 'progress', text: `[工时 ${movedWl.hours}h] ${movedWl.note}`, worklogId: cliWl.id });
+      snapBack.workItems.find((w) => w.id === cliItem.id).activities.unshift({ id: 'ACT-back', date: movedWl.date, actor: '我自己', kind: 'progress', text: `[工时 ${movedWl.hours}h] ${movedWl.note}`, worklogId: cliWl.id });
       writeWorkspaceToDb(db, snapBack);
 
       // Delete worklog (Desktop) vs concurrent update same worklog (CLI) -> both worklog AND linked ActivityEntry must survive!
@@ -683,7 +683,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
         candidates: [],
       });
       const deskCliItem = desk3.workItems.find((w) => w.id === cliItem.id);
-      deskCliItem.sources.push({ type: '会议原文', refId: 'MTG-001', label: '桌面会议', quote: '纪要' });
+      deskCliItem.sources.push({ id: 'SRC-desk-meeting', type: '会议原文', refId: 'MTG-001', label: '桌面会议', quote: '纪要' });
       const deskCliWl = desk3.worklogs.find((wl) => wl.id === cliWl.id);
       deskCliWl.note = '桌面修改工时说明';
       const deskCliAct = deskCliItem.activities.find((a) => a.worklogId === cliWl.id);
@@ -1420,7 +1420,7 @@ test('in-flight collision remaps new frozen reports without changing existing or
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-report-inflight-'));
   const db = openDatabase(path.join(dir, 'pmbook.db'));
   const copy = (value) => JSON.parse(JSON.stringify(value));
-  const item = (id, title) => ({ id, projectId: 'P-001', title, status: '进行中', ownerId: 'U-ME', activities: [] });
+  const item = (id, title) => ({ id, projectId: 'P-001', type: '任务', title, status: '进行中', ownerId: 'U-ME', activities: [] });
   const snapshot = (id, ids) => ({
     id, period: '2026-W49', createdAt: '2026-12-06', totalHours: ids.length, totalDays: ids.length / 8,
     summary: ids.join(' / '), markdown: ids.map((itemId) => `- [${itemId}]`).join('\n'),
@@ -1492,7 +1492,7 @@ test('concurrent report snapshots preserve original prose and warn for reassigne
     const addObjects = (workspace, label) => {
       workspace.projects.push({ id: 'P-001', code: label, name: `${label}项目`, members: [] });
       workspace.people.push({ id: 'U-01', name: `${label}人员` });
-      workspace.workItems.push({ id: 'WI-001', projectId: 'P-001', title: `${label}事项`, status: '进行中', ownerId: 'U-01', activities: [] });
+      workspace.workItems.push({ id: 'WI-001', projectId: 'P-001', type: '任务', title: `${label}事项`, status: '进行中', ownerId: 'U-01', activities: [] });
       workspace.milestones.push({ id: 'MS-001', projectId: 'P-001', title: `${label}里程碑`, status: '未开始' });
       workspace.risks.push({ id: 'RSK-001', projectId: 'P-001', title: `${label}风险`, status: '开放' });
     };
@@ -1767,7 +1767,7 @@ test('CLI worklogs update backdating safely rolls back item.lastMovedAt without 
   }
 });
 
-test('3-way merge reconciles lastMovedAt on concurrent Desktop worklog delete + CLI worklog add and normalizes legacy work_items.sources', () => {
+test('3-way merge reconciles lastMovedAt on concurrent Desktop worklog delete and CLI worklog add', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-merge-lastmoved-'));
   try {
     const dbPath = path.join(dir, 'pmbook.db');
@@ -1991,7 +1991,7 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
     exportContractModulesToCsv,
     canSetParent,
     resolveItemAttribution,
-  } = await import('../src/utils/hierarchyRollup.ts');
+  } = await import('../packages/core/src/hierarchyRollup.ts');
   const {
     savePastedImageToWorkDir,
     importFileToWorkDir,
@@ -2217,7 +2217,7 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
     exportContractModulesToCsv,
     parseContractModulesBatchText,
     parseContractModuleRows,
-  } = await import('../src/utils/hierarchyRollup.ts');
+  } = await import('../packages/core/src/hierarchyRollup.ts');
   const { parseXlsxBufferToRows } = await import('../src/utils/xlsxParser.ts');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-v2-audit-'));
@@ -2435,6 +2435,10 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith('@core/')) {
+        const candidate = path.resolve(__dirname, '..', 'packages', 'core', 'src', `${specifier.slice(6)}.ts`);
+        if (fs.existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+      }
       if (specifier.startsWith('@/')) {
         const rel = specifier.slice(2);
         const tsCandidate = path.resolve(__dirname, '..', 'src', `${rel}.ts`);
@@ -2454,7 +2458,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
     normalizeBoundFolderPath,
     parseContractModuleRows,
     resolveItemAttribution,
-  } = await import('../src/utils/hierarchyRollup.ts');
+  } = await import('../packages/core/src/hierarchyRollup.ts');
   const { parseXlsxBufferToRows } = await import('../src/utils/xlsxParser.ts');
   const {
     hydrateDraftsFromDesktop,
@@ -2996,15 +3000,15 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
         projectId: pMain.id,
         title: '双周协同推进会',
         notes: [
-          '请 @王翔 核实数据，并请 @张勇 提供材料',
-          '请 @李薇 整理采购台账',
-          '请 @赵静 排查服务器故障',
+          `请 @王翔(${uWang.id}) 核实数据，并请 @张勇(${uZhang.id}) 提供材料`,
+          `请 @李薇(${uLi.id}) 整理采购台账`,
+          `请 @赵静(${uZhao.id}) 排查服务器故障`,
         ].join('\n'),
       });
-      store.addMeetingCandidate(mtg.id, uWang.id, '请 @王翔 核实数据', '', pMain.id, { dueDate: '2026-12-20' });
-      store.addMeetingCandidate(mtg.id, uZhang.id, '请 @张勇 提供材料');
-      store.addMeetingCandidate(mtg.id, uLi.id, '请 @李薇 整理采购台账');
-      store.addMeetingCandidate(mtg.id, uZhao.id, '请 @赵静 排查服务器故障');
+      store.addMeetingCandidate(mtg.id, uWang.id, `请 @王翔(${uWang.id}) 核实数据`, '', pMain.id, { dueDate: '2026-12-20' });
+      store.addMeetingCandidate(mtg.id, uZhang.id, `请 @张勇(${uZhang.id}) 提供材料`);
+      store.addMeetingCandidate(mtg.id, uLi.id, `请 @李薇(${uLi.id}) 整理采购台账`);
+      store.addMeetingCandidate(mtg.id, uZhao.id, `请 @赵静(${uZhao.id}) 排查服务器故障`);
       for (const candidate of mtg.candidates) store.confirmMeetingCandidate(mtg.id, candidate.id);
       const tasks = mtg.candidates.map((candidate) => store.workItems.find((item) => item.id === candidate.targetItemId));
       assert.deepEqual(tasks.map((item) => item.participantIds), [[uWang.id], [uZhang.id], [uLi.id], [uZhao.id]]);
@@ -3193,7 +3197,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
   const {
     computeExpectedWorkItemRelativeDir,
     parseContractModuleRows,
-  } = await import('../src/utils/hierarchyRollup.ts');
+  } = await import('../packages/core/src/hierarchyRollup.ts');
   const {
     hydrateDraftsFromDesktop,
     loadFormDraft,
@@ -3478,18 +3482,18 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
       const mtg1 = store.createMeeting({
         projectId: pA.id,
         title: '供应商核数例会',
-        notes: '请 @王翔 @张勇 核实数据',
+        notes: `请 @王翔(${uWang.id}) @张勇(${uZhang.id}) 核实数据`,
       });
-      store.addMeetingCandidate(mtg1.id, uWang.id, '请 @王翔 核实数据', '', pA.id, { dueDate: '2026-12-20' });
+      store.addMeetingCandidate(mtg1.id, uWang.id, `请 @王翔(${uWang.id}) 核实数据`, '', pA.id, { dueDate: '2026-12-20' });
       store.confirmMeetingCandidate(mtg1.id, mtg1.candidates[0].id);
       const candTask = store.workItems.find((item) => item.id === mtg1.candidates[0].targetItemId);
       assert.deepEqual([...candTask.participantIds].sort(), [uWang.id, uZhang.id].sort());
 
-      const mtg2 = store.createMeeting({ projectId: pA.id, title: '采购跟进会', notes: '请 @王翔 核实采购数据' });
-      store.addMeetingCandidate(mtg2.id, uWang.id, '请 @王翔 核实采购数据');
+      const mtg2 = store.createMeeting({ projectId: pA.id, title: '采购跟进会', notes: `请 @王翔(${uWang.id}) 核实采购数据` });
+      store.addMeetingCandidate(mtg2.id, uWang.id, `请 @王翔(${uWang.id}) 核实采购数据`);
       store.confirmMeetingCandidate(mtg2.id, mtg2.candidates[0].id);
       const promotedTask1 = store.workItems.find((item) => item.id === mtg2.candidates[0].targetItemId);
-      store.updateMeeting(mtg2.id, { notesHtml: ['请 @王翔 核实采购数据，今天完成'] });
+      store.updateMeeting(mtg2.id, { notesHtml: [`请 @王翔(${uWang.id}) 核实采购数据，今天完成`] });
       store.confirmMeetingCandidate(mtg2.id, mtg2.candidates[0].id);
       assert.equal(mtg2.candidates[0].targetItemId, promotedTask1.id);
       for (const [meeting, task] of [[mtg1, candTask], [mtg2, promotedTask1]]) {
@@ -3681,7 +3685,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
 test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition flush & mid-import edit preservation, atomic in-place reset & backup-failure abort, post-commit .migrating unlink tolerance, unavailable custom dbDir startup guard, COPYFILE_EXCL backup export, explicit numeric rename & SKU-001 module code preservation, async attachment workspace/project routing, monotonic draft version & tombstone anti-resurrection, co-mentioned candidate+body single task promotion, reference-only move without phantom dir pinning, and missing-source dir migration abort', async () => {
   const { createPinia, setActivePinia } = await import('pinia');
   const { usePmBookStore } = await import('../src/stores/pmbook.ts');
-  const { parseContractModuleRows } = await import('../src/utils/hierarchyRollup.ts');
+  const { parseContractModuleRows } = await import('../packages/core/src/hierarchyRollup.ts');
   const {
     clearFormDraft,
     hydrateDraftsFromDesktop,
@@ -4337,9 +4341,9 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
       const mtgCo = store.createMeeting({
         projectId: pMod.id,
         title: '双人共提任务对齐会',
-        notes: '请 @王翔 @张勇 核实数据',
+        notes: `请 @王翔(${uWang.id}) @张勇(${uZhang.id}) 核实数据`,
       });
-      store.addMeetingCandidate(mtgCo.id, uWang.id, '请 @王翔 核实数据');
+      store.addMeetingCandidate(mtgCo.id, uWang.id, `请 @王翔(${uWang.id}) 核实数据`);
 
       store.confirmMeetingCandidate(mtgCo.id, mtgCo.candidates[0].id);
       const promotedByWang = store.workItems.find((item) => item.id === mtgCo.candidates[0].targetItemId);
@@ -4528,7 +4532,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
 test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure & overlap safety, full-window transition edit-lock across IPC + hydrate, atomic migrateActiveDatabaseToDirectory with retired-DB tombstones & backup temp unlink tolerance, workspaceUid-scoped attachment routing & background save error reporting, numeric delete+renumber+rename disambiguation & child-before-parent/duplicate explicit module codes, localStorage QuotaExceeded disk draft survival & tombstones, meeting action isolation & reverse-order promotion migration, custom dbDir restore opt-in, and rootless project migrateWorkItemDirectory abort', async () => {
   const { createPinia, setActivePinia } = await import('pinia');
   const { usePmBookStore } = await import('../src/stores/pmbook.ts');
-  const { parseContractModuleRows } = await import('../src/utils/hierarchyRollup.ts');
+  const { parseContractModuleRows } = await import('../packages/core/src/hierarchyRollup.ts');
   const {
     clearFormDraft,
     getActiveDraftNamespace,
@@ -5631,11 +5635,11 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       const mtgDiffAction = store.createMeeting({
         projectId: pModR4.id,
         title: '合同与变更说明分工会议',
-        notes: '请 @张勇 发送合同变更说明',
+        notes: `请 @张勇(${uZhang.id}) 发送合同变更说明`,
       });
-      store.addMeetingCandidate(mtgDiffAction.id, uWang.id, '请 @王翔 发送合同');
+      store.addMeetingCandidate(mtgDiffAction.id, uWang.id, `请 @王翔(${uWang.id}) 发送合同`);
 
-      store.addMeetingCandidate(mtgDiffAction.id, uZhang.id, '请 @张勇 发送合同变更说明');
+      store.addMeetingCandidate(mtgDiffAction.id, uZhang.id, `请 @张勇(${uZhang.id}) 发送合同变更说明`);
       for (const candidate of mtgDiffAction.candidates) store.confirmMeetingCandidate(mtgDiffAction.id, candidate.id);
       const [wiFromWangDiff, wiFromZhangDiff] = mtgDiffAction.candidates.map((candidate) => store.workItems.find((item) => item.id === candidate.targetItemId));
       assert.notEqual(wiFromWangDiff.id, wiFromZhangDiff.id);

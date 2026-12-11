@@ -21,7 +21,7 @@ const base = {
   transcriptSnippet: '转写 @临时人员', notesHtml: ['<p>第一段</p>', '<p>第二段</p>'],
   chapters: [{ id: 'C-1', title: '议程', timestamp: '00:00', summary: '说明' }, { id: 'C-2', title: '决议', summary: '后续' }],
   candidates: [
-    { ownerId: 'U-temp', text: '历史无 ID 行动项', targetItemId: 'WI-missing', deletedTargetItemTitle: '历史已删任务', mode: 'new', confirmed: false, parentId: null },
+    { id: 'CAN-1', ownerId: 'U-temp', text: '行动项', targetItemId: 'WI-missing', deletedTargetItemTitle: '历史已删任务', mode: 'new', confirmed: false, parentId: null },
     { id: 'CAN-2', projectId: 'P-2', ownerId: 'U-ME', text: '确认需求', targetItemId: 'WI-1', mode: 'append', itemType: '需求', dueDate: '2027-01-01', contractModuleId: 'MOD-1', confirmed: true },
   ],
   createdBy: '外部工具', updatedBy: '外部工具', source: 'cli',
@@ -52,7 +52,7 @@ test('relational roundtrip preserves meeting fields, ordered relations, cancella
     }
     assert.equal(readMeetings(db).find((record) => record.__itemsQuickCreateToken === 'items-session-token')?.id, 'MTG-1');
     assert.equal(readMeetings(db).find((record) => record.__quickCaptureToken === 'capture-session-token')?.id, 'MTG-1');
-    assert.equal(meeting.candidates[0].id, undefined);
+    assert.equal(meeting.candidates[0].id, 'CAN-1');
     assert.equal(meeting.candidates[0].targetItemId, 'WI-missing');
     assert.equal(meeting.candidates[0].deletedTargetItemTitle, '历史已删任务');
     assert.equal(meeting.candidates[1].id, 'CAN-2');
@@ -113,7 +113,7 @@ test('writes are transactional, changed relationships are scoped and large colle
   }
 });
 
-test('unknown fields, invalid exceptions and legacy payload tables are rejected cleanly', () => {
+test('unknown fields and invalid exceptions are rejected cleanly', () => {
   const bad = [
     { ...base, futureField: { value: 'must preserve' } },
     { ...base, candidates: [{ ...base.candidates[0], futureField: 'x' }] },
@@ -133,14 +133,6 @@ test('unknown fields, invalid exceptions and legacy payload tables are rejected 
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    legacy.exec('CREATE TABLE meetings(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, sort_order INTEGER NOT NULL, payload TEXT NOT NULL)');
-    assert.equal(meetingsTableState(legacy), 'legacy');
-    assert.throws(() => readMeetings(legacy), /payload/);
-  } finally {
-    legacy.close();
-  }
 });
 
 test('meeting occurrence semantics distinguish cancellation, ordinary dates and two occurrences moved to the same day', async () => {

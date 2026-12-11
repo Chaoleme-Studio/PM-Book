@@ -31,7 +31,7 @@ import {
   parseContractModulesBatchText,
   resolveItemAttribution,
   type ParsedModuleDraft,
-} from '@/utils/hierarchyRollup';
+} from '@core/hierarchyRollup';
 import { parseXlsxBufferToRows } from '@/utils/xlsxParser';
 import { exportContractModulesXlsx } from '@/utils/contractModulesXlsx';
 import {

@@ -9,7 +9,7 @@ const { openDatabase, readWorkspaceFromDb, saveWorkspaceSafe, writeWorkspaceToDb
 function initial() {
   return {
     workspaceUid: 'uid-a', projects: [], people: [], workItems: [], worklogs: [], signals: [], files: [],
-    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], contracts: [{ id: 'CT-1', projectId: '', direction: 'receivable', code: 'C', version: 'v1', name: '原合同', vendor: '原供应商', totalAmount: 10, paidAmount: 0, signDate: '2026-01-01', modules: [], clauses: [{ no: 'A', title: '原条款', linkedItemIds: [] }], teams: [], installments: [], attachments: [] }],
+    reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], contracts: [{ id: 'CT-1', projectId: '', direction: 'receivable', code: 'C', version: 'v1', name: '原合同', vendor: '原供应商', totalAmount: 10, paidAmount: 0, signDate: '2026-01-01', modules: [], clauses: [{ id: 'CLAUSE-A', no: 'A', title: '原条款', linkedItemIds: [] }], teams: [], installments: [], attachments: [] }],
     meetings: [{ id: 'MTG-1', title: '会议', projectId: '', date: '2026-01-01 09:00', location: '', attendees: [], mediaFiles: [], notesHtml: ['原纪要'], transcriptSnippet: '原转写', chapters: [{ id: 'C1', title: '原章节', timestamp: '', summary: '' }], candidates: [] }],
   };
 }
@@ -27,7 +27,7 @@ function save(db, base, next) {
 test('same-field changes reject the whole transaction and continue rejecting a retry', () => {
   for (const [collection, field, baseValue, externalValue, desktopValue] of [
     ['contracts', 'name', '原合同', '外部合同', '桌面合同'],
-    ['contracts', 'clauses', [{ no: 'A', title: '原条款', linkedItemIds: [] }], [{ no: 'A', title: '外部条款', linkedItemIds: [] }], [{ no: 'A', title: '桌面条款', linkedItemIds: [] }]],
+    ['contracts', 'clauses', [{ id: 'CLAUSE-A', no: 'A', title: '原条款', linkedItemIds: [] }], [{ id: 'CLAUSE-A', no: 'A', title: '外部条款', linkedItemIds: [] }], [{ id: 'CLAUSE-A', no: 'A', title: '桌面条款', linkedItemIds: [] }]],
     ['meetings', 'notesHtml', ['原纪要'], ['外部纪要'], ['桌面纪要']],
     ['meetings', 'transcriptSnippet', '原转写', '外部转写', '桌面转写'],
     ['meetings', 'chapters', [{ id: 'C1', title: '原章节', timestamp: '', summary: '' }], [{ id: 'C1', title: '外部章节', timestamp: '', summary: '' }], [{ id: 'C1', title: '桌面章节', timestamp: '', summary: '' }]],

@@ -1,14 +1,15 @@
 import type { Ref } from 'vue';
 import type { Contract, ContractScope, LocalFileRef, Meeting, MentionSourceKind, NotificationLevel, Person,
   WorkItem, Worklog, WorklogAttributionMode, WorklogEntryType } from '@/types/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { findContractAndModule, resolveItemAttribution } from '@/utils/hierarchyRollup';
-import { isValidCalendarDate, meetingOccurrences, meetingWorklogDate } from '@/utils/meetingSchedule';
-import { extractMentionedPersonIds } from '@/utils/v2Migration';
-import { isValidWorklogHours, planWorklogProgressRemoval, preserveNonWorklogMove, worklogLastMovedAt } from '@/utils/worklogs';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { createActivityId } from '@core/activityId';
+import { findContractAndModule, resolveItemAttribution } from '@core/hierarchyRollup';
+import { isValidCalendarDate, meetingOccurrences, meetingWorklogDate } from '@core/meetingSchedule';
+import { extractMentionedPersonIds } from '@core/mentions';
+import { isValidWorklogHours, planWorklogProgressRemoval, preserveNonWorklogMove, worklogLastMovedAt } from '@core/worklogs';
 import { createWorklogAttribution, describeWorklogContractProjectMismatch, describeWorklogContractSelectionError, isValidNewWorklogTarget,
   isValidWorklogTarget, isWorklogProjectCompatible, resolveNewWorklogProject, resolveUpdatedWorklogProject,
-  resolveWorklogContractSelection, worklogContractProjectMismatch } from '@/utils/worklogAttribution';
+  resolveWorklogContractSelection, worklogContractProjectMismatch } from '@core/worklogAttribution';
 
 type Dependencies = {
   workItems: Ref<WorkItem[]>;
@@ -42,7 +43,7 @@ export function createWorklogActions(deps: Dependencies) {
     persist, persistWorklog, pushToast } = deps;
 
   function recomputeWorkItemLastMovedAt(item: WorkItem, removedOrOldDate?: string): void {
-    item.lastMovedAt = worklogLastMovedAt(item, todayStr(), worklogById.value, removedOrOldDate, 'trim');
+    item.lastMovedAt = worklogLastMovedAt(item, todayStr(), worklogById.value, removedOrOldDate);
   }
 
   function addWorklog(
@@ -217,12 +218,12 @@ export function createWorklogActions(deps: Dependencies) {
         const today = todayStr();
         const isActualEffective = !isPlannedWorklog(wl) && cleanDate <= today;
         if (isActualEffective) {
-          preserveNonWorklogMove(item, 'trim');
+          preserveNonWorklogMove(item);
           if (!item.lastMovedAt || cleanDate >= item.lastMovedAt) {
             item.lastMovedAt = cleanDate;
           }
         }
-        const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+        const actId = createActivityId();
         if (attachmentFileIds.length > 0) {
           if (!Array.isArray(item.fileIds)) item.fileIds = [];
           for (const fid of attachmentFileIds) {
@@ -513,7 +514,7 @@ export function createWorklogActions(deps: Dependencies) {
           oldItem.activities = oldItem.activities.filter((a) => a.worklogId !== worklogId);
           recomputeWorkItemLastMovedAt(oldItem, oldDate);
         } else {
-          // Legacy worklog originally logged without synced progress: remember unsynced flag across unlink -> re-link
+          // Preserve the unsynced setting when unlinking and relinking a worklog.
           wl.syncToItemProgress = false;
         }
       }
@@ -528,10 +529,7 @@ export function createWorklogActions(deps: Dependencies) {
         const linkedAct = item.activities.find((a) => a.worklogId === worklogId);
         if (linkedAct) {
           if (isActualEffective && (!wasActualEffective || wl.date > oldDate)) {
-            preserveNonWorklogMove(item, 'trim');
-          }
-          if (!linkedAct.id) {
-            linkedAct.id = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+            preserveNonWorklogMove(item);
           }
           linkedAct.date = wl.date;
           linkedAct.actor = syncedActor;
@@ -572,9 +570,9 @@ export function createWorklogActions(deps: Dependencies) {
           }
         } else if (oldItemId !== wl.itemId && wl.syncToItemProgress !== false && (hadLinkedActivityOnOld || !oldItemId)) {
           if (isActualEffective) {
-            preserveNonWorklogMove(item, 'trim');
+            preserveNonWorklogMove(item);
           }
-          const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+          const actId = createActivityId();
           const combinedAttIds = Array.from(
             new Set([...movedAttachmentIds, ...(patch.attachmentFileIds ?? []).filter(Boolean)])
           );
@@ -634,7 +632,7 @@ export function createWorklogActions(deps: Dependencies) {
     worklogs.value = worklogs.value.filter((x) => x.id !== worklogId);
     // Remove auto-synced activity entry from any WorkItem referencing this worklog & safely recompute lastMovedAt
     for (const item of workItems.value) {
-      const removal = planWorklogProgressRemoval(item, worklogId, oldDate, todayStr(), worklogById.value, 'trim');
+      const removal = planWorklogProgressRemoval(item, worklogId, oldDate, todayStr(), worklogById.value);
       if (removal) {
         item.activities = removal.activities;
         item.lastMovedAt = removal.lastMovedAt;

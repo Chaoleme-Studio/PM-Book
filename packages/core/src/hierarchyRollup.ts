@@ -80,7 +80,7 @@ export function validateWorkItemParent(
 }
 
 /**
- * Enforces V2 rule: Only '需求' can contain child sub-requirements or tasks; '任务' is an execution leaf.
+ * Only '需求' can contain child sub-requirements or tasks; '任务' is an execution leaf.
  */
 export function canSetWorkItemParent(
   allItems: ReadonlyArray<WorkItem>,
@@ -110,7 +110,7 @@ export interface FlattenedTreeNode<T> {
 
 type HierarchyNode = { id: string; parentId?: string | null };
 
-/** Build the valid forest once, including the legacy behaviour for broken/cyclic paths. */
+/** Build a valid forest even when paths are broken or cyclic. */
 function buildHierarchyChildren<T extends HierarchyNode>(nodes: ReadonlyArray<T>): Map<string | null, T[]> {
   const byId = new Map<string, T>();
   const duplicates = new Set<string>();
@@ -289,9 +289,7 @@ export function resolveItemAttribution(
     if (!contractModuleId && cur.contractModuleId) {
       contractModuleId = cur.contractModuleId;
     }
-    if (!contractId && (cur.contractId || cur.contractRef?.contractId)) {
-      contractId = cur.contractId || cur.contractRef?.contractId || '';
-    }
+    if (!contractId && cur.contractId) contractId = cur.contractId;
     if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
       explicitScope = cur.contractScope;
     }
@@ -318,13 +316,19 @@ export function resolveItemAttribution(
  * Respects `wl.attributionMode`:
  * - 'unassigned': explicitly unlinked from any contract module (never re-inherits item's module!)
  * - 'custom': explicitly assigned to `wl.contractModuleId` / `wl.contractScope`
- * - 'inherit' (or undefined): inherits from `wl.itemId` unless explicitly overridden on `wl`.
+ * - 'inherit' (or omitted without an explicit module): follows `wl.itemId`.
  */
 export function resolveWorklogAttribution(
   wl: Worklog,
   itemById: ReadonlyMap<string, WorkItem>,
   contracts: ReadonlyArray<Contract>
 ): EffectiveWorkAttribution {
+  if (wl.attributionMode !== undefined && !['inherit', 'custom', 'unassigned'].includes(wl.attributionMode)) {
+    throw new Error(`工作记录 ${wl.id} 的归属方式无效。`);
+  }
+  if (wl.attributionMode === undefined && wl.contractModuleId) {
+    throw new Error(`工作记录 ${wl.id} 的合同模块缺少明确归属方式。`);
+  }
   const linkedItem = wl.itemId ? itemById.get(wl.itemId) : undefined;
   const inherited = linkedItem
     ? resolveItemAttribution(linkedItem, itemById, contracts)
@@ -341,16 +345,12 @@ export function resolveWorklogAttribution(
     };
   }
 
-  if (wl.attributionMode === 'custom' || (wl.attributionMode === undefined && Boolean(wl.contractModuleId))) {
+  if (wl.attributionMode === 'custom') {
     const { contract, module } = findContractAndModuleShallow(contracts, wl.contractId || inherited.contractId, wl.contractModuleId);
     const finalContractId = contract?.id ?? wl.contractId ?? '';
     const finalModuleId = module?.id ?? '';
-    const inheritedSameModuleScope =
-      wl.attributionMode === undefined && linkedItem && inherited.contractModuleId === finalModuleId
-        ? inherited.contractScope
-        : undefined;
     const finalScope: ContractScope =
-      wl.contractScope ?? inheritedSameModuleScope ?? module?.scope ?? (finalModuleId || finalContractId ? 'in' : 'out');
+      wl.contractScope ?? module?.scope ?? (finalModuleId || finalContractId ? 'in' : 'out');
     return {
       projectId,
       contractId: finalContractId,

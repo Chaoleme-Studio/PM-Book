@@ -3,10 +3,10 @@ import { computed, nextTick, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { clearFormDraft, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
-import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
+import { findContractAndModule, flattenHierarchyTree } from '@core/hierarchyRollup';
 import { temporaryMentionsInText } from '@/utils/mentions';
 import { splitQuickCapture } from '@/utils/quickCapture';
-import { extractMentionedPersonIds } from '@/utils/v2Migration';
+import { extractMentionedPersonIds } from '@core/mentions';
 import type { CanonicalWorkItemType, Meeting, Person, Project, SignalCapture, WorkItem } from '@/types/pmbook';
 
 type CaptureMode = 'signal' | CanonicalWorkItemType;

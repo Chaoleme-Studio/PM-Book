@@ -18,8 +18,8 @@ test('sample recurring tasks cover the current week and supplement safely withou
     const { createPinia, setActivePinia } = await import('pinia');
     server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const { createEmptyWorkspace, createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
-    const { getWeekRange } = await server.ssrLoadModule('/src/utils/week.ts');
-    const { getRecurringTaskOccurrences } = await server.ssrLoadModule('/src/utils/recurringTasks.ts');
+    const { getWeekRange } = await server.ssrLoadModule('/packages/core/src/week.ts');
+    const { getRecurringTaskOccurrences } = await server.ssrLoadModule('/packages/core/src/recurringTasks.ts');
     const empty = createEmptyWorkspace();
     assert.equal(empty.workItems.length, 0);
     assert.equal(empty.worklogs.length, 0);

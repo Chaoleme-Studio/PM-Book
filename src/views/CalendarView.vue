@@ -6,11 +6,11 @@ import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { Bell, CalendarClock, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { formatLocalDate, parseLocalDate } from '@/utils/week';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { isValidCalendarDate, meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
-import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
-import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
+import { formatLocalDate, parseLocalDate } from '@core/week';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { isValidCalendarDate, meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@core/meetingSchedule';
+import { getRecurringTaskOccurrences } from '@core/recurringTasks';
+import { findContractAndModule, flattenHierarchyTree } from '@core/hierarchyRollup';
 import type { Meeting, WorkItem, Worklog } from '@/types/pmbook';
 
 type CalendarMode = 'day' | 'week' | 'month' | 'year';
@@ -382,7 +382,7 @@ const calendarMeetings = computed(() => {
 const calendarMeetingDates = computed(() => new Set(calendarMeetings.value.filter((entry) => !entry.cancelled).map((entry) => entry.date)));
 const calendarCancelledMeetingDates = computed(() => new Set(calendarMeetings.value.filter((entry) => entry.cancelled).map((entry) => entry.date)));
 
-// Build unified CalendarSpanEvent list: Holidays + Scheduled Multi-Day WorkItems + V2 Single-Day DueDate + Follow-up Reminders + Milestones + Meetings + Daily Worklog Bars
+// Build calendar events for holidays, scheduled items, due dates, follow-ups, milestones, meetings, and worklogs.
 const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
   const list: CalendarSpanEvent[] = [...holidaySpanEvents.value];
 
@@ -407,7 +407,7 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
     }
   }
 
-  // 1b. V2 single-day dueDate bars for active items without cross-day startDate+endDate span
+  // 1b. Single-day due dates for active items without a scheduled date range.
   for (const w of store.workItems) {
     if (w.recurrence) continue;
     if (w.status === '已终止' || w.status === '已完成') continue;
@@ -918,9 +918,9 @@ function openYearDay(ymd: string): void {
       </div>
 
       <div class="cal-filter-cluster">
-        <select v-model="personFilter" class="mini-select cal-person-select" aria-label="筛选人员" :title="personFilter === 'ALL' ? (includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员') : (selectablePeople.find((person) => person.id === personFilter)?.name || personFilter)">
+        <select v-model="personFilter" class="mini-select cal-person-select" aria-label="筛选人员" :title="personFilter === 'ALL' ? (includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部项目成员') : (selectablePeople.find((person) => person.id === personFilter)?.name || personFilter)">
           <option value="ALL">
-            {{ includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部内部成员' }}
+            {{ includeInactiveOrExternal ? '全部成员（含停用/外部）' : '全部项目成员' }}
           </option>
           <option v-for="p in selectablePeople" :key="p.id" :value="p.id">
             {{ p.name }}{{ p.archived ? '（已停用）' : '' }}{{ p.external ? '（外部）' : '' }}
@@ -1514,7 +1514,7 @@ function openYearDay(ymd: string): void {
                   </div>
                 </div>
                 <div class="cal-worklog-note">
-                  {{ wl.note }}
+                  <MentionText :text="wl.note" />
                 </div>
               </div>
             </div>

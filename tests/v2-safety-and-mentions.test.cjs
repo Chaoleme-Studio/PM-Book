@@ -242,7 +242,7 @@ test('cross-process draft writes serialize and a tombstone wins equal timestamps
     if (!fs.existsSync(release)) fs.writeFileSync(release, '1');
     oldWrite?.kill();
     clear?.kill();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -282,7 +282,7 @@ test('concurrent person ID collisions remap explicit mentions in notes and their
     const second = structuredClone(base);
     second.people.push({ id: 'U-01', name: '张三', short: '张' });
     second.notes.push({ id: 'NOTE-001', title: '笔记', projectId: '', tags: [], contentHtml: '<p><span class="pm-mention" data-person-id="U-01">@张三(U-01)</span></p>', pinned: false, createdAt: '', updatedAt: '' });
-    second.workItems.push({ id: 'WI-001', projectId: '', title: '请 @张三 核实', titleMentionText: '请 @张三(U-01) 核实', summary: '', activities: [], relatedProjectIds: [] });
+    second.workItems.push({ id: 'WI-001', projectId: '', type: '任务', title: '请 @张三 核实', titleMentionText: '请 @张三(U-01) 核实', summary: '', activities: [], relatedProjectIds: [] });
     second.signals.push({ id: 'SIG-001', projectId: '', raw: '@张三(U-01) 复核', mentions: ['U-01'], sourceHint: '', aiSuggestion: '', createdAt: '' });
     const result = saveWorkspaceSafe(db, second, { baseRevision: base.revision, baseSnapshot: base });
     const newId = result.idRemaps.people['U-01'];
@@ -305,11 +305,11 @@ test('mention picker disambiguates identical names and milestone links survive S
   globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) };
   globalThis.document = { documentElement: { setAttribute() {} } };
   globalThis.window = { desktop: {}, localStorage: globalThis.localStorage };
-  const server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
+  const server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
   try {
     const { mentionToken, splitMentionText, decodeMentionEditorText, encodeMentionEditorText, applyMentionEditorEdit } = await server.ssrLoadModule('/src/utils/mentions.ts');
-    const { extractMentionedPersonIds } = await server.ssrLoadModule('/src/utils/v2Migration.ts');
-    const { parseContractModuleRows } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
+    const { extractMentionedPersonIds } = await server.ssrLoadModule('/packages/core/src/mentions.ts');
+    const { parseContractModuleRows } = await server.ssrLoadModule('/packages/core/src/hierarchyRollup.ts');
     const drafts = await server.ssrLoadModule('/src/utils/drafts.ts');
     drafts.setActiveDraftNamespace('prod:old-generation');
     drafts.saveFormDraft('item-progress:WI-001', { text: '旧草稿' });
@@ -321,6 +321,8 @@ test('mention picker disambiguates identical names and milestone links survive S
     assert.deepEqual(extractMentionedPersonIds(`${token} 请核实`, people), ['U-02']);
     assert.deepEqual(extractMentionedPersonIds('@旧名字(U-02) 请核实', people), ['U-02']);
     assert.deepEqual(extractMentionedPersonIds('@张三(U-02) 请核实', [people[0]]), []);
+    assert.deepEqual(extractMentionedPersonIds('@张三 请核实', [people[0]]), [], 'plain names do not identify a person');
+    assert.equal(splitMentionText('@张三 请核实', people)[0].mentioned, false);
     assert.equal(splitMentionText(`${token} 请核实`, people).filter((part) => part.mentioned)[0].text, token);
     const editor = decodeMentionEditorText(`请 ${token} 核实`, people);
     assert.equal(editor.text, '请 @张三 核实');
@@ -364,13 +366,13 @@ test('mention picker disambiguates identical names and milestone links survive S
     assert.ok(namedTitle.participantIds.includes(second.id));
     const wang = store.createPerson({ name: '王翔' });
     const zhang = store.createPerson({ name: '张勇' });
-    const meeting = store.createMeeting({ projectId: project.id, title: '核实会议', notes: '请 @王翔 @张勇 核实数据，今天完成' });
-    store.addMeetingCandidate(meeting.id, wang.id, '请 @王翔 核实数据');
+    const meeting = store.createMeeting({ projectId: project.id, title: '核实会议', notes: `请 ${mentionToken(wang)} ${mentionToken(zhang)} 核实数据，今天完成` });
+    store.addMeetingCandidate(meeting.id, wang.id, `请 ${mentionToken(wang)} 核实数据`);
     store.confirmMeetingCandidate(meeting.id, meeting.candidates[0].id);
     const meetingTask = store.workItems.find((item) => item.id === meeting.candidates[0].targetItemId);
     assert.deepEqual([...meetingTask.participantIds].sort(), [wang.id, zhang.id].sort());
-    const separateMeeting = store.createMeeting({ projectId: project.id, title: '分别核实', notes: '请 @王翔 核实数据，今天完成' });
-    store.addMeetingCandidate(separateMeeting.id, wang.id, '请 @王翔 核实数据');
+    const separateMeeting = store.createMeeting({ projectId: project.id, title: '分别核实', notes: `请 ${mentionToken(wang)} 核实数据，今天完成` });
+    store.addMeetingCandidate(separateMeeting.id, wang.id, `请 ${mentionToken(wang)} 核实数据`);
     store.confirmMeetingCandidate(separateMeeting.id, separateMeeting.candidates[0].id);
     assert.notEqual(separateMeeting.candidates[0].targetItemId, meetingTask.id);
     const contract = store.createContract({ projectId: project.id, name: '商城合同', totalAmount: 1 });
@@ -452,7 +454,7 @@ test('mention picker disambiguates identical names and milestone links survive S
     releaseMove();
     assert.equal(await moving, true);
     await switching;
-    const oldWorkspace = JSON.parse(storage.get('pmbook_prod_v2_workspace'));
+    const oldWorkspace = JSON.parse(storage.get('pmbook_preview_workspace'));
     assert.equal(oldWorkspace.files.find((file) => file.id === 'F-900').absolutePath, path.join(dir, 'renamed.txt'));
     assert.equal(fs.readFileSync(path.join(dir, 'renamed.txt'), 'utf8'), 'important');
   } finally {
@@ -470,7 +472,7 @@ test('concurrent workspace saves merge added participants and honor a base parti
   try {
     writeWorkspaceToDb(first, {
       projects: [], people: [{ id: 'U-00', name: '旧参与人' }, { id: 'U-01', name: '甲' }, { id: 'U-02', name: '乙' }],
-      workItems: [{ id: 'WI-001', projectId: '', status: '进行中', title: '协作任务', ownerId: 'U-ME', participantIds: ['U-00'] }],
+      workItems: [{ id: 'WI-001', projectId: '', type: '任务', status: '进行中', title: '协作任务', ownerId: 'U-ME', participantIds: ['U-00'] }],
     });
     second = openDatabase(dbPath);
     const base = readWorkspaceFromDb(first);
@@ -504,7 +506,7 @@ test('persisted participants survive workspace reload and manual removal', async
     writeWorkspaceToDb(db, {
       projects: [], people: [{ id: 'U-ME', name: '我' }, { id: 'U-01', name: '张三' }, { id: 'U-02', name: '张三' }, { id: 'U-03', name: '李四' }],
       workItems: [
-        { id: 'WI-001', projectId: '', type: '任务', status: '进行中', title: '请 @张三(U-02) 校对', ownerId: 'U-ME', participantIds: ['U-01', 'U-02', 'U-03'], summary: '', activities: [{ text: '推进', mentions: ['U-03'] }], actions: [], sources: [], fileIds: [] },
+        { id: 'WI-001', projectId: '', type: '任务', status: '进行中', title: '请 @张三(U-02) 校对', ownerId: 'U-ME', participantIds: ['U-01', 'U-02', 'U-03'], summary: '', activities: [{ id: 'ACT-1', text: '推进', mentions: ['U-03'] }], actions: [], sources: [], fileIds: [] },
         { id: 'WI-002', projectId: '', type: '任务', status: '进行中', title: '请 @张三 复核', ownerId: 'U-ME', participantIds: [], summary: '', activities: [], actions: [], sources: [], fileIds: [] },
       ],
     });
@@ -512,7 +514,7 @@ test('persisted participants survive workspace reload and manual removal', async
       loadWorkspace: async () => ({ data: readWorkspaceFromDb(db), storagePath: dbPath, sampleMode: false, backups: [] }),
       saveWorkspace: async (payload, options) => ({ ok: true, ...saveWorkspaceSafe(db, payload, options) }),
     } };
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     setActivePinia(createPinia());
     const store = usePmBookStore();
@@ -534,6 +536,6 @@ test('persisted participants survive workspace reload and manual removal', async
     globalThis.window = previous.window;
     globalThis.document = previous.document;
     globalThis.localStorage = previous.localStorage;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

@@ -58,13 +58,13 @@ test('worklog scope and meeting attribution remain consistent across UI, SQLite 
     const view = await loadComponent('src/views/WorklogsView.vue');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const { usePmBookStore, todayStr } = await server.ssrLoadModule('/src/stores/pmbook.ts');
-    const { resolveWorklogAttribution } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
+    const { resolveWorklogAttribution } = await server.ssrLoadModule('/packages/core/src/hierarchyRollup.ts');
     const data = createSeedWorkspace();
     data.workspaceUid = 'ws-worklog-attribution-ui-cli';
     data.worklogs = [];
     const today = todayStr();
     data.worklogs.push({ id: 'WL-LEGACY', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001',
-      contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in',
+      contractId: 'CT-001', attributionMode: 'custom', contractModuleId: 'MOD-001-01', contractScope: 'in',
       hours: 1, note: '旧记录明确范围' });
     data.worklogs.push({ id: 'WL-STALE', date: today, personId: 'U-ME', projectId: 'P-002', itemId: 'WI-001',
       hours: 1, note: '历史项目不匹配' });
@@ -136,12 +136,12 @@ test('worklog scope and meeting attribution remain consistent across UI, SQLite 
     assert.equal(attr(cli.id).contractScope, 'in');
 
     // Editing an existing in/out value must preserve it, even if it equals the
-    // current default. Omitted mode and its explicit module also survive.
+    // current default. The explicit mode and selected module also survive.
     await edit('WL-LEGACY');
     assert.equal(root.querySelector('[aria-label="编辑合同范围"]').value, 'in');
     await fill('[aria-label="编辑工作内容"]', '旧记录只改说明');
     await save();
-    assert.equal(getLog('WL-LEGACY').attributionMode, undefined);
+    assert.equal(getLog('WL-LEGACY').attributionMode, 'custom');
     assert.equal(getLog('WL-LEGACY').contractModuleId, 'MOD-001-01');
     assert.equal(getLog('WL-LEGACY').contractScope, 'in');
     assert.equal(await store.flushPendingPersistence(), true);
@@ -177,9 +177,9 @@ test('worklog scope and meeting attribution remain consistent across UI, SQLite 
     await pick('[aria-label="编辑合同范围"]', '__AUTO__');
     await save();
     assert.equal(getLog('WL-LEGACY').contractScope, undefined);
-    assert.equal(getLog('WL-LEGACY').attributionMode, undefined, '只改范围不重写归属模式');
+    assert.equal(getLog('WL-LEGACY').attributionMode, 'custom', '只改范围不重写归属模式');
     assert.equal(getLog('WL-LEGACY').contractModuleId, 'MOD-001-01', '只改范围不重写显式模块字段');
-    assert.equal(attr('WL-LEGACY').contractModuleId, 'MOD-001-01', '省略归属模式但存在显式模块时保留原模块');
+    assert.equal(attr('WL-LEGACY').contractModuleId, 'MOD-001-01', '显式模块归属保持不变');
     assert.equal(await store.flushPendingPersistence(), true);
     await edit('WL-LEGACY');
     assert.equal(root.querySelector('[aria-label="编辑合同范围"]').value, '__AUTO__');

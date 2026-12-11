@@ -1,7 +1,7 @@
 import { ref, shallowRef, type Ref } from 'vue';
 import type { usePmBookStore } from '@/stores/pmbook';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, scheduleTextFormDraftWithStatus } from '@/utils/drafts';
-import { reportAsNote } from '@/utils/reports';
+import { reportAsNote } from '@core/reports';
 import type { FreeNote } from '@/types/pmbook';
 
 interface PendingCanvasDraft {

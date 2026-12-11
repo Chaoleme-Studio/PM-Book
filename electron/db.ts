@@ -94,21 +94,18 @@ function assertWorkspaceIdentity(db: DatabaseSync): void {
 }
 
 interface PeopleRepository {
-  peopleTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readPeople(db: DatabaseSync): unknown[];
   upsertPerson(db: DatabaseSync, person: unknown, sortOrder: number, options?: { updateSortOrder?: boolean }): void;
   deletePerson(db: DatabaseSync, id: string): void;
 }
 
 interface ProjectsRepository {
-  projectsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readProjects(db: DatabaseSync): unknown[];
   upsertProject(db: DatabaseSync, project: unknown, sortOrder: number, options?: { updateSortOrder?: boolean }): void;
   deleteProject(db: DatabaseSync, id: string): void;
 }
 
 interface WorkItemsRepository {
-  workItemsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readWorkItems(db: DatabaseSync): unknown[];
   canonicalizeWorkItem(item: unknown, sortOrder: number): unknown;
   upsertWorkItem(db: DatabaseSync, item: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
@@ -116,14 +113,12 @@ interface WorkItemsRepository {
 }
 
 interface WorklogsRepository {
-  worklogsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readWorklogs(db: DatabaseSync): unknown[];
   upsertWorklog(db: DatabaseSync, worklog: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
   deleteWorklog(db: DatabaseSync, id: string): void;
 }
 
 interface MeetingsRepository {
-  meetingsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readMeetings(db: DatabaseSync): unknown[];
   canonicalizeMeeting(meeting: unknown, sortOrder: number): unknown;
   upsertMeeting(db: DatabaseSync, meeting: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
@@ -131,7 +126,6 @@ interface MeetingsRepository {
 }
 
 interface ContractsRepository {
-  contractTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readContracts(db: DatabaseSync): unknown[];
   validateContract(contract: unknown, id: string): void;
   canonicalContract(contract: unknown): unknown;
@@ -140,7 +134,6 @@ interface ContractsRepository {
 }
 
 interface FilesRepository {
-  filesTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readFiles(db: DatabaseSync): unknown[];
   canonicalizeFile(file: unknown, sortOrder: number): unknown;
   upsertFile(db: DatabaseSync, file: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
@@ -148,7 +141,6 @@ interface FilesRepository {
 }
 
 interface MilestonesRepository {
-  milestonesTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
   readMilestones(db: DatabaseSync): unknown[];
   canonicalizeMilestone(milestone: unknown, sortOrder: number): unknown;
   upsertMilestone(db: DatabaseSync, milestone: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
@@ -156,7 +148,6 @@ interface MilestonesRepository {
 }
 
 interface AncillaryRepository {
-  ancillaryTableState(db: DatabaseSync, table: string): 'missing' | 'legacy' | 'relational';
   readAncillary(db: DatabaseSync, table: string): unknown[];
   canonicalizeAncillary(table: string, record: unknown): unknown;
   upsertAncillary(db: DatabaseSync, table: string, record: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
@@ -592,33 +583,15 @@ function normalizeMeetingRecurrenceForMerge(value: unknown): unknown {
 }
 const CONTRACT_COLLECTIONS = new Set(['modules', 'clauses', 'teams', 'attachments', 'installments']);
 const INSTALLMENT_COLLECTIONS = new Set(['conditions', 'applyMaterials', 'extraMaterials', 'attachments', 'payments']);
-function contractIdForMerge(recordId: string): string {
-  const childIndex = recordId.search(/\.(?:modules|clauses|teams|installments|attachments)\[/);
-  return childIndex < 0 ? recordId : recordId.slice(0, childIndex);
-}
-function normalizeContractChildForMerge(field: string, value: unknown, contractId: string): unknown {
+function normalizeContractChildForMerge(field: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const child = { ...(value as Record<string, unknown>) };
-  if (field === 'modules') {
-    if (child.contractId === undefined || child.contractId === '') child.contractId = contractId;
-    if (child.parentId === undefined) child.parentId = null;
-    if (child.code === undefined) child.code = '';
-    if (child.name === undefined) child.name = '';
-    if (child.scope === undefined) child.scope = 'in';
-  } else if (field === 'clauses' && child.linkedItemIds === undefined) child.linkedItemIds = [];
+  if (field === 'clauses' && child.linkedItemIds === undefined) child.linkedItemIds = [];
   else if (field === 'teams' && child.memberIds === undefined) child.memberIds = [];
   else if (field === 'installments') {
     for (const key of INSTALLMENT_COLLECTIONS) if (child[key] === undefined) child[key] = [];
   }
   return child;
-}
-function sortedJsonShape(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedJsonShape);
-  if (value && typeof value === 'object') return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, sortedJsonShape(entry)])
-  );
-  return value;
 }
 function normalizeMergeField(collection: string, recordId: string, field: string, value: unknown): unknown {
   if (collection === 'projects') {
@@ -631,16 +604,9 @@ function normalizeMergeField(collection: string, recordId: string, field: string
   if (((collection === 'signals' && field === 'mentions') || (collection === 'notes' && ['tags', 'linkedMeetingIds', 'linkedItemIds'].includes(field)) ||
        (collection === 'reportSnapshots' && field === 'reportTags')) && value === undefined) return [];
   if (collection === 'contracts') {
-    const parentId = contractIdForMerge(recordId);
     if (CONTRACT_COLLECTIONS.has(field)) {
       const normalized = value === undefined ? [] : value;
-      return Array.isArray(normalized) ? normalized.map((entry) => normalizeContractChildForMerge(field, entry, parentId)) : normalized;
-    }
-    if (recordId.includes('.modules[')) {
-      if (field === 'parentId' && value === undefined) return null;
-      if (field === 'contractId' && (value === undefined || value === '')) return parentId;
-      if ((field === 'code' || field === 'name') && value === undefined) return '';
-      if (field === 'scope' && value === undefined) return 'in';
+      return Array.isArray(normalized) ? normalized.map((entry) => normalizeContractChildForMerge(field, entry)) : normalized;
     }
     if ((recordId.includes('.clauses[') && field === 'linkedItemIds') ||
         (recordId.includes('.teams[') && field === 'memberIds') ||
@@ -707,8 +673,8 @@ function mergeSubItemEqual(collection: string, field: string, left: unknown, rig
     return isDeepStrictEqual(normalizeJsonShape(normalizeMeetingCandidateForMerge(left)), normalizeJsonShape(normalizeMeetingCandidateForMerge(right)));
   }
   if (collection === 'contracts' && CONTRACT_COLLECTIONS.has(field)) {
-    return isDeepStrictEqual(normalizeJsonShape(normalizeContractChildForMerge(field, left, contractIdForMerge(recordId))),
-      normalizeJsonShape(normalizeContractChildForMerge(field, right, contractIdForMerge(recordId))));
+    return isDeepStrictEqual(normalizeJsonShape(normalizeContractChildForMerge(field, left)),
+      normalizeJsonShape(normalizeContractChildForMerge(field, right)));
   }
   if (collection === 'contracts' && recordId.includes('.installments[') && INSTALLMENT_COLLECTIONS.has(field)) {
     return isDeepStrictEqual(normalizeJsonShape(left), normalizeJsonShape(right));
@@ -754,7 +720,6 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'payments',
   'attachments',
   'mediaFiles',
-  'notesHtml',
   'chapters',
   'fileIds',
   'linkedItemIds',
@@ -769,127 +734,18 @@ export interface MergeConflict {
   desktopValue: unknown;
 }
 
-function subItemKey(field: string, item: unknown, collection = '', recordId = ''): string {
-  if (!item || typeof item !== 'object') return stableJson(item);
+function subItemKey(field: string, item: unknown, _collection = '', _recordId = ''): string {
+  if (typeof item === 'string') return `value:${item}`;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new Error(`${field} 子记录缺少稳定身份，无法安全合并。`);
+  }
   const rec = item as Record<string, unknown>;
-  if (field === 'activities' && typeof rec.worklogId === 'string' && rec.worklogId) {
-    return `wl:${rec.worklogId}`;
+  const identity = field === 'members' ? rec.personId
+    : field === 'recurringCompletions' ? rec.occurrenceDate : rec.id;
+  if (typeof identity !== 'string' || !identity.trim()) {
+    throw new Error(`${field} 子记录缺少稳定身份，无法安全合并。`);
   }
-  // A completion belongs to an occurrence, even if another client used a
-  // different ID. Different occurrence dates must never collapse by ID.
-  if (field === 'recurringCompletions' && typeof rec.occurrenceDate === 'string' && rec.occurrenceDate) {
-    return `occ:${rec.occurrenceDate}`;
-  }
-  if (typeof rec.id === 'string' && rec.id) return `id:${rec.id}`;
-  if (field === 'candidates' && collection === 'meetings') {
-    return `candidate:${JSON.stringify(sortedJsonShape(normalizeJsonShape(normalizeMeetingCandidateForMerge(item))))}`;
-  }
-  if (field === 'activities') {
-    return `act:${rec.date ?? ''}|${rec.actor ?? ''}|${rec.kind ?? ''}|${rec.text ?? ''}`;
-  }
-  if (field === 'sources') {
-    return `src:${rec.type ?? ''}|${rec.refId ?? ''}|${rec.label ?? ''}|${rec.quote ?? ''}`;
-  }
-  if (field === 'members') {
-    return `mem:${rec.personId ?? ''}`;
-  }
-  if (field === 'clauses') {
-    return `cls:${String(rec.no ?? '').trim()}`;
-  }
-  if (field === 'payments') {
-    return `pay:${rec.date ?? ''}|${rec.amount ?? ''}|${rec.channel ?? ''}|${rec.note ?? ''}`;
-  }
-  // Contract rows reconstructed by SQLite use a fixed property order. Legacy
-  // anonymous conditions/materials/attachments may use another order, so
-  // their identity must follow the same semantic defaults as their equality.
-  if (collection === 'contracts') {
-    const normalized = normalizeContractChildForMerge(field, item, contractIdForMerge(recordId));
-    return `contract-child:${JSON.stringify(sortedJsonShape(normalizeJsonShape(normalized)))}`;
-  }
-  return stableJson(item);
-}
-
-// Legacy arrays may contain indistinguishable historical entries. A Map keyed
-// by their derived identity silently collapses those entries. Pair unchanged
-// occurrences first, then conservatively pair the remaining occurrences and
-// retain edited entries that concurrently disappear on the other side.
-function mergeSubArrayWithDuplicates(
-  collectionKey: string,
-  recordId: string,
-  field: string,
-  base: unknown[],
-  next: unknown[],
-  current: unknown[],
-  conflicts: MergeConflict[]
-): unknown[] {
-  const keys = base.map((entry) => subItemKey(field, entry, collectionKey, recordId));
-  const match = (side: unknown[]) => {
-    const sideKeys = side.map((entry) => subItemKey(field, entry, collectionKey, recordId));
-    const baseToSide = new Map<number, number>();
-    const usedSide = new Set<number>();
-    for (let s = 0; s < side.length; s += 1) {
-      const b = base.findIndex((entry, index) => !baseToSide.has(index) && keys[index] === sideKeys[s] && mergeSubItemEqual(collectionKey, field, entry, side[s], recordId));
-      if (b >= 0) { baseToSide.set(b, s); usedSide.add(s); }
-    }
-    for (let s = 0; s < side.length; s += 1) {
-      if (usedSide.has(s)) continue;
-      const b = keys.findIndex((key, index) => !baseToSide.has(index) && key === sideKeys[s]);
-      if (b >= 0) { baseToSide.set(b, s); usedSide.add(s); }
-    }
-    return { baseToSide, usedSide, sideKeys };
-  };
-  const a = match(next);
-  const b = match(current);
-  const added: unknown[] = [];
-  const pairedCurrentAdds = new Set<number>();
-  for (let ni = 0; ni < next.length; ni += 1) {
-    if (a.usedSide.has(ni)) continue;
-    const candidate = next[ni];
-    const anonymousActivity = field === 'activities' && candidate && typeof candidate === 'object' &&
-      !(candidate as Record<string, unknown>).id && !(candidate as Record<string, unknown>).worklogId;
-    let ci = -1;
-    if (!anonymousActivity) {
-      ci = current.findIndex((value, index) => !b.usedSide.has(index) && !pairedCurrentAdds.has(index) &&
-        b.sideKeys[index] === a.sideKeys[ni] && mergeSubItemEqual(collectionKey, field, candidate, value, recordId));
-      if (ci < 0) ci = current.findIndex((_value, index) => !b.usedSide.has(index) && !pairedCurrentAdds.has(index) && b.sideKeys[index] === a.sideKeys[ni]);
-    }
-    added.push(candidate);
-    if (ci >= 0) {
-      pairedCurrentAdds.add(ci);
-      if (!mergeSubItemEqual(collectionKey, field, candidate, current[ci], recordId)) {
-        conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${a.sideKeys[ni]}]`, desktopValue: candidate, cliValue: current[ci] });
-      }
-    }
-  }
-  for (let ci = 0; ci < current.length; ci += 1) if (!b.usedSide.has(ci) && !pairedCurrentAdds.has(ci)) added.push(current[ci]);
-
-  const retained: Array<{ order: number; value: unknown }> = [];
-  for (let index = 0; index < base.length; index += 1) {
-    const ni = a.baseToSide.get(index);
-    const ci = b.baseToSide.get(index);
-    const before = base[index];
-    const desktop = ni === undefined ? undefined : next[ni];
-    const external = ci === undefined ? undefined : current[ci];
-    const changedDesktop = ni !== undefined && !mergeSubItemEqual(collectionKey, field, before, desktop, recordId);
-    const changedExternal = ci !== undefined && !mergeSubItemEqual(collectionKey, field, before, external, recordId);
-    if (ni === undefined && ci === undefined) continue;
-    if (ni === undefined || ci === undefined) {
-      if (!changedDesktop && !changedExternal) continue;
-      conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${keys[index]}]`, desktopValue: desktop, cliValue: external });
-      retained.push({ order: ni ?? next.length + (ci ?? 0), value: ni === undefined ? external : desktop });
-      continue;
-    }
-    let value = changedDesktop ? desktop : external;
-    if (changedDesktop && changedExternal && before && desktop && external &&
-        typeof before === 'object' && typeof desktop === 'object' && typeof external === 'object' &&
-        !Array.isArray(before) && !Array.isArray(desktop) && !Array.isArray(external)) {
-      value = mergeRecordFields(collectionKey, `${recordId}.${field}[${keys[index]}]`,
-        before as Record<string, unknown>, desktop as Record<string, unknown>, external as Record<string, unknown>, conflicts);
-    }
-    retained.push({ order: ni, value });
-  }
-  retained.sort((left, right) => left.order - right.order);
-  return [...added, ...retained.map((entry) => entry.value)];
+  return `id:${identity}`;
 }
 
 function mergeSubArray(
@@ -909,24 +765,8 @@ function mergeSubArray(
     const keys = entries.map((entry) => subItemKey(field, entry, collectionKey, recordId));
     return new Set(keys).size !== keys.length;
   };
-  // Two clients may independently append identical legacy activities, even
-  // when there was no duplicate in the base. Without an ID those are two
-  // distinct observations, not a shared identity to collapse.
-  const baseKeys = new Set(baseArr.map((entry) => subItemKey(field, entry, collectionKey, recordId)));
-  const anonymousKey = (entry: unknown): string | null => {
-    if (field !== 'activities' || !entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-    const activity = entry as Record<string, unknown>;
-    if (activity.id || activity.worklogId) return null;
-    const key = subItemKey(field, entry, collectionKey, recordId);
-    return baseKeys.has(key) ? null : key;
-  };
-  const currentAnonymousAdds = new Set(currArr.map(anonymousKey).filter((key): key is string => key !== null));
-  const concurrentAnonymousAdd = nextArr.some((entry) => {
-    const key = anonymousKey(entry);
-    return key !== null && currentAnonymousAdds.has(key);
-  });
-  if (concurrentAnonymousAdd || [baseArr, nextArr, currArr].some(hasRepeatedKey)) {
-    return mergeSubArrayWithDuplicates(collectionKey, recordId, field, baseArr, nextArr, currArr, conflicts);
+  if ([baseArr, nextArr, currArr].some(hasRepeatedKey)) {
+    throw new Error(`${field} 子记录身份重复，无法安全合并。`);
   }
 
   const baseMap = new Map<string, unknown>();
@@ -999,6 +839,10 @@ function mergeSubArray(
         merged.push(desktopModified ? item : currItem);
       }
       seen.add(k);
+    } else if (baseMap.has(k) && !mergeSubItemEqual(collectionKey, field, item, baseMap.get(k), recordId)) {
+      merged.push(item);
+      seen.add(k);
+      conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${k}]`, desktopValue: item, cliValue: undefined });
     }
   }
   // 4. Items deleted by desktop (in base, absent from next): preserve if CLI concurrently modified them!
@@ -1008,6 +852,7 @@ function mergeSubArray(
     if (currItem && !mergeSubItemEqual(collectionKey, field, currItem, baseItem, recordId)) {
       merged.push(currItem);
       seen.add(k);
+      conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${k}]`, desktopValue: undefined, cliValue: currItem });
     }
   }
   return merged;
@@ -1521,6 +1366,7 @@ function remapDesktopCloneReferences(
       }
       const snapId = typeof snap.id === 'string' ? snap.id : '';
       if (snapId && baseSnapIds.has(snapId)) continue;
+      if (projMap.size > 0) snap.reportSourceProjectId = remapIdValue(snap.reportSourceProjectId, projMap);
       if (Array.isArray(snap.entries)) {
         snap.entries = (snap.entries as Array<Record<string, unknown>>).map((e) => ({
           ...e,
@@ -2451,7 +2297,7 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
         const obj = item as Record<string, unknown>;
         if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('事项缺少有效 ID，无法保存。');
         if (wantedItems.has(obj.id)) {
-          db.prepare('INSERT INTO work_items(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+          db.prepare("INSERT INTO work_items(id, type, sort_order) VALUES(?, '任务', ?)").run(obj.id, idx);
         }
         wantedItems.add(obj.id);
         const canonical = workItemRepository.canonicalizeWorkItem(obj, idx);

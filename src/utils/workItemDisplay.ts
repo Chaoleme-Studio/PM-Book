@@ -1,5 +1,5 @@
 import type { WorkItem } from '@/types/pmbook';
-import { isRecurringTaskEnded } from '@/utils/recurringTasks';
+import { isRecurringTaskEnded } from '@core/recurringTasks';
 
 /** Periodic work has no ordinary workflow status; its series ends by date. */
 export function isActiveWorkItem(item: WorkItem, asOf: string): boolean {

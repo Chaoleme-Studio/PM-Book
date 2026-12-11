@@ -1,4 +1,4 @@
-import { formatLocalDate, parseLocalDate } from '@/utils/week';
+import { formatLocalDate, parseLocalDate } from '@core/week';
 
 /** Date-only completions retain their recorded day; timestamps use local time. */
 export function recurringCompletionParts(value: string): { date: string; time: string } {

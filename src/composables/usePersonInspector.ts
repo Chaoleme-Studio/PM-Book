@@ -1,8 +1,8 @@
 import { computed } from 'vue';
 import type { usePmBookStore } from '@/stores/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { isRecurringTaskEnded } from '@/utils/recurringTasks';
-import { isDateInWeek } from '@/utils/week';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { isRecurringTaskEnded } from '@core/recurringTasks';
+import { isDateInWeek } from '@core/week';
 import type { Person, Project, WorkItem, Worklog } from '@/types/pmbook';
 
 /** Person-specific projections used by the shared inspector drawer. */

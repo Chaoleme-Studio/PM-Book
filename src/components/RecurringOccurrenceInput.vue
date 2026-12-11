@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
-import { formatLocalDate, parseLocalDate } from '@/utils/week';
+import { getRecurringTaskOccurrences } from '@core/recurringTasks';
+import { formatLocalDate, parseLocalDate } from '@core/week';
 import type { WorkItem } from '@/types/pmbook';
 
 const props = withDefaults(defineProps<{

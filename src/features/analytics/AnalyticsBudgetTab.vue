@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { workItemTypeLabel } from '@/utils/workItemDisplay';
-import { resolveWorklogAttribution } from '@/utils/hierarchyRollup';
+import { resolveWorklogAttribution } from '@core/hierarchyRollup';
 import type { Contract, ContractModule, Project, WorkItem, Worklog } from '@/types/pmbook';
 
 interface ContractModuleRowView {

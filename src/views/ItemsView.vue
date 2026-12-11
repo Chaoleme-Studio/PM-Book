@@ -23,7 +23,7 @@ import {
 } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
-import { findContractAndModule, flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
+import { findContractAndModule, flattenHierarchyTree, resolveItemAttribution } from '@core/hierarchyRollup';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import {
   DEFAULT_QUICK_CREATE_PREFS,
@@ -35,12 +35,12 @@ import {
   remapQuickCreatePrefsBook,
   type QuickCreatePrefs,
 } from '@/utils/quickCreateDraftBook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { isValidCalendarDate, meetingOccurrences } from '@/utils/meetingSchedule';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { isValidCalendarDate, meetingOccurrences } from '@core/meetingSchedule';
 import { recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
-import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@/utils/recurringTasks';
-import { classifyTodoTimeBucket, isStrictYmdStr } from '@/utils/v2Migration';
-import { getWeekRange } from '@/utils/week';
+import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@core/recurringTasks';
+import { classifyTodoTimeBucket, isStrictYmdStr } from '@core/workItemTime';
+import { getWeekRange } from '@core/week';
 import type {
   CanonicalWorkItemType,
   ContractScope,
@@ -1814,7 +1814,7 @@ function handleStatusChange(item: WorkItem, event: Event): void {
                 <td class="mono">{{ entry.meeting.id }}</td>
                 <td class="cell-wrap">
                   <strong>{{ entry.meeting.title }}</strong>
-                  <div v-if="entry.meeting.summary" class="row-subtext">{{ entry.meeting.summary }}</div>
+                  <div v-if="entry.meeting.summary" class="row-subtext"><MentionText :text="entry.meeting.summary" /></div>
                 </td>
                 <td><span class="pill violet pill-square">周期会议</span></td>
                 <td class="cell-meta-sm">{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</td>
@@ -2100,7 +2100,7 @@ function handleStatusChange(item: WorkItem, event: Event): void {
                 <td class="mono">{{ meeting.id }}</td>
                 <td class="cell-wrap">
                   <strong>{{ meeting.title }}</strong>
-                  <div v-if="meeting.summary" class="row-subtext">{{ meeting.summary }}</div>
+                  <div v-if="meeting.summary" class="row-subtext"><MentionText :text="meeting.summary" /></div>
                   <span v-if="store.getProject(meeting.projectId)" class="pill slate pill-square">{{ store.getProject(meeting.projectId)?.name }}</span>
                 </td>
                 <td><span class="pill violet pill-square">会议</span></td>

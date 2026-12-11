@@ -105,6 +105,14 @@ test('report editor edits legacy snapshots, sanitizes rich text, and preserves f
     await flush();
     assert.match(target.querySelector('details').textContent, /需要保留的历史摘要/);
     assert.equal(store.reportSnapshots.find((entry) => entry.id === 'SNAP-SUMMARY').summary, '需要保留的历史摘要');
+    canvas().innerHTML = '<p>请 <span class="pm-mention" data-person-id="U-01">@旧名(U-01)</span> 核对</p>';
+    canvas().dispatchEvent(new browser.Event('input', { bubbles: true }));
+    await flush();
+    store.updatePerson('U-01', { name: '李薇新名' });
+    await flush();
+    assert.match(canvas().textContent, /@李薇新名/);
+    assert.doesNotMatch(canvas().textContent, /U-01/);
+    assert.equal(canvas().querySelector('.pm-mention').dataset.personId, 'U-01');
 
     app.unmount();
     store.meetings = [
@@ -112,7 +120,7 @@ test('report editor edits legacy snapshots, sanitizes rich text, and preserves f
       { id: 'MTG-002', title: '单次会议', date: '2025-02-09 09:00' },
     ];
     store.worklogs = [
-      { id: 'WL-MEETING-1', date: store.currentDate, personId: 'U-ME', projectId: '', itemId: '', meetingId: 'MTG-001', meetingTitle: '早期名称', meetingOccurrenceDate: '2025-01-01', hours: 2, note: '会议实际', entryType: 'actual' },
+      { id: 'WL-MEETING-1', date: store.currentDate, personId: 'U-ME', projectId: '', itemId: '', meetingId: 'MTG-001', meetingTitle: '早期名称', meetingOccurrenceDate: '2025-01-01', hours: 2, note: '会议实际 @旧名(U-01)', entryType: 'actual' },
       { id: 'WL-MEETING-2', date: store.currentDate, personId: 'U-ME', projectId: '', itemId: '', meetingId: 'MTG-001', meetingTitle: '早期名称', meetingOccurrenceDate: '2025-01-08', hours: 4, note: '会议计划', entryType: 'planned' },
       { id: 'WL-MEETING-3', date: store.currentDate, personId: 'U-ME', projectId: '', itemId: '', meetingId: 'MTG-002', hours: null, note: '单次待补', entryType: 'actual' },
     ];
@@ -148,6 +156,8 @@ test('report editor edits legacy snapshots, sanitizes rich text, and preserves f
       assert.ok(csvBlob);
       const csv = await csvBlob.text();
       assert.match(csv, /场次 2025-01-10/);
+      assert.match(csv, /@李薇新名/);
+      assert.doesNotMatch(csv, /U-01/);
       assert.match(csv, /原场次键/);
       assert.match(csv, /2025-01-08/);
     } finally {

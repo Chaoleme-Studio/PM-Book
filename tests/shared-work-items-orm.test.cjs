@@ -11,8 +11,8 @@ test('shared structured work-item repository retains field values, order, and ca
     db.exec('PRAGMA foreign_keys=ON');
     db.exec(workItemsCreateDDL);
     db.exec('CREATE TABLE updates (id TEXT); CREATE TRIGGER audit_item AFTER UPDATE ON work_items BEGIN INSERT INTO updates VALUES (new.id); END');
-    const item = { id: 'WI-1', projectId: 'P-1', status: '进行中', title: '需求', riskNote: '风险背景', __quickCaptureToken:'capture-1' };
-    const other = { id: 'WI-2', title: '旧数据', status: '未开始' };
+    const item = { id: 'WI-1', projectId: 'P-1', type: '需求', status: '进行中', title: '需求', riskNote: '风险背景', __quickCaptureToken:'capture-1' };
+    const other = { id: 'WI-2', type: '任务', title: '工作事项', status: '未开始' };
     db.exec('BEGIN');upsertWorkItem(db, item, 3);upsertWorkItem(db, other, 4);db.exec('COMMIT');
     let items=readWorkItems(db);assert.deepEqual(items.map(x=>x.id),['WI-1','WI-2']);
     assert.equal(items[0].riskNote,item.riskNote);assert.equal(items[0].__quickCaptureToken,item.__quickCaptureToken);

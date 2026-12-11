@@ -58,7 +58,7 @@ test('historical worklogs preserve untouched fields through note-only UI edit', 
     data.worklogs = [];
     const today = todayStr();
     data.worklogs.push({ id: 'WL-LEGACY', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001',
-      attributionMode: null, contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in',
+      attributionMode: 'custom', contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in',
       hours: 1, note: '旧记录明确范围' });
     data.worklogs.push({ id: 'WL-STALE', date: today, personId: 'U-ME', projectId: 'P-002', itemId: 'WI-001',
       hours: 1, note: '历史项目不匹配' });

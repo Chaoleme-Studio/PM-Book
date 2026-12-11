@@ -7,7 +7,6 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import deletionHelpers from './work-item-deletion.cjs';
@@ -23,6 +22,7 @@ import worklogsRepository from '../packages/sqlite/src/worklogs.cjs';
 import worklogValidation from '../packages/sqlite/src/worklog-validation.cjs';
 import schemaOpen from '../packages/sqlite/src/schema-open.cjs';
 import schemaMigration from '../packages/sqlite/src/migrations.cjs';
+import homeLocation from '../packages/sqlite/src/home-location.cjs';
 import searchFtsModule from '../packages/sqlite/src/search-fts.cjs';
 import searchReadModule from '../packages/sqlite/src/search-read.cjs';
 import analyticsQueriesModule from '../packages/sqlite/src/analytics-queries.cjs';
@@ -46,14 +46,13 @@ import { createWorklogAttribution, describeWorklogContractProjectMismatch, descr
   isValidWorklogTarget, isWorklogProjectCompatible, resolveNewWorklogProject, resolveUpdatedWorklogProject,
   resolveWorklogContractSelection, worklogContractProjectMismatch } from '../packages/core/src/worklogAttribution.ts';
 import { applyWorkItemStatusTransition } from '../packages/core/src/workItemStatus.ts';
+import { createActivityId, createChildId } from '../packages/core/src/activityId.ts';
+import { findProjectDirectoryConflict, projectDirectoryKey } from '../packages/core/src/projectDirectories.ts';
 import { applyWorkItemPriority, isPriorityLevel } from '../packages/core/src/workItemPriority.ts';
 import { selectPeople } from '../packages/core/src/people.ts';
-import { resolveReportProjectAssignment as reportProjectAssignment, cliReportTextToHtml as reportTextToHtml } from '../packages/core/src/reports.ts';
-import {
-  normalizeCliWorkItemV2 as normalizeWorkItemV2,
-  normalizeContractV2,
-  extractCliMentionedPersonIds as extractMentionedPersonIds,
-} from '../packages/core/src/v2Migration.ts';
+import { resolveReportProjectAssignment as reportProjectAssignment, reportTextToHtml } from '../packages/core/src/reports.ts';
+import { normalizeWorkItem, normalizeContract } from '../packages/core/src/workspaceNormalization.ts';
+import { extractMentionedPersonIds } from '../packages/core/src/mentions.ts';
 
 const { workItemDeletionPreview, deleteWorkItemFromWorkspace } = deletionHelpers;
 const { readPeople, upsertPerson, deletePerson } = peopleRepository;
@@ -198,8 +197,7 @@ function getFileMtimeWithWal(filePath) {
 }
 
 function getPmbookHome() {
-  const envHome = String(process.env.PMBOOK_HOME || '').trim();
-  return envHome ? path.resolve(envHome) : path.join(os.homedir(), '.pmbook');
+  return homeLocation.resolvedHome();
 }
 
 function ensurePmbookHomeDirs(pmbookHome) {
@@ -719,9 +717,10 @@ function canSetWorkItemParent(allItems, itemId, candidateParentId) {
 }
 
 function displayExplicitMentions(text, people) {
-  return String(text).replace(/@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)\(([^()\s]+)\)/g, (whole, _name, id) => {
+  return String(text).replace(/@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)\(([^()\s]+)\)/g, (whole, name, id) => {
     const person = (people || []).find((entry) => entry.id === id);
-    return person ? `@${String(person.name || '').trim()}` : whole;
+    if (person) return `@${String(person.name || '').trim()}`;
+    return /^U-[\w.-]+$/i.test(id) ? `@${name}` : whole;
   });
 }
 
@@ -748,14 +747,21 @@ function prepareCliMentionText(ctx, input) {
     const key = name.toLocaleLowerCase();
     const pending = ctx.pendingTemporaryNames.get(key);
     if (pending) return `${prefix}@${name}(${pending.id})${suffix}`;
-    const matches = people.filter((person) => {
+    let matches = people.filter((person) => {
       if (person.temporary) return false;
       const full = String(person.name || '').trim();
       const short = full.split(/\s+/)[0]?.replace(/[（(].*$/, '').trim() || '';
-      return [full, short, person.id, String(person.short || '').length >= 2 ? person.short : '']
+      return [full, short, String(person.short || '').length >= 2 ? person.short : '']
         .some((token) => String(token || '').toLocaleLowerCase() === key);
     });
-    if (matches.length > 1) throw new Error(`“@${name}”匹配多位人员，请使用 @姓名(U-ID) 指定身份`);
+    if (matches.length > 1 && rawSuffix) {
+      const description = rawSuffix.trim().toLocaleLowerCase();
+      matches = matches.filter((person) => [person.dept, person.title]
+        .some((value) => String(value || '').trim().toLocaleLowerCase() === description));
+      if (matches.length === 1) return `${prefix}@${name}(${matches[0].id})`;
+      throw new Error(`“@${name}”的部门或岗位无法唯一确定人员`);
+    }
+    if (matches.length > 1) throw new Error(`“@${name}”匹配多位人员，请使用 @姓名(部门或岗位) 区分`);
     if (matches.length === 1) return `${prefix}@${name}(${matches[0].id})${suffix}`;
     // Do not turn a known person's name with an unseparated suffix into a new person.
     const resemblesPrefix = people.some((person) => {
@@ -962,7 +968,7 @@ function readSqliteContext(db, storePath) {
   for (const row of db.prepare("SELECT key, value FROM meta WHERE key LIKE 'seq:%'").all()) {
     idSequences[row.key.slice(4)] = Number(row.value) || 0;
   }
-  const contractsList = (existingTables.has('contracts') ? readContracts(db) : []).map(normalizeContractV2);
+  const contractsList = (existingTables.has('contracts') ? readContracts(db) : []).map(normalizeContract);
   let maxMod = Number(idSequences.MOD || 0);
   for (const c of contractsList) {
     for (const m of c.modules || []) {
@@ -987,7 +993,7 @@ function readSqliteContext(db, storePath) {
       workspaceUid,
       projects: existingTables.has('projects') ? readProjects(db) : [],
       people: existingTables.has('people') ? readPeople(db) : [],
-      workItems: (existingTables.has('work_items') ? readWorkItems(db) : []).map(normalizeWorkItemV2),
+      workItems: (existingTables.has('work_items') ? readWorkItems(db) : []).map(normalizeWorkItem),
       signals: readRows('signals'),
       meetings: existingTables.has('meetings') ? readMeetings(db) : [],
       files: existingTables.has('files') ? readFiles(db) : [],
@@ -1061,7 +1067,7 @@ function readSqliteListContext(db, storePath, query) {
     queryData = query.keyword ? readSearchMatches(db, query.keyword, projectId, searchHits) : {};
   } else {
     queryData = isItems
-      ? { workItems: queryWorkItems(db, query.filters).map(normalizeWorkItemV2) }
+      ? { workItems: queryWorkItems(db, query.filters).map(normalizeWorkItem) }
       : { worklogs: queryWorklogs(db, { project: query.filters.project, from: query.filters.from, to: query.filters.to }) };
   }
 
@@ -1316,10 +1322,6 @@ function commitSqliteMutation(ctx, tableWrites = {}, resultBeforeCommit) {
     ctx.inTransaction = false;
     throw err;
   }
-}
-
-function createActivityId() {
-  return `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6).padEnd(4, '0')}`;
 }
 
 function allocateId(data, prefix, list, pad = 3) {
@@ -1649,8 +1651,11 @@ function printHelp() {
 
 查询与分析命令:
   db path [--json]                             查看当前解析到的目标数据库路径、来源与存在状态
+  config project-base [--root <现有目录>] [--json]  查看或设置本机项目文件夹上级目录
+  config move-home --root <空目录> [--json]       退出应用后迁移完整数据目录
+  config use-home --root <已有数据目录> [--json]  退出应用后切换已有完整数据目录
   projects list [--all] [--json]               列出活跃(或含已归档)项目
-  people list [--all] [--json]                 列出共享人员池（默认内部活跃人员）
+  people list [--all] [--json]                 列出共享人员池（默认活跃项目成员）
   people load [--all] [--json]                 汇总本周(或全部)已登记工时负荷
   items list [--project P-001] [--json]        查询事项台账
   items delete-preview --id WI-001 [--json]     查看删除影响及需确认的工作区版本
@@ -1672,6 +1677,7 @@ function printHelp() {
                                                汇总工时、人天、加班(>8h)、合同内外、工时类别及功能模块归集
 
 写入与改写命令 (桌面端关闭或打开时均可直接写入同一 SQLite 数据库，行级事务 + revision 递增):
+  db upgrade [--json]                          将当前关系型数据库向前升级至本版结构
   projects create --name <名称> [--client <甲方>] [--root <本地目录>] [--json]
   people create --name <姓名> [--dept <部门>] [--json]
   items create --title <标题> [--project P-001] [--type 需求|任务] [--parent WI-001] [--due YYYY-MM-DD] [--contract CT-001] [--module MOD-001] [--scope in|out] [--risk] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
@@ -1698,9 +1704,9 @@ function printHelp() {
   worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out|auto] [--json]
   worklogs delete --id <WL-001> [--json]
   meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--summary <会议摘要>] [--note <纪要>] [--json]
-  meetings update --id <MTG-001> [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--summary <会议摘要>] [--note <纪要>] [--json]
+  meetings update --id <MTG-001> [--project P-001|none] [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--summary <会议摘要>] [--note <纪要>] [--json]
 
-提及人员: 在支持的正文中使用 @姓名；未知姓名随业务记录保存为临时人员，同名歧义请使用 @姓名(U-ID)。
+提及人员: 在支持的正文中使用 @姓名；未知姓名随业务记录保存为临时人员，同名歧义请使用 @姓名(部门或岗位)。
 
 写入审计选项:
   --actor <操作者>                             记录 createdBy / 推进操作者（默认 CLI）
@@ -1712,7 +1718,7 @@ function printHelp() {
 
 环境变量与默认库解析顺序:
   PMBOOK_DATA / PMBOOK_DB                      未传 --data 时优先读取环境变量指定的数据库路径；
-  PMBOOK_HOME / ~/.pmbook                      优先读取数据目录中 config.json 里的 dbDir；
+  PMBOOK_HOME / 已选数据目录 / ~/.pmbook          优先读取数据目录中 config.json 里的 dbDir；
                                                未配置时使用该数据目录下的 pmbook.db`);
 }
 
@@ -1735,7 +1741,48 @@ function main() {
     return;
   }
 
+  if (cmd === 'config move-home') {
+    if (!provided.has('root') || !String(flags.root || '').trim()) throw new Error('请提供 --root <现有空目录>');
+    const result = homeLocation.moveHome(flags.root.trim());
+    output(result, flags, (value) => {
+      console.log(`完整数据目录已切换至 ${value.homeDir}；原目录保留以便核对。`);
+    });
+    return;
+  }
+
+  if (cmd === 'config use-home') {
+    if (!provided.has('root') || !String(flags.root || '').trim()) throw new Error('请提供 --root <已有数据目录>');
+    const result = homeLocation.useHome(flags.root.trim());
+    output(result, flags, (value) => console.log(`已切换到已有数据目录 ${value.homeDir}，未合并两个工作区。`));
+    return;
+  }
+
+  if (cmd === 'config project-base') {
+    const home = getPmbookHome();
+    const projectBaseDir = withCliMigrationLock(home, () => {
+      const configPath = path.join(home, 'config.json');
+      let config = {};
+      if (fs.existsSync(configPath)) {
+        config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('本机配置文件无效，未修改。');
+      }
+      if (provided.has('root')) {
+        if (!String(flags.root || '').trim()) throw new Error('请提供 --root <现有目录>');
+        const root = fs.realpathSync(path.resolve(flags.root.trim()));
+        if (!fs.statSync(root).isDirectory()) throw new Error('项目文件夹上级目录必须是现有文件夹。');
+        config.projectBaseDir = root;
+        delete config.migratedAt;
+        delete config.migratedFrom;
+        writeCliHomeConfigAtomic(home, config);
+      }
+      return typeof config.projectBaseDir === 'string' ? config.projectBaseDir : '';
+    });
+    output({ projectBaseDir }, flags, (result) => console.log(`本机项目文件夹上级目录: ${result.projectBaseDir || '未设置'}`));
+    return;
+  }
+
   const writeCommands = new Set([
+    'db upgrade',
     'projects create',
     'people create',
     'items create',
@@ -1770,6 +1817,8 @@ function main() {
     console.error(target.warning);
   }
 
+  if (cmd === 'db upgrade' && !target.exists) throw new Error('数据库不存在，已停止升级。');
+
   if (cmd === 'db path') {
     const payload = {
       dbPath: target.dbPath,
@@ -1803,6 +1852,15 @@ function main() {
     ensurePmbookHomeDirs(target.pmbookHome);
   }
   const dataPath = target.dbPath;
+  if (cmd === 'db upgrade') {
+    if (fs.statSync(dataPath).size === 0) throw new Error('数据库尚未初始化，已停止升级。');
+    const check = openSqliteDb(dataPath, { write: false, readOnly: true });
+    try {
+      const hasMeta = check.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta'").get();
+      const initialized = hasMeta && check.prepare("SELECT value FROM meta WHERE key='initialized'").get();
+      if (initialized?.value !== '1') throw new Error('数据库尚未初始化，已停止升级。');
+    } finally { check.close(); }
+  }
   const ctx = loadStoreForCommand(dataPath, isWriteCmd, readOnlyList, cmd === 'analytics summary' || cmd === 'search');
   const { data } = ctx;
   const today = todayLocalStr();
@@ -1823,7 +1881,11 @@ function main() {
       if (provided.has(field) && typeof flags[field] === 'string') flags[field] = prepareCliMentionText(ctx, flags[field]);
     }
 
-    if (cmd === 'projects list') {
+    if (cmd === 'db upgrade') {
+      commitSqliteMutation(ctx);
+      output({ ok: true, dbPath: dataPath, workspaceUid: data.workspaceUid, revision: data.revision }, flags,
+        (result) => console.log(`数据库已校验并升级：${result.dbPath}`));
+    } else if (cmd === 'projects list') {
       const list = flags.all ? data.projects : data.projects.filter((p) => !p.archived);
       output(list, flags, (rows) => {
         console.log(`项目列表（共 ${rows.length} 个）`);
@@ -1831,6 +1893,19 @@ function main() {
       });
     } else if (cmd === 'projects create') {
       if (!String(flags.name || '').trim()) throw new Error('请提供 --name <项目名称>');
+      const projectRoot = String(flags.root || '').trim();
+      if (projectRoot) {
+        const ignoreCase = process.platform === 'win32' || process.platform === 'darwin';
+        const rootKey = normalizeComparePath(projectRoot);
+        const configuredBase = readCliHomeSettingsObject(getPmbookHome()).projectBaseDir;
+        const base = typeof configuredBase === 'string' ? configuredBase.trim() : '';
+        if (base && projectDirectoryKey(rootKey, ignoreCase) === projectDirectoryKey(normalizeComparePath(base), ignoreCase)) {
+          throw new Error('请选择上级目录中的独立项目文件夹，不能直接使用项目上级目录');
+        }
+        const existing = data.projects.map((project) => ({ ...project, rootPath: project.rootPath ? normalizeComparePath(project.rootPath) : '' }));
+        const conflict = findProjectDirectoryConflict(rootKey, existing, '', ignoreCase);
+        if (conflict) throw new Error(`目录与项目「${conflict.name}」的目录重叠，请选择独立文件夹`);
+      }
       const id = allocateId(data, 'P', data.projects);
       let budgetDays = null;
       if (provided.has('budget') && String(flags.budget ?? '').trim() !== '') {
@@ -2075,7 +2150,7 @@ function main() {
         riskFlag,
         ...(status === '已终止' ? { terminationReason: String(flags.reason).trim(), nextFollowUpAt: '' } : {}),
         summary,
-        sources: [{ type: '手工记录', refId: actor, label: `${actor} 创建 · ${today}`, quote: rawTitle }],
+        sources: [{ id: createChildId('SRC'), type: '手工记录', refId: actor, label: `${actor} 创建 · ${today}`, quote: rawTitle }],
         actions: [],
         activities: [{ id: createActivityId(), date: today, actor, kind: 'created', text: '通过 pmbook CLI 创建事项。' }],
         fileIds: [],
@@ -3071,7 +3146,7 @@ function main() {
     } else if (cmd === 'meetings update') {
       const series = data.meetings.find((meeting) => meeting.id === flags.id);
       if (!series) throw new Error(`会议不存在: ${flags.id}`);
-      if (!['title', 'summary', 'date', 'time', 'frequency', 'until', 'note'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
+      if (!['title', 'summary', 'date', 'time', 'frequency', 'until', 'note', 'project'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
       let meeting = series;
       let occurrenceDate = '';
       if (provided.has('occurrence')) {
@@ -3098,6 +3173,11 @@ function main() {
       if (until && (!frequency || frequency === 'none' || until < nextDate)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
       if (provided.has('title')) meeting.title = flags.title.trim();
       if (provided.has('summary')) meeting.summary = String(flags.summary || '').trim();
+      if (provided.has('project')) {
+        const nextProject = flags.project === 'none' ? '' : String(flags.project || '').trim();
+        if (nextProject && !data.projects.some((p) => p.id === nextProject)) throw new Error(`项目不存在: ${nextProject}`);
+        meeting.projectId = nextProject;
+      }
       if (provided.has('date') || provided.has('time')) meeting.date = `${nextDate}${timeSuffix}`;
       if (provided.has('note')) meeting.notesHtml = flags.note ? String(flags.note).split('\n') : [];
       if (provided.has('frequency') || provided.has('until')) {
@@ -3195,7 +3275,7 @@ function main() {
           if (!Array.isArray(linkedItem.activities)) linkedItem.activities = [];
           const isActualEffective = wl.date <= today && !isPlannedEntry(wl);
           if (isActualEffective) {
-            preserveNonWorklogMove(linkedItem, 'exact');
+            preserveNonWorklogMove(linkedItem);
             if (!linkedItem.lastMovedAt || wl.date >= linkedItem.lastMovedAt) {
               linkedItem.lastMovedAt = wl.date;
             }
@@ -3321,7 +3401,7 @@ function main() {
 
       const wlById = new Map((data.worklogs || []).map((entry) => [entry.id, entry]));
       const recomputeItemLastMoved = (item, removedOrOld) => {
-        item.lastMovedAt = worklogLastMovedAt(item, today, wlById, removedOrOld, 'exact');
+        item.lastMovedAt = worklogLastMovedAt(item, today, wlById, removedOrOld);
       };
 
       wl.date = nextDate;
@@ -3384,7 +3464,7 @@ function main() {
         if (!hasLinked) continue;
         if (wl.itemId === item.id) {
           if (isActualEffective && (!wasActualEffective || wl.date > oldDate)) {
-            preserveNonWorklogMove(item, 'exact');
+            preserveNonWorklogMove(item);
           }
           for (const act of item.activities) {
             if (act.worklogId === wl.id) {
@@ -3414,7 +3494,7 @@ function main() {
           if (targetItem) {
             if (!Array.isArray(targetItem.activities)) targetItem.activities = [];
             if (isActualEffective) {
-              preserveNonWorklogMove(targetItem, 'exact');
+              preserveNonWorklogMove(targetItem);
             }
             if (!targetItem.activities.some((a) => a.worklogId === wl.id)) {
               targetItem.activities.unshift({
@@ -3460,7 +3540,7 @@ function main() {
         const wlByIdDel = new Map((data.worklogs || []).map((entry) => [entry.id, entry]));
         const affectedItems = [];
         for (const item of data.workItems) {
-          const removal = planWorklogProgressRemoval(item, wl.id, oldDate, today, wlByIdDel, 'exact');
+          const removal = planWorklogProgressRemoval(item, wl.id, oldDate, today, wlByIdDel);
           if (!removal) continue;
           item.activities = removal.activities;
           item.lastMovedAt = removal.lastMovedAt;
@@ -3533,9 +3613,14 @@ function main() {
     }
   }
 
+let homeAccessLease;
 try {
-    main();
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+  const args = process.argv.slice(2);
+  homeAccessLease = homeLocation.acquireHomeLease(args[0] === 'config' && ['move-home', 'use-home'].includes(args[1]));
+  main();
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+} finally {
+  homeAccessLease?.close();
+}

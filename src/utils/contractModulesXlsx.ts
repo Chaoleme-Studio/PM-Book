@@ -1,5 +1,5 @@
 import type { ContractModule } from '@/types/pmbook';
-import { canSetParent, flattenHierarchyTree } from '@/utils/hierarchyRollup';
+import { canSetParent, flattenHierarchyTree } from '@core/hierarchyRollup';
 
 /** Refuse characters the XLSX writer would otherwise remove silently. */
 function assertExportableCell(value: string): void {

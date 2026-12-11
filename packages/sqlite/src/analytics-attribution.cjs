@@ -61,7 +61,6 @@ function loadAttributionContext(db, worklogs, { completeModules = false } = {}) 
   const moduleIds = new Set();
   for (const row of [...worklogs, ...itemById.values()]) {
     if (row.contractId) contractIds.add(row.contractId);
-    if (row.contractRef?.contractId) contractIds.add(row.contractRef.contractId);
     if (row.contractModuleId) moduleIds.add(row.contractModuleId);
   }
   let moduleRows = [];

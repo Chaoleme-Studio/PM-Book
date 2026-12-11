@@ -6,7 +6,7 @@
 
 ## 1. 总体技术架构
 
-PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 共用同一个数据库，架构正在分阶段收敛：合同归属、工时归集、周期规则、报告项目归属和事项状态流转等业务逻辑已进入共享核心；现有业务表的常规读取和行写入使用共享 Drizzle 仓储。尚未完成整库关系化和全业务同源。
+PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 共用同一个数据库，合同归属、工时归集、周期规则、报告项目归属和事项状态流转等业务逻辑已进入共享核心；业务表的常规读取和行写入使用共享 Drizzle 仓储。日常写入仍有全量工作区快照和三方合并，尚未全部改为记录级事务。
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -53,9 +53,10 @@ PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 
    - 所有 `ipcMain.handle` 均先调用 `isMainFrame(event)` 校验调用方确为当前主窗口 `mainFrame`。
    - `electron/preload.ts` 在 `if (process.isMainFrame)` 保护下才暴露 `window.desktop`。
 4. **跨平台窗口与系统设置（[`electron/settings.ts`](../electron/settings.ts)）**
-   - 业务数据与配置统一保存至 `~/.pmbook`（Windows 为 `%USERPROFILE%\.pmbook`，配置写入 `~/.pmbook/config.json`，文件权限 `0o600`），并支持保存自定义数据库目录 `dbDir`。
-   - 默认库不存在时，主进程与 CLI 可检测旧数据库，迁移前备份并校验；候选歧义、目录不可用或校验失败时阻断并提示，不删除旧文件。迁移细节以 `electron/pmbookHome.ts` 为准。
-   - 开发版与正式版的 Electron `userData` / `sessionData` 和 Chromium 配置统一位于 `.pmbook/electron`。不自动迁移旧 Chromium 会话，原目录保留；仅存在旧 localStorage 的草稿不会自动显示，`.pmbook/drafts` 中的磁盘草稿保留。
+   - 默认数据目录为 `~/.pmbook`（Windows 为 `%USERPROFILE%\.pmbook`）；可迁移完整数据目录或切换到已有目录。用户主目录中的 `.pmbook-location.json` 保存当前目录的位置，`PMBOOK_HOME` 环境变量可为进程单独指定目录。
+   - 完整迁移复制并校验数据库、备份、草稿、全局媒体和设置；设置页可选择目标并重启，CLI 须在退出应用后执行。迁移后原目录保留以供核对。单独的数据库目录 `dbDir` 和各项目的资料目录仍可分别调整。
+   - 数据库目录迁移有日志和中断恢复；目录不可用、来源不一致或校验失败时阻断并提示。当前版本不自动发现或转换旧格式数据库。
+   - 开发版与正式版的 Electron `userData` / `sessionData` 和 Chromium 配置位于当前数据目录的 `electron` 子目录；表单草稿位于该目录的 `drafts` 子目录。
    - macOS 支持 `showDock`（动态切换 `regular` / `accessory`）；Windows 支持 `showTaskbar`（`setSkipTaskbar`）；关闭窗口支持最小化至系统托盘 / macOS 菜单栏。
 
 ---
@@ -70,7 +71,7 @@ PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 
 - **Pinia Store（[`src/stores/pmbook.ts`](../src/stores/pmbook.ts)）**：
   - 所有业务变更经由语义化 Action 驱动，并以 **120ms 防抖 `persist()`** 调度保存。桌面端对进行中的保存排队，并处理外部写入后的三方合并及本地后续修改；保存失败时在界面暴露 `saveError`。
   - **严格生产 / 示例双库隔离**：生产数据读写 `pmbook.db`，示例体验模式读写完全独立的 `pmbook-sample.db`，进入或重置示例绝不覆盖真实业务数据。
-  - **历史浏览器预览**：脱离 Electron 时仍使用独立的 `localStorage`（`pmbook_prod_v2_workspace` / `pmbook_sample_v2_workspace`）；独立浏览器模式不再是后续架构演进的正式支持目标，旧数据不会被主动清除。
+  - **开发浏览器预览**：`pnpm dev:web` 使用独立的预览存储；正式构建在桌面数据库不可用时阻止工作区读写，不回退到浏览器存储。草稿缓存独立处理。
 
 ---
 
@@ -78,12 +79,13 @@ PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 
 
 现役连接使用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）**。业务表通过共享 Drizzle 仓储参与调用方的同一连接和事务；当前使用同步适配器对接稳定版 Drizzle，不依赖 `better-sqlite3` 原生模块。
 
-当前工作区保存仍接收完整快照并进行并发合并，但事务只对实际增删改或排序发生变化的业务行执行写入。读取工作区时，数据和修订号位于同一 SQLite 快照内。数据库仍有 JSON `payload`，尚未完成核心实体关系化、按需查询和数据库 Worker，不能将当前实现描述为完整的新架构。
+当前工作区保存仍接收完整快照并进行并发合并，但事务只对实际增删改或排序发生变化的业务行执行写入。读取工作区时，数据和修订号位于同一 SQLite 快照内。核心实体已采用关系表，部分检索与统计使用按需 SQL；报告快照和工作区配置等仍使用 JSON。数据库 Worker 和所有业务操作的记录级事务尚未完成。
 
 ### 4.1 数据库配置与表结构
 - **并发与可靠性参数**：打开数据库时自动启用 `PRAGMA journal_mode = WAL;`、`PRAGMA foreign_keys = ON;` 与 `PRAGMA busy_timeout = 5000;`，提供本机多进程读取及等待写锁的基础；并发、失败与恢复仍需测试，不能保证永不锁库或永无冲突。
-- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`（含多级 `modules` 功能模块清单）、`worklogs`、`report_snapshots`、`notifications`、`notes`、`milestones`、`risks`、`mention_todos`（历史个人 `@待办` 表，每张表兼具关键索引列与完整 JSON `payload`）。
-- **单调不复用内部 ID 序列**：所有实体前缀序列（`seq:P`、`seq:U`、`seq:WI`、`seq:MTG`、`seq:F`、`seq:CT`、`seq:SIG`、`seq:WL`、`seq:MTD` 等）持久化存于 `meta` 表，删除或归档记录永不复用旧编号。
+- **核心数据表**：`meta`、`projects`、`people`、`work_items`、`signals`、`meetings`、`files`、`contracts`、`worklogs`、`report_snapshots`、`notifications`、`notes`、`milestones`、`risks`，以及事项活动、会议参与人、合同模块和付款明细等关系表。FTS5 用于全文检索。
+- **单调不复用内部 ID 序列**：实体前缀序列（`seq:P`、`seq:U`、`seq:WI`、`seq:MTG`、`seq:F`、`seq:CT`、`seq:SIG`、`seq:WL` 等）持久化存于 `meta` 表，删除或归档记录后不复用旧编号。旧 `payload` 表由数据库初始化入口拒绝。
+- **版本基线与向前升级**：当前关系型结构以 `workspace_schema_v5` 为基线。低于该基线的数据库直接拒绝，不自动转换；已经是当前结构的数据库可以保留以前的版本记录。未来新增版本升级脚本在事务内执行，失败时回滚。只读 CLI 遇到待升级数据库会提示先升级。
 
 ### 4.2 自动备份与存储迁移
 1. **每日自动快照备份（`runDailyBackupIfNeeded`）**：
@@ -128,8 +130,9 @@ PM Book 默认引用本地原文件，不把文件复制进数据库，也不创
 | 命令 | 说明 |
 | :--- | :--- |
 | `pmbook db path [--json]` | 查看数据库路径、来源、是否存在或存在多库歧义 |
+| `pmbook config project-base [--root <现有目录>]` | 查看或设置本机项目文件夹的默认上级目录 |
 | `pmbook projects list [--all] [--json]` | 列出活跃（或含已归档）项目及其本地根目录 |
-| `pmbook people list [--all] [--json]` | 列出共享人员池成员；默认仅活跃内部人员，`--all` 包含停用和外部成员 |
+| `pmbook people list [--all] [--json]` | 列出共享人员池成员；默认仅活跃项目成员，`--all` 包含停用和外部成员 |
 | `pmbook people load [--all] [--json]` | 按 `hoursPerDay` 汇总本周（或全部历史）各成员已登记工时与折合人天 |
 | `pmbook items list [--project P-001] [--json]` | 查询事项台账（自动包含跨项目关联事项） |
 | `pmbook items stale [--days 14] [--json]` | 筛选非终态且超过指定天数未推进的活跃事项 |
@@ -148,9 +151,12 @@ PM Book 默认引用本地原文件，不把文件复制进数据库，也不创
 
 | 命令 | 说明 |
 | :--- | :--- |
+| `pmbook db upgrade` | 将当前关系型数据库升级到本版结构 |
+| `pmbook config move-home --root <空目录>` | 退出应用后迁移完整数据目录，原目录保留以供核对 |
+| `pmbook config use-home --root <已有数据目录>` | 退出应用后切换已有数据目录，不合并工作区 |
 | `pmbook projects create --name <名称> [--client <甲方>] [--root <目录>]` | 创建新项目（自动分配单调 `P-xxx` 编号） |
 | `pmbook people create --name <姓名> [--dept <部门>]` | 向共享人员池新增成员（自动分配 `U-xx` 编号） |
-| `pmbook items create --title <标题> [--project P-001] [--type 需求|任务] [--owner U-ME]` | 新建需求或任务并记录 CLI 来源；兼容历史类型输入 |
+| `pmbook items create --title <标题> [--project P-001] [--type 需求|任务] [--owner U-ME]` | 新建需求或任务并记录 CLI 来源 |
 | `pmbook items create --title <标题> --frequency weekly\|monthly --start YYYY-MM-DD [--until YYYY-MM-DD] [--calendar true\|false]` | 新建周期任务并在折叠组中展示；每月遇到不足的日期时按月底安排 |
 | `pmbook items update --id WI-001 [--pinned true\|false] [--frequency weekly\|monthly] [--start YYYY-MM-DD] [--until YYYY-MM-DD\|none] [--calendar true\|false]` | 设置置顶属性或修改已有周期任务的规则；普通事项可按置顶排序，周期任务始终位于周期组，结束日期可清除 |
 | `pmbook items complete --id WI-001 --occurrence YYYY-MM-DD [--completed-at <时间>] [--note <说明>]` | 为周期任务指定期次记录或更新完成事实；未记录不推断为未完成 |
@@ -175,7 +181,7 @@ PM Book 默认引用本地原文件，不把文件复制进数据库，也不创
 
 报告正文保存在 `report_snapshots` 的独立可编辑字段中，旧快照的原文、明细和引用继续保留；从周期统计创建的报告同样保存当时的来源。`reports get --json` 返回 `version`；`reports update` 持有 SQLite 写锁时校验该版本，不匹配则拒绝写入。正文参数按纯文本整体替换，不传正文时保留现有富文本。桌面端与 CLI 并发修改同一字段时，保留冲突副本并提示用户核对。
 
-旧快照没有显式 `reportProjectId` 时，只有结构化项目引用与各条工作明细一致且指向唯一项目，才将其作为 `sourceProjectId` 参与项目筛选；不写回原记录。明确设置的 `reportProjectId`（包括清空）始终优先，CLI 通过 `projectAssignment` 区分显式归属、来源推断与未指定。
+创建快照时，只有结构化项目引用与工作明细一致且指向唯一项目，才保存该来源项目并参与筛选。明确设置的 `reportProjectId`（包括清空）始终优先，CLI 通过 `projectAssignment` 区分显式归属、来源项目与未指定。现有快照的来源在数据库向前升级时确定，原文、明细和引用保持不变。
 
 ---
 
@@ -192,4 +198,4 @@ PM Book 对 AI 能力确立了明确的数据安全与权限红线：
 
 ## 8. 更新检查
 
-设置页默认免登录、免 Token 检查 GitHub Releases，支持 `ETag` 协商缓存，并在 GitHub REST API 触发匿名限流（HTTP 403/429）时自动降级通过公开 `releases.atom` 与静态下载直链校验 `update.json` 元数据（同时兼容旧版无清单的 Release）；预发布版本可在设置中开启。主进程不会读取系统通用 `GITHUB_TOKEN`，避免其他仓库或过期的开发环境变量干扰公开更新检查。检查过程不自动下载或安装应用，浏览器下载后仍需自行校验文件哈希。
+设置页默认免登录、免 Token 检查 GitHub Releases，支持 `ETag` 协商缓存，并在 GitHub REST API 触发匿名限流（HTTP 403/429）时通过公开 `releases.atom` 与静态下载直链校验 `update.json` 元数据；缺少清单的 Release 不作为可用更新。预发布版本可在设置中开启。主进程不会读取系统通用 `GITHUB_TOKEN`，避免其他仓库或过期的开发环境变量干扰公开更新检查。检查过程不自动下载或安装应用，浏览器下载后仍需自行校验文件哈希。

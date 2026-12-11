@@ -109,14 +109,14 @@ test('calendar previews a recurring meeting without writing and supports cancel,
     assert.ok(store.meetings.some((meeting) => meeting.seriesId === series.id && meeting.occurrenceDate === '2028-03-03'), '修改工时关联时也物化场次');
     const alice = store.createPerson({ name: '李薇' });
     const bob = store.createPerson({ name: '王强' });
-    const summaryMeeting = store.createMeeting({ projectId: project.id, title: '摘要行动', date: '2028-02-25', summary: '请 @李薇 核对功能模块' });
+    const summaryMeeting = store.createMeeting({ projectId: project.id, title: '摘要行动', date: '2028-02-25', summary: `请 @李薇(${alice.id}) 核对功能模块` });
     store.addMeetingCandidate(summaryMeeting.id, 'U-ME', '核对功能模块');
     store.addMeetingCandidate(summaryMeeting.id, 'U-ME', '整理日报');
     store.confirmMeetingCandidate(summaryMeeting.id, summaryMeeting.candidates[0].id);
     const summaryTask = store.workItems.find((entry) => entry.id === summaryMeeting.candidates[0].targetItemId);
     assert.ok(summaryTask.participantIds.includes(alice.id), '摘要对应行动中的 @ 人员应加入任务');
     assert.ok(!summaryTask.participantIds.includes(bob.id));
-    store.updateMeeting(summaryMeeting.id, { summary: '请 @王强 核对功能模块' });
+    store.updateMeeting(summaryMeeting.id, { summary: `请 @王强(${bob.id}) 核对功能模块` });
     assert.ok(summaryTask.participantIds.includes(bob.id), '修改摘要后同步唯一对应行动的参与人');
   } finally {
     app?.unmount();

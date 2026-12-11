@@ -22,7 +22,6 @@ import {
 } from 'lucide-vue-next';
 import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
-import { V2_LIFECYCLE_FOLDERS } from '@/utils/v2Migration';
 import type {
   ActivityEntry,
   Contract,
@@ -102,7 +101,7 @@ const folderTemplates = computed<string[]>(() => {
     store.workspaceConfig.folderTemplates.length > 0
       ? store.workspaceConfig.folderTemplates
       : PM_LIFECYCLE_FOLDERS;
-  return [...new Set([...V2_LIFECYCLE_FOLDERS, ...configured])];
+  return [...new Set([...PM_LIFECYCLE_FOLDERS, ...configured])];
 });
 
 function normalizeDirPath(raw: string): string {
@@ -732,11 +731,9 @@ function handleQuickLinkFileToItem(file: LocalFileRef, event: Event): void {
   linkingFileId.value = null;
 }
 
-function isLegacyFolderName(folderPath: string): boolean {
+function isStagingFolderName(folderPath: string): boolean {
   const top = normalizeDirPath(folderPath).split('/')[0] || '';
-  if (!top) return false;
-  if (top === '99-未归档') return true;
-  return /^\d{2}-/.test(top) && !V2_LIFECYCLE_FOLDERS.includes(top);
+  return top === '99-未归档';
 }
 
 async function handleCheckMissingFiles(): Promise<void> {
@@ -1383,9 +1380,9 @@ function handleNativeDrop(event: DragEvent): void {
                 <span class="folder-label-text">
                   📁 {{ node.name }}
                   <span
-                    v-if="node.depth === 0 && isLegacyFolderName(node.path)"
-                    class="legacy-tag"
-                    title="暂存或历史目录映射"
+                    v-if="node.depth === 0 && isStagingFolderName(node.path)"
+                    class="staging-tag"
+                    title="待归档暂存目录"
                   >
                     (暂存)
                   </span>
@@ -2381,7 +2378,7 @@ function handleNativeDrop(event: DragEvent): void {
   white-space: nowrap;
 }
 
-.legacy-tag {
+.staging-tag {
   font-size: 9.5px;
   color: var(--text-faint);
   margin-left: 3px;

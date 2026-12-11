@@ -1,10 +1,12 @@
 'use strict';
 
 const { validateWorklogChange } = require('../../core/src/worklogValidation.ts');
+const { validateWorklogShape } = require('../../core/src/worklogShape.ts');
 
 /** Build only the records needed by the shared validator, under the caller's write lock. */
 function assertWorklogChangeInTransaction(db, next, options = {}) {
   if (!db.isTransaction) throw new Error('工作记录校验必须在写入事务中执行');
+  validateWorklogShape(next, next?.id);
   const previous = db.prepare(`SELECT id, date, person_id AS personId, project_id AS projectId,
     item_id AS itemId, meeting_id AS meetingId, recurring_occurrence_date AS recurringOccurrenceDate,
     meeting_occurrence_date AS meetingOccurrenceDate, contract_id AS contractId,
@@ -14,16 +16,16 @@ function assertWorklogChangeInTransaction(db, next, options = {}) {
   const person = db.prepare('SELECT id, archived FROM people WHERE id = ?').get(next.personId || '');
   const project = next.projectId ? db.prepare('SELECT id FROM projects WHERE id = ?').get(next.projectId) : null;
   const items = next.itemId ? db.prepare(`WITH RECURSIVE ancestors AS (
-    SELECT id, project_id, parent_id, contract_id, contract_ref_id, contract_module_id, contract_scope,
+    SELECT id, project_id, parent_id, contract_id, contract_module_id, contract_scope,
       attribution_mode, attribution_boundary, recurrence_frequency, recurrence_start_date, recurrence_until
     FROM work_items WHERE id = ?
     UNION
-    SELECT w.id, w.project_id, w.parent_id, w.contract_id, w.contract_ref_id, w.contract_module_id, w.contract_scope,
+    SELECT w.id, w.project_id, w.parent_id, w.contract_id, w.contract_module_id, w.contract_scope,
       w.attribution_mode, w.attribution_boundary, w.recurrence_frequency, w.recurrence_start_date, w.recurrence_until
     FROM work_items w JOIN ancestors a ON w.id = a.parent_id
   ) SELECT * FROM ancestors`).all(next.itemId).map((row) => ({
     id: row.id, projectId: row.project_id || '', parentId: row.parent_id || undefined,
-    contractId: row.contract_id || undefined, contractRef: row.contract_ref_id ? { contractId: row.contract_ref_id } : undefined,
+    contractId: row.contract_id || undefined,
     contractModuleId: row.contract_module_id || undefined, contractScope: row.contract_scope || undefined,
     attributionMode: row.attribution_mode || undefined, attributionBoundary: Boolean(row.attribution_boundary),
     ...(row.recurrence_frequency ? { recurrence: { frequency: row.recurrence_frequency,
@@ -75,7 +77,7 @@ function assertWorklogChangeInTransaction(db, next, options = {}) {
   while (cursor && !visited.has(cursor.id)) {
     visited.add(cursor.id);
     if (cursor.attributionMode === 'unassigned') break;
-    inheritedContract ||= cursor.contractId || cursor.contractRef?.contractId || '';
+    inheritedContract ||= cursor.contractId || '';
     inheritedModule ||= cursor.contractModuleId || '';
     if (cursor.attributionBoundary) break;
     cursor = itemMap.get(cursor.parentId);

@@ -38,7 +38,7 @@ test('relational files and milestones preserve all fields, ordered broken refere
     upsertFile(db, physicalRef, 1);
     upsertMilestone(db, milestone, 0);
     upsertMilestone(db, oldMs, 1);
-    upsertWorkItem(db, { id: 'WI-2', projectId: 'P-1', status: '进行中', ownerId: 'U-ME', fileIds: ['F-physical'] }, 0);
+    upsertWorkItem(db, { id: 'WI-2', projectId: 'P-1', type: '任务', status: '进行中', ownerId: 'U-ME', fileIds: ['F-physical'] }, 0);
     db.exec('COMMIT');
 
     assert.equal(filesTableState(db), 'relational');
@@ -114,7 +114,7 @@ test('transactional writes modify only differing positions and preserve large or
   }
 });
 
-test('unknown fields, invalid data and legacy payload tables are rejected cleanly', () => {
+test('unknown fields and invalid data are rejected cleanly', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(filesCreateDDL);
@@ -133,16 +133,6 @@ test('unknown fields, invalid data and legacy payload tables are rejected cleanl
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    legacy.exec('CREATE TABLE files(id TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE milestones(id TEXT PRIMARY KEY,payload TEXT NOT NULL)');
-    assert.equal(filesTableState(legacy), 'legacy');
-    assert.equal(milestonesTableState(legacy), 'legacy');
-    assert.throws(() => readFiles(legacy), /payload/);
-    assert.throws(() => readMilestones(legacy), /payload/);
-  } finally {
-    legacy.close();
-  }
 });
 
 test('missing optional values and finite numbers roundtrip without synthetic IDs', () => {

@@ -107,12 +107,11 @@ const meetingsCreateDDL = `${meetingDDL};${relationDDL('meetings')}${indexesDDL}
 function meetingsTableState(db) {
   const columns = db.prepare("PRAGMA table_info('meetings')").all();
   if (!columns.length) return 'missing';
-  return columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalMeetings(db) {
   const state = meetingsTableState(db);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error('会议表尚未初始化。');
 }
 
@@ -158,12 +157,16 @@ function validateMeeting(meeting, id) {
     }
   }
   for (const [key, definition] of Object.entries(relationDefs)) {
+    const identities = new Set();
     for (const [position, entry] of array(meeting[key], `${label} 的 ${key}`).entries()) {
       const childLabel = `${label} 的 ${key}[${position}]`;
       if (definition.simple) {
         if (typeof entry !== 'string') throw new Error(`${childLabel} 不是字符串。`);
       } else {
         checkKnown(entry, new Set(Object.keys(definition.fields)), childLabel);
+        if (typeof entry.id !== 'string' || !entry.id.trim()) throw new Error(`${childLabel} 缺少稳定 ID。`);
+        if (identities.has(entry.id)) throw new Error(`${childLabel} 的 ID 重复。`);
+        identities.add(entry.id);
         for (const childKey of Object.keys(definition.fields)) {
           if (definition.booleans?.includes(childKey)) checkBoolean(entry, childKey, childLabel);
           else checkString(entry, childKey, childLabel, key === 'candidates' && childKey === 'parentId');
@@ -274,7 +277,6 @@ function readFromTables(db, mainTable, onlyMeetingId) {
 function readMeetings(db) {
   const state = meetingsTableState(db);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   return readFromTables(db, meetings);
 }
 

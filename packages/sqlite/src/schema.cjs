@@ -12,7 +12,18 @@ const { ancillaryCreateDDL } = require('./relational-ancillary.cjs');
 const { FTS_SCHEMA_SQL } = require('./search-fts.cjs');
 const { noteMediaDDL } = require('./note-media.cjs');
 
-const CURRENT_SCHEMA = 'workspace_schema_v2';
+const BASELINE_SCHEMA = 'workspace_schema_v5';
+const { childIdentityDDL } = require('./child-identities.cjs');
+const FORWARD_SCHEMA_VERSIONS = Object.freeze(Object.keys(require('./forward-migrations.cjs')));
+const baselineVersion = Number(BASELINE_SCHEMA.match(/^workspace_schema_v([1-9]\d*)$/)?.[1]);
+for (const [index, version] of FORWARD_SCHEMA_VERSIONS.entries()) {
+  if (version !== `workspace_schema_v${baselineVersion + index + 1}`) {
+    throw new Error(`数据库向前升级版本顺序无效：${version}`);
+  }
+}
+const CURRENT_SCHEMA = FORWARD_SCHEMA_VERSIONS.at(-1) || BASELINE_SCHEMA;
+const schemaMarkers = [BASELINE_SCHEMA, ...FORWARD_SCHEMA_VERSIONS]
+  .map((name) => `('${name}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`).join(',\n         ');
 
 function ensureIfNotExists(ddl) {
   return ddl
@@ -53,6 +64,8 @@ const WORKSPACE_SCHEMA = `
   ${ensureIfNotExists(contractRelationsDDL)}
   ${ensureIfNotExists(contractIndexesDDL)}
 
+  ${childIdentityDDL}
+
   ${ensureIfNotExists(worklogsCreateDDL)};
 
   ${ensureIfNotExists(ancillaryCreateDDL.report_snapshots)};
@@ -71,7 +84,7 @@ const WORKSPACE_SCHEMA = `
   ${ensureIfNotExists(FTS_SCHEMA_SQL)}
 
   INSERT OR IGNORE INTO schema_migrations(name, applied_at)
-  VALUES ('${CURRENT_SCHEMA}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+  VALUES ${schemaMarkers};
 `;
 
-module.exports = { WORKSPACE_SCHEMA, CURRENT_SCHEMA };
+module.exports = { WORKSPACE_SCHEMA, BASELINE_SCHEMA, FORWARD_SCHEMA_VERSIONS, CURRENT_SCHEMA };

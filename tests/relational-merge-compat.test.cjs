@@ -6,8 +6,8 @@ function empty(){return {projects:[],people:[],workItems:[],worklogs:[]};}
 function merge(base,next,curr){const conflicts=[];const result=mergeWorkspacesThreeWay(base,next,curr,undefined,conflicts);return {result,conflicts};}
 
 test('relational normalization and object key order cannot resurrect deleted records',()=>{
- const base={projects:[{id:'P-1',name:'项目'}],people:[{id:'U-1',name:'甲'}],workItems:[{id:'WI-1',projectId:'P-1',title:'事项',activities:[{date:'2026-12-01',actor:'A',kind:'progress',text:'before'}]}],worklogs:[{id:'WL-1',note:'工时'}]};
- const curr={projects:[{name:'项目',id:'P-1',budgetDays:null,members:[]}],people:[{name:'甲',id:'U-1',tags:[]}],workItems:[{title:'事项',projectId:'P-1',id:'WI-1',parentId:null,contractRef:null,relatedProjectIds:[],participantIds:[],assignments:[],linkedItemIds:[],sources:[],actions:[],activities:[{text:'before',kind:'progress',actor:'A',date:'2026-12-01',mentions:[],attachmentFileIds:[]}],fileIds:[],recurringCompletions:[]}],worklogs:[{note:'工时',id:'WL-1',hours:null}]};
+ const base={projects:[{id:'P-1',name:'项目'}],people:[{id:'U-1',name:'甲'}],workItems:[{id:'WI-1',projectId:'P-1',title:'事项',activities:[{id:'ACT-1',date:'2026-12-01',actor:'A',kind:'progress',text:'before'}]}],worklogs:[{id:'WL-1',note:'工时'}]};
+ const curr={projects:[{name:'项目',id:'P-1',budgetDays:null,members:[]}],people:[{name:'甲',id:'U-1',tags:[]}],workItems:[{title:'事项',projectId:'P-1',id:'WI-1',parentId:null,contractRef:null,relatedProjectIds:[],participantIds:[],assignments:[],linkedItemIds:[],sources:[],actions:[],activities:[{id:'ACT-1',text:'before',kind:'progress',actor:'A',date:'2026-12-01',mentions:[],attachmentFileIds:[]}],fileIds:[],recurringCompletions:[]}],worklogs:[{note:'工时',id:'WL-1',hours:null}]};
  const {result,conflicts}=merge(base,empty(),curr);for(const key of Object.keys(base))assert.deepEqual(result[key],[],key);assert.deepEqual(conflicts,[]);
  const reversed=merge(base,curr,empty());for(const key of Object.keys(base))assert.deepEqual(reversed.result[key],[],key);
 });
@@ -25,7 +25,7 @@ test('real concurrent changes remain distinct from targeted normalization',()=>{
 });
 
 test('desktop activity deletion ignores only empty normalization, while concurrent real details survive',()=>{
- const activity={date:'2026-12-01',actor:'A',kind:'progress',text:'before'};
+ const activity={id:'ACT-1',date:'2026-12-01',actor:'A',kind:'progress',text:'before'};
  const base={...empty(),workItems:[{id:'WI-1',activities:[activity]}]};
  const deleted={...empty(),workItems:[{id:'WI-1',activities:[]}]};
  const normalized={...empty(),workItems:[{id:'WI-1',activities:[{...activity,mentions:[],attachmentFileIds:[]}]}]};
@@ -40,7 +40,7 @@ test('desktop activity deletion ignores only empty normalization, while concurre
 test('relational snapshot merges on CLI write and does not undo unsaved desktop activity deletion',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-relational-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
-  const item={id:'WI-1',projectId:'',type:'任务',title:'旧事项',status:'未开始',activities:[{date:'2026-12-01',actor:'A',kind:'progress',text:'before'}]};
+  const item={id:'WI-1',projectId:'',type:'任务',title:'事项',status:'未开始',activities:[{id:'ACT-1',date:'2026-12-01',actor:'A',kind:'progress',text:'before'}]};
   db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-old',...empty(),workItems:[item],signals:[],meetings:[],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.workItems[0].activities=[];db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
@@ -54,7 +54,7 @@ test('reordered relationship fields do not resurrect desktop-deleted children wh
  const examples=[
   ['projects','members',{personId:'U-A',role:'dev',since:'2026'},{personId:'U-B',role:'dev',since:'2026'},{personId:'U-B',role:'lead',since:'2026'}],
   ['workItems','assignments',{id:'A',personId:'U-A',task:'a'},{id:'B',personId:'U-B',task:'b'},{id:'B',personId:'U-B',task:'changed'}],
-  ['workItems','sources',{type:'meeting',refId:'A',label:'a'},{type:'meeting',refId:'B',label:'b'},{type:'meeting',refId:'B',label:'changed'}],
+  ['workItems','sources',{id:'SRC-A',type:'meeting',refId:'A',label:'a'},{id:'SRC-B',type:'meeting',refId:'B',label:'b'},{id:'SRC-B',type:'meeting',refId:'B',label:'changed'}],
   ['workItems','actions',{id:'A',title:'a',done:false},{id:'B',title:'b',done:false},{id:'B',title:'b',done:true}],
   ['workItems','recurringCompletions',{id:'A',occurrenceDate:'2026-12-04',note:'a'},{id:'B',occurrenceDate:'2026-12-11',note:'b'},{id:'B',occurrenceDate:'2026-12-11',note:'changed'}],
  ];
@@ -107,17 +107,17 @@ test('actual desktop cancellation and CLI occurrence rescheduling both survive S
 });
 
 test('meeting candidate normalization cannot revive a deleted candidate when another changes',()=>{
- const a={text:'历史行动项',ownerId:'U-A',parentId:null};const b={id:'C-2',text:'待确认',ownerId:'U-B',confirmed:false};
+ const a={id:'C-1',text:'行动项',ownerId:'U-A',parentId:null};const b={id:'C-2',text:'待确认',ownerId:'U-B',confirmed:false};
  const wrap=(candidates)=>({...empty(),meetings:[{id:'MTG-1',title:'周会',candidates}]});
- const base=wrap([a,b]),desktop=wrap([b]),cli=wrap([{ownerId:'U-A',text:'历史行动项'},{confirmed:true,ownerId:'U-B',text:'待确认',id:'C-2'}]);
+ const base=wrap([a,b]),desktop=wrap([b]),cli=wrap([{id:'C-1',ownerId:'U-A',text:'行动项'},{confirmed:true,ownerId:'U-B',text:'待确认',id:'C-2'}]);
  const result=merge(base,desktop,cli);assert.deepEqual(result.result.meetings[0].candidates,[{confirmed:true,ownerId:'U-B',text:'待确认',id:'C-2'}]);assert.deepEqual(result.conflicts,[]);
- const actualChange=wrap([{ownerId:'U-A',text:'历史行动项',targetItemId:'WI-1'},b]);assert.equal(merge(base,desktop,actualChange).result.meetings[0].candidates.length,2);
+ const actualChange=wrap([{id:'C-1',ownerId:'U-A',text:'行动项',targetItemId:'WI-1'},b]);assert.equal(merge(base,desktop,actualChange).result.meetings[0].candidates.length,2);
 });
 
 test('relational meeting concurrent candidate edit does not resurrect a deleted candidate',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-meeting-candidate-'));const file=path.join(dir,'db.sqlite');let db;
  try{
-  const meeting={id:'MTG-1',projectId:'',title:'周会',date:'2027-01-01',attendees:[],candidates:[{text:'历史行动',ownerId:'U-A',parentId:null},{id:'C-2',text:'后续',confirmed:false}]};
+  const meeting={id:'MTG-1',projectId:'',title:'周会',date:'2027-01-01',attendees:[],candidates:[{id:'C-1',text:'历史行动',ownerId:'U-A',parentId:null},{id:'C-2',text:'后续',confirmed:false}]};
   db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-meeting-old',...empty(),signals:[],meetings:[meeting],files:[],contracts:[],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.meetings[0].candidates.shift();db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};
@@ -129,7 +129,7 @@ test('relational meeting concurrent candidate edit does not resurrect a deleted 
 });
 
 test('contract normalization and reordered keys preserve deletions without hiding genuine changes',()=>{
- const moduleA={id:'MOD-1',name:'甲',code:'01',scope:'in'},moduleB={id:'MOD-2',name:'乙',code:'02',scope:'in'};
+ const moduleA={id:'MOD-1',contractId:'CT-1',parentId:null,name:'甲',code:'01',scope:'in'},moduleB={id:'MOD-2',contractId:'CT-1',parentId:null,name:'乙',code:'02',scope:'in'};
  const wrap=(contract)=>({...empty(),contracts:[contract]});
  const base=wrap({id:'CT-1',name:'合同',modules:[moduleA,moduleB],installments:[{id:'I-1',amount:null}]});
  const canonical=wrap({name:'合同',id:'CT-1',modules:[{scope:'in',code:'01',name:'甲',parentId:null,contractId:'CT-1',id:'MOD-1'},{scope:'in',code:'02',name:'乙',parentId:null,contractId:'CT-1',id:'MOD-2'}],clauses:[],teams:[],attachments:[],installments:[{id:'I-1',amount:null,conditions:[],applyMaterials:[],extraMaterials:[],attachments:[],payments:[]}]});
@@ -145,7 +145,7 @@ test('contract normalization and reordered keys preserve deletions without hidin
 test('relational contract concurrent module edit does not revive a deleted module',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pmbook-contract-merge-'));const file=path.join(dir,'db.sqlite');let db;
  try{
-  const contract={id:'CT-1',projectId:'',direction:'receivable',name:'合同',modules:[{id:'MOD-1',code:'01',name:'甲',scope:'in'},{id:'MOD-2',code:'02',name:'乙',scope:'in'}]};
+  const contract={id:'CT-1',projectId:'',direction:'receivable',name:'合同',modules:[{id:'MOD-1',contractId:'CT-1',code:'01',name:'甲',scope:'in'},{id:'MOD-2',contractId:'CT-1',code:'02',name:'乙',scope:'in'}]};
   db=openDatabase(file);writeWorkspaceToDb(db,{workspaceUid:'ws-contract-old',...empty(),signals:[],meetings:[],files:[],contracts:[contract],reportSnapshots:[],notifications:[],notes:[],milestones:[],risks:[]});
   const base=readWorkspaceFromDb(db);const desktop=structuredClone(base);desktop.contracts[0].modules.shift();db.close();db=null;
   const env={...process.env,HOME:dir,USERPROFILE:dir,APPDATA:path.join(dir,'appdata'),XDG_CONFIG_HOME:path.join(dir,'config'),XDG_DATA_HOME:path.join(dir,'data'),TMPDIR:dir,PMBOOK_HOME:'',PMBOOK_DATA:'',PMBOOK_DB:''};

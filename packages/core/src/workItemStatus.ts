@@ -1,4 +1,5 @@
 import type { WorkItem, WorkItemStatus } from './types/pmbook.ts';
+import { createActivityId } from './activityId.ts';
 
 export interface StatusTransitionInput {
   status: WorkItemStatus;
@@ -29,7 +30,7 @@ export function applyWorkItemStatusTransition(item: WorkItem, input: StatusTrans
   }
   if (!Array.isArray(item.activities)) item.activities = [];
   item.activities.unshift({
-    ...(input.activityId ? { id: input.activityId } : {}),
+    id: input.activityId || createActivityId(),
     date: input.date,
     actor: input.actor,
     kind: input.status === '已终止' ? 'terminated' : 'status',

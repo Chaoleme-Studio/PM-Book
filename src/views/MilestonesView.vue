@@ -13,8 +13,8 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
-import { parseLocalDate } from '@/utils/week';
+import { flattenHierarchyTree, resolveItemAttribution } from '@core/hierarchyRollup';
+import { parseLocalDate } from '@core/week';
 import type { Milestone, MilestoneStatus, WorkItem } from '@/types/pmbook';
 
 type StatusFilter = '全部' | MilestoneStatus;

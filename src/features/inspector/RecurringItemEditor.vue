@@ -3,9 +3,9 @@ import { computed, ref, watch } from 'vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '@/utils/drafts';
-import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
+import { getRecurringTaskOccurrences } from '@core/recurringTasks';
 import { formatRecurringCompletion, recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
-import { formatLocalDate, parseLocalDate } from '@/utils/week';
+import { formatLocalDate, parseLocalDate } from '@core/week';
 import type { WorkItem } from '@/types/pmbook';
 
 const props = defineProps<{ item: WorkItem }>();

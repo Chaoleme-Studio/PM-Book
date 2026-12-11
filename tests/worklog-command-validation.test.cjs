@@ -39,7 +39,8 @@ test('IPC and full snapshot reject new invalid dates and missing references atom
       [{date:'2026-02-31'},/有效日期/], [{personId:'U-GHOST'},/人员/], [{personId:'U-off'},/人员/],
       [{projectId:'P-GHOST'},/项目/], [{itemId:'WI-GHOST'},/已有需求/],
       [{itemId:'',meetingId:'MTG-GHOST'},/已有需求/], [{projectId:'P-2',itemId:'WI-FREE'},/不匹配/],
-      [{contractId:'CT-GHOST'},/合同不存在/], [{contractModuleId:'MOD-GHOST'},/模块不存在/],
+      [{contractId:'CT-GHOST'},/合同不存在/], [{attributionMode:'custom',contractModuleId:'MOD-GHOST'},/模块不存在/],
+      [{contractModuleId:'MOD-GHOST'},/缺少明确归属方式/],
       [{hours:0},/工时/], [{hours:30},/工时/], [{note:'  '},/工作内容/],
     ];
     for(const [patch,error] of cases) {

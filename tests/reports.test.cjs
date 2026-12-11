@@ -31,7 +31,7 @@ function ok(result) {
   return JSON.parse(result.stdout);
 }
 
-test('legacy source project filtering keeps inferred evidence separate from explicit assignments', () => {
+test('stored source project filtering stays separate from explicit assignments', () => {
   const f = fixture();
   try {
     const base = readWorkspaceFromDb(f.db);
@@ -39,8 +39,8 @@ test('legacy source project filtering keeps inferred evidence separate from expl
     const refs = (...projectIds) => ({ projectIds, personIds: [], itemIds: [] });
     const entry = (projectId) => ({ projectId, date: '2025-01-01', personId: 'U-ME', itemId: '', hours: 1, note: '' });
     base.reportSnapshots = [
-      make('old-one', { referenceIds: refs('P-001'), entries: [entry('P-001')] }),
-      make('old-ref-only', { referenceIds: refs('P-001') }),
+      make('old-one', { reportSourceProjectId: 'P-001', referenceIds: refs('P-001'), entries: [entry('P-001')] }),
+      make('old-ref-only', { reportSourceProjectId: 'P-001', referenceIds: refs('P-001') }),
       make('old-multi', { referenceIds: refs('P-001', 'P-002'), entries: [entry('P-001'), entry('P-002')] }),
       make('old-conflict', { referenceIds: refs('P-001'), entries: [entry('P-002')] }),
       make('old-unassigned', { referenceIds: refs('P-001'), entries: [entry('')] }),

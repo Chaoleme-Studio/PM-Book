@@ -2,10 +2,11 @@
 import { computed, ref, watch } from 'vue';
 import { Copy, Download, FilePlus2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { getWeekRange, isDateInWeek } from '@/utils/week';
-import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { displayMentionText } from '@/utils/mentions';
+import { getWeekRange, isDateInWeek } from '@core/week';
+import { flattenHierarchyTree } from '@core/hierarchyRollup';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { resolveMeetingWorklog } from '@core/meetingSchedule';
 import { workItemStatusLabel, workItemTypeLabel } from '@/utils/workItemDisplay';
 import type { ReportSnapshotEntry, WorkItem, Worklog } from '@/types/pmbook';
 
@@ -336,7 +337,7 @@ const markdownDraft = computed<string>(() => {
       const typeLabel = entryTypeLabel(wl.entryType);
       const typeTag = typeLabel ? `(${typeLabel})` : wl.date > today.value ? '(未来日期)' : '';
       const hStr = wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补';
-      lines.push(`- [${wl.date}]${typeTag} ${person} · ${pName}${itemTag}${meetingTag}${catTag}（${hStr}）：${wl.note}`);
+      lines.push(`- [${wl.date}]${typeTag} ${person} · ${pName}${itemTag}${meetingTag}${catTag}（${hStr}）：${displayMentionText(wl.note, store.people)}`);
     }
   }
 
@@ -408,7 +409,7 @@ function downloadCsv(
     const eType = entryTypeLabel(e.entryType);
     const meeting = hasMeetingInfo(e) ? resolveMeetingWorklog(e, store.meetings) : null;
     const meetingDate = meeting ? (meeting.date ? `${meeting.dateLabel} ${meeting.date}` : meeting.dateLabel) : '';
-    return [e.date, personName, pName, e.itemId || e.itemTitle || '', meeting?.title || '', meetingDate, e.meetingOccurrenceDate || '', cat, eType, hrs, days, e.note].map(esc).join(',');
+    return [e.date, personName, pName, e.itemId || e.itemTitle || '', meeting?.title || '', meetingDate, e.meetingOccurrenceDate || '', cat, eType, hrs, days, displayMentionText(e.note, store.people)].map(esc).join(',');
   });
   const csv = `\uFEFF${[header.map(esc).join(','), ...rows].join('\r\n')}`;
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

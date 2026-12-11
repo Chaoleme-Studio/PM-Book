@@ -16,7 +16,7 @@ const occurrence = (overrides = {}) => ({
 });
 
 test('monthly recurrence clamps the 31st and validates moved and cancelled exceptions', async () => {
-  const { meetingOccurrences } = await import('../src/utils/meetingSchedule.ts');
+  const { meetingOccurrences } = await import('../packages/core/src/meetingSchedule.ts');
   const series = bareMeeting({ recurrence: { frequency: 'monthly', exceptions: { '2028-02-29': '2028-03-02', '2028-03-31': null, '2028-02-28': '2028-03-05' } } });
   assert.deepEqual(meetingOccurrences(series, '2028-02-01', '2028-02-29'), []);
   assert.deepEqual(meetingOccurrences(series, '2028-03-01', '2028-03-31'), [{ key: '2028-02-29', date: '2028-03-02' }]);

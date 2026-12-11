@@ -42,7 +42,7 @@ test('relational project writes keep order, avoid redundant updates, and roll ba
   }
 });
 
-test('unknown project/member fields and legacy payload tables are rejected cleanly', () => {
+test('unknown project and member fields are rejected cleanly', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(projectsDDL);
@@ -55,16 +55,6 @@ test('unknown project/member fields and legacy payload tables are rejected clean
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    legacy.exec('CREATE TABLE projects(id TEXT PRIMARY KEY,code TEXT NOT NULL,name TEXT NOT NULL,archived INTEGER NOT NULL,sort_order INTEGER NOT NULL,payload TEXT NOT NULL)');
-    assert.equal(projectsTableState(legacy), 'legacy');
-    assert.throws(() => readProjects(legacy), /payload/);
-    assert.throws(() => upsertProject(legacy, { id: 'P-1', name: 'X' }, 0), /payload/);
-    assert.throws(() => deleteProject(legacy, 'P-1'), /payload/);
-  } finally {
-    legacy.close();
-  }
 });
 
 test('standalone project upsert rolls back parent and membership on SQL failure', () => {
@@ -82,6 +72,20 @@ test('standalone project upsert rolls back parent and membership on SQL failure'
   } finally {
     db.close();
   }
+});
+
+test('project root ownership is checked in the write transaction', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('PRAGMA foreign_keys=ON');
+    db.exec(projectsDDL); db.exec(projectMembersDDL);
+    upsertProject(db, { id: 'P-1', name: '项目一', rootPath: '/pmbook-projects/one', members: [] }, 0);
+    assert.throws(() => upsertProject(db, { id: 'P-2', name: '项目二', rootPath: '/pmbook-projects/one/child', members: [] }, 1), /目录重叠/);
+    assert.equal(readProjects(db).length, 1);
+    upsertProject(db, { id: 'P-2', name: '项目二', rootPath: '/pmbook-projects/two', members: [] }, 1);
+    assert.throws(() => upsertProject(db, { id: 'P-2', name: '项目二', rootPath: '/pmbook-projects', members: [] }, 1), /目录重叠/);
+    assert.equal(readProjects(db).find((project) => project.id === 'P-2').rootPath, '/pmbook-projects/two');
+  } finally { db.close(); }
 });
 
 test('project with missing budget and minimal member fields roundtrips with unbudgeted null state', () => {

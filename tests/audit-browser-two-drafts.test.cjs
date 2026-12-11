@@ -13,7 +13,7 @@ test('two browser tabs retain independently edited fields of the same item',{tim
   const inspector=await load('/src/components/InspectorPanel.vue');const {usePmBookStore}=await server.ssrLoadModule('/src/stores/pmbook.ts');const {createSeedWorkspace}=await server.ssrLoadModule('/src/data/seed.ts');
   const data=createSeedWorkspace();data.workspaceUid='browser-shared';data.workItems=[{...data.workItems[0],id:'WI-001',title:'原始标题',summary:'原始摘要',participantIds:[]}];
   data.worklogs=[];data.files=[];data.meetings=[];data.notes=[];data.contracts=[];data.risks=[];data.milestones=[];data.signals=[];data.reportSnapshots=[];
-  browser.localStorage.setItem('pmbook_prod_v2_workspace',JSON.stringify(data));
+  browser.localStorage.setItem('pmbook_preview_workspace',JSON.stringify(data));
   const pa=createPinia(),pb=createPinia();storeA=usePmBookStore(pa);storeB=usePmBookStore(pb);assert.equal(await storeA.hydrate(),true);assert.equal(await storeB.hydrate(),true);storeA.openInspector('item','WI-001');storeB.openInspector('item','WI-001');
   function mount(pinia){const target=browser.document.createElement('div');browser.document.body.append(target);const app=vue.createApp(inspector);app.use(pinia);app.provide(vue.ssrContextKey,{modules:new Set()});app.mount(target);return {app,target}}
   let a=mount(pa),b=mount(pb);appA=a.app;appB=b.app;await vue.nextTick();

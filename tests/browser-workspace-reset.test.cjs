@@ -23,7 +23,7 @@ test('browser workspaces remain writable after reset, without touching the other
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const prod=createSeedWorkspace();prod.workspaceUid='prod-old';
     const sample=structuredClone(prod);sample.workspaceUid='sample-old';
-    const prodKey='pmbook_prod_v2_workspace',sampleKey='pmbook_sample_v2_workspace';
+    const prodKey='pmbook_preview_workspace',sampleKey='pmbook_preview_sample_workspace';
     browser.localStorage.setItem(prodKey,JSON.stringify(prod));browser.localStorage.setItem(sampleKey,JSON.stringify(sample));
     setActivePinia(createPinia());store=usePmBookStore();assert.equal(await store.hydrate(),true);
     await store.clearToEmptyWorkspace();

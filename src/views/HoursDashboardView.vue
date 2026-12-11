@@ -3,9 +3,10 @@ import { computed, ref, watch } from 'vue';
 import type Highcharts from 'highcharts';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isPlannedWorklog } from '@/utils/itemActivity';
-import { formatLocalDate, getWeekRange, parseLocalDate } from '@/utils/week';
-import { isValidCalendarDate } from '@/utils/meetingSchedule';
+import { displayMentionText } from '@/utils/mentions';
+import { isPlannedWorklog } from '@core/itemActivity';
+import { formatLocalDate, getWeekRange, parseLocalDate } from '@core/week';
+import { isValidCalendarDate } from '@core/meetingSchedule';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartTokens } from '@/utils/chartTheme';
 import type { Worklog } from '@/types/pmbook';
@@ -663,7 +664,7 @@ const searchedLogs = computed(() => {
       <div class="view-toolbar hours-toolbar">
         <select v-model="personId" class="mini-select" aria-label="人员视角">
           <option value="ALL">全部成员汇总</option>
-          <optgroup v-if="store.internalActivePeople.length > 0" label="活跃内部成员">
+          <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
             <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
               {{ p.name }}
             </option>
@@ -897,7 +898,7 @@ const searchedLogs = computed(() => {
                 <span v-if="personId === 'ALL'" class="pill slate pill-square pill-xs pill-noshrink">
                   {{ store.getPerson(wl.personId).name }}
                 </span>
-                <span class="log-note-text">{{ wl.note }}</span>
+                <span class="log-note-text">{{ displayMentionText(wl.note, store.people) }}</span>
               </div>
             </div>
           </div>
@@ -998,7 +999,7 @@ const searchedLogs = computed(() => {
               >
                 <span class="mono alloc-log-date">{{ wl.date || '未设置日期' }}</span>
                 <strong class="mono alloc-log-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
-                <span class="log-note-text">{{ wl.note }}</span>
+                <span class="log-note-text">{{ displayMentionText(wl.note, store.people) }}</span>
               </div>
             </div>
           </div>
@@ -1036,7 +1037,7 @@ const searchedLogs = computed(() => {
               </span>
               <span v-if="wl.itemId" class="item-ref-tag" @click="store.openInspector('item', wl.itemId)">{{ wl.itemId }}</span>
             </div>
-            <div class="search-result-note">{{ wl.note }}</div>
+            <div class="search-result-note">{{ displayMentionText(wl.note, store.people) }}</div>
           </div>
         </div>
       </div>

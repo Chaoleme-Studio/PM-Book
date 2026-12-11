@@ -38,15 +38,15 @@ test('report scope shows historical source evidence without treating it as an ex
     setActivePinia(pinia);
     store = usePmBookStore();
     store.$patch(createSeedWorkspace());
-    // This fixture isolates legacy report behavior; meeting projections have dedicated tests.
+    // Meeting projections have dedicated tests.
     store.meetings = [];
     store.activeTab.projectId = 'P-001';
     const make = (id, patch = {}) => ({ id, period: id, kind: 'weekly', createdAt: '2025-01-01', totalHours: 0, totalDays: 0, summary: '', ...patch });
     const refs = (...projectIds) => ({ projectIds, personIds: [], itemIds: [] });
     const entry = (projectId) => ({ projectId, date: '2025-01-01', personId: 'U-ME', itemId: '', hours: 1, note: '' });
     store.reportSnapshots = [
-      make('旧单项目', { referenceIds: refs('P-001'), entries: [entry('P-001')] }),
-      make('仅项目引用', { referenceIds: refs('P-001') }),
+      make('旧单项目', { reportSourceProjectId: 'P-001', referenceIds: refs('P-001'), entries: [entry('P-001')] }),
+      make('仅项目引用', { reportSourceProjectId: 'P-001', referenceIds: refs('P-001') }),
       make('跨项目', { referenceIds: refs('P-001', 'P-002'), entries: [entry('P-001'), entry('P-002')] }),
       make('来源冲突', { referenceIds: refs('P-001'), entries: [entry('P-002')] }),
       make('含无项目记录', { referenceIds: refs('P-001'), entries: [entry('')] }),

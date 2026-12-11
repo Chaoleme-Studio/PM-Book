@@ -32,8 +32,11 @@ export function validateWorklogShape(worklog: unknown, expectedId: unknown): ass
       (typeof record.hours !== 'number' || !Number.isFinite(record.hours))) {
     throw new Error(`工作记录 ${expectedId} 的工时无效。`);
   }
-  if (record.attributionMode !== undefined && record.attributionMode !== null && typeof record.attributionMode !== 'string') {
+  if (record.attributionMode !== undefined && !['inherit', 'custom', 'unassigned'].includes(record.attributionMode as string)) {
     throw new Error(`工作记录 ${expectedId} 的归属方式无效。`);
+  }
+  if (record.attributionMode === undefined && record.contractModuleId) {
+    throw new Error(`工作记录 ${expectedId} 的合同模块缺少明确归属方式。`);
   }
   if (record.syncToItemProgress !== undefined && typeof record.syncToItemProgress !== 'boolean') {
     throw new Error(`工作记录 ${expectedId} 的同步选项不是布尔值。`);

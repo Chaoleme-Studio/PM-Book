@@ -100,6 +100,23 @@ async function mountComponent(file, setupStore) {
   }
 }
 
+test('only the unfiled folder is marked as staging', async () => {
+  const ctx = await mountComponent('src/views/FilesView.vue', (store) => {
+    store.files.push({ ...store.files[0], id: 'F-custom-folder', projectId: 'P-001',
+      folder: '01-项目资料', relativePath: '01-项目资料/材料.txt', name: '材料.txt' });
+  });
+  try {
+    const labels = [...ctx.target.querySelectorAll('.folder-label-text')];
+    const custom = labels.find((label) => label.textContent.includes('01-项目资料'));
+    const staging = labels.find((label) => label.textContent.includes('99-未归档'));
+    assert.ok(custom && staging);
+    assert.doesNotMatch(custom.textContent, /暂存/);
+    assert.match(staging.textContent, /暂存/);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test('file checks persist current results and ignore paths changed during the asynchronous scan', async () => {
   const ctx = await mountComponent('src/views/FilesView.vue', (store) => {
     const moved = store.files.find((file) => file.id === 'F-002');

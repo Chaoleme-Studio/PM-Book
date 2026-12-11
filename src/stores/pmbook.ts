@@ -15,18 +15,20 @@ import {
   getWeekRange,
   isDateInWeek,
   todayLocalStr,
-} from '@/utils/week';
-export { daysBetween } from '@/utils/week';
+} from '@core/week';
+export { daysBetween } from '@core/week';
 import {
   getEffectiveLastMovedAt,
   getEffectiveStaleDays,
   isPlannedWorklog,
   isStrictYmd,
-} from '@/utils/itemActivity';
-import { sumActualProjectHours, hoursToPersonDays } from '@/utils/worklogTotals';
-import { applyWorkItemStatusTransition } from '@/utils/workItemStatus';
-import { applyWorkItemPriority, isPriorityLevel } from '@/utils/workItemPriority';
-import { createPersonRecord, updatePersonRecord, selectPeople, personRemoval, setPersonArchived, type PersonInput, type PersonPatch } from '@/utils/people';
+} from '@core/itemActivity';
+import { sumActualProjectHours, hoursToPersonDays } from '@core/worklogTotals';
+import { applyWorkItemStatusTransition } from '@core/workItemStatus';
+import { createActivityId, createChildId } from '@core/activityId';
+import { findProjectDirectoryConflict, projectDirectoryKey } from '@core/projectDirectories';
+import { applyWorkItemPriority, isPriorityLevel } from '@core/workItemPriority';
+import { createPersonRecord, updatePersonRecord, selectPeople, personRemoval, setPersonArchived, type PersonInput, type PersonPatch } from '@core/people';
 import type {
   AiMessage,
   AppNotification,
@@ -90,25 +92,22 @@ import {
   resolveItemAttribution,
   type HierarchyRollupResult,
   type ParsedModuleDraft,
-} from '@/utils/hierarchyRollup';
+} from '@core/hierarchyRollup';
 import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, hydrateDraftsFromDesktop, loadFormDraft, remapItemFormDrafts, remapMeetingFormDrafts, remapNoteFormDrafts, saveFormDraft, setActiveDraftNamespace } from '@/utils/drafts';
 import { createTemporaryMentionPerson, mentionName, splitMentionText, temporaryMentionsInText } from '@/utils/mentions';
 import { splitQuickCapture } from '@/utils/quickCapture';
 import { normalizeProjectUsage, recommendProjects, recordProjectUsage, type ProjectUsage } from '@/utils/projectUsage';
+import { previewWorkspaceStorage } from '@/utils/previewWorkspaceStorage';
 import { isQuickCreateDraftBook, QUICK_CREATE_BOOK_KEY, remapQuickCreateDraftBook } from '@/utils/quickCreateDraftBook';
-import {
-  extractMentionedPersonIds,
-  normalizeContractV2,
-  normalizeWorkItemV2,
-  normalizeWorkspaceV2,
-} from '@/utils/v2Migration';
+import { extractMentionedPersonIds } from '@core/mentions';
+import { normalizeContract, normalizeWorkItem } from '@core/workspaceNormalization';
 import { rebaseInFlightAfterMerge } from '@/utils/rebaseInFlight';
 import { mergeGuardedCollection } from '@/utils/mergeGuardedCollections';
 import { createReportActions } from '@/features/reports/reportActions';
 import { createWorklogActions } from '@/features/worklogs/worklogActions';
-import { isValidCalendarDate, meetingCalendarOccurrences, meetingWorklogDate } from '@/utils/meetingSchedule';
-import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
-import { isMeetingCandidateUnresolved as isMeetingCandidateUnresolvedShared } from '@/utils/meetingItemLinks';
+import { isValidCalendarDate, meetingCalendarOccurrences, meetingWorklogDate } from '@core/meetingSchedule';
+import { getRecurringTaskOccurrences } from '@core/recurringTasks';
+import { isMeetingCandidateUnresolved as isMeetingCandidateUnresolvedShared } from '@core/meetingItemLinks';
 import type {
   AnalyticsQueryInput,
   BackupInfo,
@@ -118,9 +117,6 @@ import type {
   WorkspaceAnalyticsSummary,
 } from '../../electron/db';
 import type { BatchRelocateResult, RelocationCandidate, ScannedDiskFile } from '../../electron/filesystem';
-
-const LOCAL_STORAGE_KEY = 'pmbook_prod_v2_workspace';
-const SAMPLE_STORAGE_KEY = 'pmbook_sample_v2_workspace';
 
 export function todayStr(): string {
   return todayLocalStr();
@@ -234,7 +230,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   const storagePath = ref<string>(
     typeof window !== 'undefined' && window.desktop
       ? '本地 SQLite 数据库 (~/.pmbook/pmbook.db)'
-      : '浏览器本地存储 (localStorage)'
+      : previewWorkspaceStorage ? '浏览器开发预览' : '桌面数据库不可用'
   );
   const currentDate = ref<string>(todayStr());
 
@@ -471,7 +467,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   function applyWorkspaceData(rawInput: Partial<PersistedWorkspaceData>): void {
     analyticsChangeEpoch.value += 1;
     const rawUid = (rawInput as { workspaceUid?: unknown }).workspaceUid;
-    const data = normalizeWorkspaceV2(rawInput);
+    const data = rawInput;
     const normUid = (data as { workspaceUid?: unknown }).workspaceUid;
     const incomingUid =
       typeof rawUid === 'string' && rawUid.trim()
@@ -485,13 +481,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (Array.isArray(data.projects)) projects.value = data.projects;
     if (Array.isArray(data.people)) people.value = data.people;
     if (Array.isArray(data.workItems)) {
-      workItems.value = data.workItems.map((w) => normalizeWorkItemV2(w));
+      workItems.value = data.workItems.map(normalizeWorkItem);
     }
     if (Array.isArray(data.signals)) signals.value = data.signals;
     if (Array.isArray(data.meetings)) meetings.value = data.meetings;
     if (Array.isArray(data.files)) files.value = data.files;
     if (Array.isArray(data.contracts)) {
-      contracts.value = data.contracts.map((c) => normalizeContractV2(c));
+      contracts.value = data.contracts.map(normalizeContract);
     }
     if (Array.isArray(data.worklogs)) worklogs.value = data.worklogs;
     if (Array.isArray(data.reportSnapshots)) reportSnapshots.value = data.reportSnapshots;
@@ -908,9 +904,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
       }
     }
 
+    if (!previewWorkspaceStorage) {
+      saveError.value = '桌面数据库不可用，无法保存工作区';
+      pushToast(saveError.value, 'error');
+      return false;
+    }
     try {
-      const key = sampleMode ? SAMPLE_STORAGE_KEY : LOCAL_STORAGE_KEY;
-      localStorage.setItem(key, JSON.stringify(sentPayload));
+      previewWorkspaceStorage.set(sampleMode, JSON.stringify(sentPayload));
       lastSyncedSnapshot = sentPayload;
       if (localMutationSeq === sentSeq) {
         lastSyncedMutationSeq = sentSeq;
@@ -1491,7 +1491,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
       return true;
     }
 
-    // Browser fallback
+    // Browser preview has its own storage and is unavailable in production builds.
+    if (!previewWorkspaceStorage) {
+      workspaceReadBlocked.value = true;
+      saveError.value = '桌面数据库不可用，请在 PM Book 桌面应用中打开';
+      pushToast(saveError.value, 'error');
+      return false;
+    }
     if (hasHydratedOnce) inspectorPeopleEpoch.value += 1;
     isSampleMode.value = sampleMode;
     workspaceReadBlocked.value = false;
@@ -1503,8 +1509,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       }
     }
     try {
-      const key = sampleMode ? SAMPLE_STORAGE_KEY : LOCAL_STORAGE_KEY;
-      const raw = localStorage.getItem(key);
+      const raw = previewWorkspaceStorage.get(sampleMode);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceData> & {
           workspaceUid?: string;
@@ -1903,6 +1908,10 @@ export const usePmBookStore = defineStore('pmbook', () => {
           return;
         }
 
+        if (!previewWorkspaceStorage) {
+          pushToast('桌面数据库不可用，无法清空工作区', 'error');
+          return;
+        }
         workspaceReadBlocked.value = false;
         saveError.value = '';
         const nextUid = makeLocalWorkspaceUid();
@@ -1914,7 +1923,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
         inspector.value = null;
         selectedMeetingId.value = '';
         selectedContractId.value = '';
-        localStorage.removeItem(targetSample ? SAMPLE_STORAGE_KEY : LOCAL_STORAGE_KEY);
+        previewWorkspaceStorage.remove(targetSample);
         persist({ allowDuringTransition: true });
         await flushPendingPersistence();
         pushToast(targetSample ? '已重置示例工作区' : '已自动备份旧库并清空为纯净生产工作区', 'warn');
@@ -1974,6 +1983,18 @@ export const usePmBookStore = defineStore('pmbook', () => {
       },
       undefined
     );
+  }
+
+  async function switchHomeDirectory(mode: 'move' | 'use'): Promise<void> {
+    const switchFn = window.desktop?.switchHome;
+    if (!switchFn) {
+      pushToast('仅桌面端支持切换完整数据目录', 'warn');
+      return;
+    }
+    await runWorkspaceTransition('切换完整数据目录', async () => {
+      try { await switchFn(mode); }
+      catch (error) { pushToast(error instanceof Error ? error.message : '数据目录切换失败', 'error'); }
+    }, undefined);
   }
 
   async function importDatabase(
@@ -2373,6 +2394,23 @@ export const usePmBookStore = defineStore('pmbook', () => {
   // --------------------------------------------------------------------------
   // Projects CRUD + Archiving + Shared Members Management
   // --------------------------------------------------------------------------
+  async function validateProjectDirectory(projectId: string, root: string): Promise<boolean> {
+    if (!root.trim()) return true;
+    const ignoreCase = window.desktop?.platform === 'win32' || window.desktop?.platform === 'darwin';
+    let base = '';
+    try { base = (await window.desktop?.getSettings?.())?.projectBaseDir || ''; } catch { /* a missing preference does not alter project ownership */ }
+    if (base && projectDirectoryKey(root, ignoreCase) === projectDirectoryKey(base, ignoreCase)) {
+      pushToast('请选择上级目录中的独立项目文件夹，不能直接使用项目上级目录', 'warn');
+      return false;
+    }
+    const conflict = findProjectDirectoryConflict(root, projects.value, projectId, ignoreCase);
+    if (conflict) {
+      pushToast(`目录与项目「${conflict.name}」的目录重叠，请为每个项目选择独立文件夹`, 'warn');
+      return false;
+    }
+    return true;
+  }
+
   async function createProject(input: {
     name: string;
     code?: string;
@@ -2388,6 +2426,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ensureWorkspaceWritable()) return null as unknown as Project;
     const originUid = activeWorkspaceUid;
     const originSampleMode = isSampleMode.value;
+    if (!(await validateProjectDirectory('', input.rootPath || ''))) return null as unknown as Project;
+    if (!ensureWorkspaceWritable() || activeWorkspaceUid !== originUid || isSampleMode.value !== originSampleMode) return null as unknown as Project;
     const palette = ['#3B5BDB', '#7C3AED', '#0D9488', '#D97706', '#2563EB', '#DC2626', '#059669'];
     const id = allocateId('P', projects.value.map((p) => p.id));
     const today = todayStr();
@@ -2668,7 +2708,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       item.participantIds.push(personId);
     }
     item.assignments.push({
-      id: `ASG-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      id: createChildId('ASG'),
       personId: personId || item.ownerId,
       task: task.trim(),
       status: '未开始',
@@ -3102,9 +3142,9 @@ export const usePmBookStore = defineStore('pmbook', () => {
       projectId !== undefined
         ? projectId
         : (mtg.projectId || mtg.relatedProjectIds[0] || activeTab.value.projectId || '');
-    let candId = `MC-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    let candId = createChildId('MC');
     while (mtg.candidates.some((c) => c.id === candId)) {
-      candId = `MC-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      candId = createChildId('MC');
     }
     const mode: MeetingCandidate['mode'] = targetItemId ? 'append' : 'new';
     const itemType: CanonicalWorkItemType = extra?.itemType === '需求' ? '需求' : '任务';
@@ -3188,6 +3228,17 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const candidate = meetings.value.find((entry) => entry.id === meetingId)?.candidates.find((entry) => entry.id === candidateId);
     if (!candidate || candidate.confirmed || candidate.targetItemId || !candidate.deletedTargetItemTitle) return;
     reopenedDeletedMeetingCandidates.value.add(deletedMeetingCandidateKey(meetingId, candidateId));
+  }
+
+  function removeMeetingCandidate(meetingId: string, candidateId: string): void {
+    if (!ensureWorkspaceWritable()) return;
+    const meeting = meetings.value.find((entry) => entry.id === meetingId);
+    const index = meeting?.candidates.findIndex((entry) => entry.id === candidateId) ?? -1;
+    if (!meeting || index < 0) return;
+    meeting.candidates.splice(index, 1);
+    reopenedDeletedMeetingCandidates.value.delete(deletedMeetingCandidateKey(meetingId, candidateId));
+    persist();
+    pushToast('已删除会议行动项，关联事项和推进记录保留', 'info');
   }
 
   // --------------------------------------------------------------------------
@@ -4083,13 +4134,13 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const ct = contracts.value.find((c) => c.id === contractId);
     if (!ct || !input.name.trim()) return;
     const ins: PaymentInstallment = {
-      id: `INS-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      id: createChildId('INS'),
       name: input.name.trim(),
       ...(input.teamName?.trim() ? { teamName: input.teamName.trim() } : {}),
       amount: input.amount !== null && Number.isFinite(input.amount) ? input.amount : null,
       status: '未填写',
-      conditions: input.conditionText?.trim() ? [{ text: input.conditionText.trim(), met: false }] : [],
-      applyMaterials: input.materialText?.trim() ? [{ name: input.materialText.trim(), ready: false }] : [],
+      conditions: input.conditionText?.trim() ? [{ id: createChildId('COND'), text: input.conditionText.trim(), met: false }] : [],
+      applyMaterials: input.materialText?.trim() ? [{ id: createChildId('MAT'), name: input.materialText.trim(), ready: false }] : [],
       extraMaterials: [],
       attachments: [],
       payments: [],
@@ -4120,12 +4171,12 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const ins = ct?.installments.find((i) => i.id === installmentId);
     if (!ins || !name.trim()) return;
     if (kind === 'condition') {
-      ins.conditions.push({ text: name.trim(), met: false });
+      ins.conditions.push({ id: createChildId('COND'), text: name.trim(), met: false });
     } else if (kind === 'extra') {
       if (!Array.isArray(ins.extraMaterials)) ins.extraMaterials = [];
-      ins.extraMaterials.push({ name: name.trim(), ready: false });
+      ins.extraMaterials.push({ id: createChildId('MAT'), name: name.trim(), ready: false });
     } else {
-      ins.applyMaterials.push({ name: name.trim(), ready: false });
+      ins.applyMaterials.push({ id: createChildId('MAT'), name: name.trim(), ready: false });
     }
     if (ins.status === '未填写') ins.status = '准备申请中';
     persist();
@@ -4159,6 +4210,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const ins = ct?.installments.find((i) => i.id === installmentId);
     if (!ct || !ins || !Number.isFinite(input.amount) || input.amount <= 0) return;
     ins.payments.push({
+      id: createChildId('PAY'),
       date: input.date || todayStr(),
       amount: Number(input.amount),
       channel: input.channel.trim() || '银行转账',
@@ -4244,6 +4296,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
           pushToast('当前修改尚未保存，项目目录未变更', 'error');
           return null;
         }
+        if (!(await validateProjectDirectory(projectId, newRootPath))) return null;
         if (isSampleMode.value !== originSampleMode || activeWorkspaceUid !== originUid ||
             getProject(projectId) !== proj || proj.rootPath !== oldRootPath) {
           pushToast('项目或工作区已变化，请重新选择目录', 'warn');
@@ -4262,6 +4315,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
           }));
         const result = await batchRelocateFn(newRootPath, tracked);
         if (isSampleMode.value !== originSampleMode || activeWorkspaceUid !== originUid) return null;
+        if (!(await validateProjectDirectory(projectId, result.newRootPath))) return null;
         const liveProj = getProject(projectId);
         if (!liveProj || liveProj.rootPath !== oldRootPath) {
           pushToast('项目目录已变化，请重新选择目录', 'warn');
@@ -4958,7 +5012,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     riskFlag?: boolean;
     riskNote?: string;
     boundFolderPath?: string;
-    sources?: SourceRef[];
+    sources?: Array<Omit<SourceRef, 'id'>>;
     status?: WorkItemStatus;
     priority?: PriorityLevel;
     openInInspector?: boolean;
@@ -5031,7 +5085,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const normalizedRelatedProjectIds = Array.from(
       new Set((input.relatedProjectIds ?? []).filter((pid) => Boolean(pid) && pid !== targetProjId))
     );
-    const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const actId = createActivityId();
 
     const item: WorkItem = {
       id: newId,
@@ -5067,8 +5121,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
       summary: input.summary ?? '',
       sources:
         input.sources && input.sources.length > 0
-          ? input.sources
-          : [{ type: '手工记录', refId: '', label: `台账新建 · ${today}`, quote: rawTitle }],
+          ? input.sources.map((source) => ({ ...source, id: createChildId('SRC') }))
+          : [{ id: createChildId('SRC'), type: '手工记录', refId: '', label: `台账新建 · ${today}`, quote: rawTitle }],
       actions: [],
       activities: [
         {
@@ -6034,7 +6088,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!item || (!cleanText && attachmentFileIds.length === 0)) return false;
     const actDate = options?.date && isStrictYmd(options.date) ? options.date.trim() : todayStr();
     const actActor = options?.actor?.trim() || getPerson('U-ME').name;
-    const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const actId = createActivityId();
 
     if (attachmentFileIds.length > 0) {
       if (!Array.isArray(item.fileIds)) item.fileIds = [];
@@ -6192,7 +6246,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       delete item.attributionMode;
     }
     if (item.sources.length > 0) {
-      item.sources[0] = { type: '手工记录', refId: '', label: input.sourceLabel, quote: input.rawText };
+      item.sources[0] = { id: item.sources[0].id, type: '手工记录', refId: '', label: input.sourceLabel, quote: input.rawText };
     }
     if (item.activities[0]?.kind === 'created') {
       item.activities[0].text = `新建${item.type}。`;
@@ -6286,8 +6340,8 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const sig = signals.value[idx];
     addMentionParticipants(target, [...(sig.mentions ?? []), ...extractMentionedPersonIds(sig.raw, people.value)]);
     const today = todayStr();
-    target.activities.unshift({ date: today, actor: '收件箱归并', kind: 'progress', text: sig.raw });
-    target.sources.push({ type: '手工记录', refId: sig.id, label: `收件箱归并 · ${sig.createdAt}`, quote: sig.raw });
+    target.activities.unshift({ id: createActivityId(), date: today, actor: '收件箱归并', kind: 'progress', text: sig.raw });
+    target.sources.push({ id: createChildId('SRC'), type: '手工记录', refId: sig.id, label: `收件箱归并 · ${sig.createdAt}`, quote: sig.raw });
     markNonWorklogMove(target, today);
     signals.value.splice(idx, 1);
     persist();
@@ -6316,7 +6370,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
         pushToast('目标事项不存在或尚未选择，会议行动未写入台账', 'warn');
         return;
       }
-      const actId = `ACT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const actId = createActivityId();
       const actText = `来自《${mtg.title}》：@${getPerson(cand.ownerId).name} ${cand.text}`;
       const mentions = meetingMentionIds(mtg, cand);
       addMentionParticipants(target, mentions);
@@ -6328,7 +6382,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
         text: actText,
         ...(mentions.length ? { mentions } : {}),
       });
-      target.sources.push({ type: '会议原文', refId: mtg.id, label: mtg.title, quote: cand.text });
+      target.sources.push({ id: createChildId('SRC'), type: '会议原文', refId: mtg.id, label: mtg.title, quote: cand.text });
       markNonWorklogMove(target, today);
       delete cand.deletedTargetItemTitle;
       reopenedDeletedMeetingCandidates.value.delete(deletedMeetingCandidateKey(meetingId, candidateId));
@@ -6927,6 +6981,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     addMentionParticipants(item, extractMentionedPersonIds(clean, people.value));
     item.sources = [
       {
+        id: createChildId('SRC'),
         type: '手工记录',
         refId: noteId,
         label: `自由笔记 · ${note?.title || noteId}`,
@@ -6942,7 +6997,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     const mtg = meetings.value.find((m) => m.id === meetingId);
     if (!mtg) return;
     if (!Array.isArray(mtg.mediaFiles)) mtg.mediaFiles = [];
-    mtg.mediaFiles.push({ ...file, id: `MED-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}` });
+    mtg.mediaFiles.push({ ...file, id: createChildId('MED') });
     persist();
     pushToast(`已关联会议媒体文件：${file.name}`, 'success');
   }
@@ -6968,7 +7023,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       pushToast(`合同内已存在条款编号「${no}」，请使用唯一编号`, 'warn');
       return false;
     }
-    ct.clauses.push({ no, title, linkedItemIds: [] });
+    ct.clauses.push({ id: createChildId('CLAUSE'), no, title, linkedItemIds: [] });
     persist();
     pushToast(`已新增合同条款 ${no}`, 'success');
     return true;
@@ -7050,6 +7105,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       }
       cl.linkedItemIds.push(itemId);
       item.contractRef = { contractId: ct.id, version: ct.version || 'v1.0', clause: cl.no };
+      if (!item.contractId) item.contractId = ct.id;
       persist();
       pushToast(`已将 ${itemId} 关联至条款 ${cl.no}`, 'success');
     }
@@ -7071,6 +7127,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (ref) {
       const targetCt = contracts.value.find((c) => c.id === ref.contractId);
       const targetCl = targetCt?.clauses?.find((c) => c.no.trim() === ref.clause.trim());
+      if (!item.contractId && targetCt) item.contractId = targetCt.id;
       item.contractRef = {
         ...ref,
         clause: targetCl ? targetCl.no : ref.clause.trim(),
@@ -7086,7 +7143,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     pushToast(item.contractRef ? `已关联合同条款 ${item.contractRef.clause}` : `已解除 ${item.id} 的合同条款关联`, 'info');
   }
 
-  function addWorkItemSource(itemId: string, src: SourceRef): void {
+  function addWorkItemSource(itemId: string, src: Omit<SourceRef, 'id'>): void {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
     if (!item) return;
@@ -7106,6 +7163,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       }
     }
     item.sources.push({
+      id: createChildId('SRC'),
       type: src.type,
       refId: src.refId?.trim() || '',
       label: label || src.type,
@@ -7115,7 +7173,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     pushToast(`已为 ${item.id} 新增来源依据`, 'success');
   }
 
-  function updateWorkItemSource(itemId: string, sourceIdx: number, src: SourceRef): void {
+  function updateWorkItemSource(itemId: string, sourceIdx: number, src: Omit<SourceRef, 'id'>): void {
     if (!ensureWorkspaceWritable()) return;
     const item = workItems.value.find((w) => w.id === itemId);
     if (!item || !Array.isArray(item.sources) || !item.sources[sourceIdx]) return;
@@ -7134,6 +7192,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       }
     }
     item.sources[sourceIdx] = {
+      id: item.sources[sourceIdx].id,
       type: src.type,
       refId: src.refId?.trim() || '',
       label: label || src.type,
@@ -7194,7 +7253,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ct || !input.name.trim()) return;
     if (!Array.isArray(ct.teams)) ct.teams = [];
     const team: ContractTeam = {
-      id: `TEAM-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      id: createChildId('TEAM'),
       name: input.name.trim(),
       leadId: input.leadId || '',
       memberIds: input.memberIds ?? [],
@@ -7220,7 +7279,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ct || !input.name.trim()) return;
     if (!Array.isArray(ct.attachments)) ct.attachments = [];
     ct.attachments.push({
-      id: `CATT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      id: createChildId('CATT'),
       name: input.name.trim(),
       category: input.category,
       path: input.path,
@@ -7295,7 +7354,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!ins || !input.name.trim()) return;
     if (!Array.isArray(ins.attachments)) ins.attachments = [];
     const att: BatchAttachment = {
-      id: `BATT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      id: createChildId('BATT'),
       name: input.name.trim(),
       category: input.category,
       path: input.path,
@@ -7977,6 +8036,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     resetDemoData,
     exportBackup,
     migrateDatabaseDirectory,
+    switchHomeDirectory,
     importDatabase,
     searchFts,
     getAnalyticsSummary,
@@ -8033,6 +8093,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     addMeetingCandidate,
     updateMeetingCandidate,
     updateMeetingCandidateProject,
+    removeMeetingCandidate,
     resumeDeletedMeetingCandidate,
     isDeletedMeetingCandidateBeingHandled,
     addMeetingMediaFile,

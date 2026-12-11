@@ -41,8 +41,11 @@ import {
 } from './filesystem';
 import {
   clearDraftFile,
+  acquireHomeAccessLease,
   ensurePmbookHomeLayout,
   getPmbookHomeDir,
+  switchFullHome,
+  validateFullHomeSelection,
   importSpecificDatabaseToHome,
   loadAllDraftFilesWithMeta,
   reconcilePendingDirMigration,
@@ -92,10 +95,23 @@ function markInternalRevision(dbPath: string, workspaceUid: string | undefined, 
 }
 
 app.setName(isDevelopment ? `${appName} Dev` : appName);
+const homeSwitchArgIndex = process.argv.findIndex((value) => value.startsWith('--pmbook-move-home=') || value.startsWith('--pmbook-use-home='));
+let homeSwitchError = '';
+if (homeSwitchArgIndex >= 0) {
+  const [argument] = process.argv.splice(homeSwitchArgIndex, 1);
+  const mode = argument.startsWith('--pmbook-move-home=') ? 'move' : 'use';
+  const target = argument.slice(argument.indexOf('=') + 1);
+  try { switchFullHome(target, mode); }
+  catch (error) { homeSwitchError = error instanceof Error ? error.message : '未知错误'; }
+}
+let homeAccessLease: { close(): void } | null = null;
 try {
+  homeAccessLease = acquireHomeAccessLease();
   configureAppProfile(app, ensurePmbookHomeLayout(getPmbookHomeDir()));
 } catch (error) {
+  homeAccessLease?.close();
   console.error('统一应用数据目录初始化失败，应用未启动：', error);
+  dialog.showErrorBox('无法打开 PM Book 数据目录', error instanceof Error ? error.message : '请检查数据目录是否可访问。');
   app.exit(1);
   throw error;
 }
@@ -458,6 +474,32 @@ function registerIpc(): void {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
     syncPendingDirMigration();
     return settings;
+  });
+
+  ipcMain.handle('settings:get-home-dir', (event) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    return getPmbookHomeDir();
+  });
+
+  ipcMain.handle('settings:switch-home', async (event, mode: unknown) => {
+    if (!isMainFrame(event) || !mainWindow || (mode !== 'move' && mode !== 'use')) throw new Error('无效的数据目录操作。');
+    const choice = await dialog.showOpenDialog(mainWindow, {
+      title: mode === 'move' ? '选择存放完整数据的空文件夹' : '选择已有的 PM Book 完整数据文件夹',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (choice.canceled || !choice.filePaths.length) return false;
+    const { target } = validateFullHomeSelection(choice.filePaths[0], mode);
+    const confirmed = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: ['继续并重启', '取消'], defaultId: 0, cancelId: 1,
+      message: mode === 'move' ? '迁移完整数据目录' : '切换到已有数据目录',
+      detail: mode === 'move'
+        ? `应用将重启，并将数据库、备份、草稿、全局媒体和设置复制到：\n${target}\n\n原目录保留以便核对。项目资料目录仍由各项目单独管理。`
+        : `应用将重启并打开：\n${target}\n\n两个数据目录不会自动合并。`,
+    });
+    if (confirmed.response !== 0) return false;
+    app.relaunch({ args: [...process.argv.slice(1), `--pmbook-${mode}-home=${target}`] });
+    setImmediate(() => { quitting = true; app.quit(); });
+    return true;
   });
 
   ipcMain.handle('settings:set', (event, key: unknown, value: unknown) => {
@@ -834,10 +876,21 @@ function registerIpc(): void {
     if (!isMainFrame(event) || !mainWindow) throw new Error('未授权调用。');
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择项目本地根目录',
+      ...(settings.projectBaseDir ? { defaultPath: settings.projectBaseDir } : {}),
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
+  });
+
+  ipcMain.handle('settings:set-project-base', (event, dir: unknown) => {
+    if (!isMainFrame(event) || typeof dir !== 'string' || !dir.trim()) throw new Error('项目文件夹上级目录无效。');
+    const projectBaseDir = fs.realpathSync(path.resolve(dir.trim()));
+    if (!fs.statSync(projectBaseDir).isDirectory()) throw new Error('项目文件夹上级目录必须是现有文件夹。');
+    const next: Settings = { ...settings, projectBaseDir };
+    writeSettings(getPmbookHomeDir(), next);
+    settings = next;
+    return settings;
   });
 
   ipcMain.handle('fs:select-files', async (event) => {
@@ -1198,6 +1251,7 @@ if (!hasLock) {
   void app
     .whenReady()
     .then(() => {
+      if (homeSwitchError) dialog.showErrorBox('完整数据目录切换未完成', `${homeSwitchError}\n\n原数据未删除。`);
       const homeDir = getPmbookHomeDir();
       ensurePmbookHomeLayout(homeDir);
       try {

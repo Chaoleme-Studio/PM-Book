@@ -14,14 +14,14 @@ function fixture() {
     workItems: [item('WI-GRANDPARENT', null, { attributionMode: 'custom', contractId: 'CT-001', contractModuleId: 'MOD-001' }),
       item('WI-DELETE', 'WI-GRANDPARENT', { attributionMode: 'unassigned' }),
       item('WI-CHILD', 'WI-DELETE', { attributionMode: 'custom', contractId: 'CT-001', contractModuleId: '' })],
-    contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [{ id: 'MOD-001', name: '模块', scope: 'in' }], clauses: [] }],
+    contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [{ id: 'MOD-001', contractId: 'CT-001', name: '模块', scope: 'in' }], clauses: [] }],
     worklogs: [{ id: 'WL-001', projectId: 'P-001', itemId: 'WI-CHILD', personId: 'U-ME', date: '2028-01-01', hours: 3, note: '原工时' }],
     files: [], meetings: [], risks: [], reportSnapshots: [], signals: [], notifications: [], notes: [], milestones: [], workspaceConfig: {} };
 }
 
 for (const method of ['sqlite', 'cli']) {
   test(`${method}: retaining a child preserves contract attribution with no module, including new worklogs`, async () => {
-    const { resolveItemAttribution, resolveWorklogAttribution } = await import('../src/utils/hierarchyRollup.ts');
+    const { resolveItemAttribution, resolveWorklogAttribution } = await import('../packages/core/src/hierarchyRollup.ts');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-contract-barrier-'));
     const dbPath = path.join(dir, 'workspace.db');
     const db = openDatabase(dbPath);

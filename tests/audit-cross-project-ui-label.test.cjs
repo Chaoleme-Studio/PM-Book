@@ -46,13 +46,13 @@ test('cross-project form describes the actual inherited module and scope', { tim
     const view = await loadComponent('src/views/WorklogsView.vue');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const { usePmBookStore, todayStr } = await server.ssrLoadModule('/src/stores/pmbook.ts');
-    const { resolveWorklogAttribution } = await server.ssrLoadModule('/src/utils/hierarchyRollup.ts');
+    const { resolveWorklogAttribution } = await server.ssrLoadModule('/packages/core/src/hierarchyRollup.ts');
     const data = createSeedWorkspace();
     data.workspaceUid = 'ws-worklog-attribution-ui-cli';
     data.worklogs = [];
     const today = todayStr();
     data.worklogs.push({ id: 'WL-LEGACY', date: today, personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001',
-      attributionMode: null, contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in',
+      attributionMode: 'custom', contractId: 'CT-001', contractModuleId: 'MOD-001-01', contractScope: 'in',
       hours: 1, note: '旧记录明确范围' });
     data.worklogs.push({ id: 'WL-STALE', date: today, personId: 'U-ME', projectId: 'P-002', itemId: 'WI-001',
       hours: 1, note: '历史项目不匹配' });

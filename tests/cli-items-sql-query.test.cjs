@@ -76,8 +76,8 @@ test('indexed item query preserves multi-project links, full children, stable or
       attachment.run(id,0,0,`F-${i}`);mention.run(id,0,0,'U-1');
     }
     db.exec('COMMIT');
-    const { normalizeCliWorkItemV2 } = await import('../packages/core/src/v2Migration.ts');
-    const original = readWorkItems(db).map(normalizeCliWorkItemV2);
+    const { normalizeWorkItem } = await import('../packages/core/src/workspaceNormalization.ts');
+    const original = readWorkItems(db).map(normalizeWorkItem);
     assert.equal(original.length,6000);
     const before=[hash(f.file),hash(`${f.file}-wal`)];
     for (const project of ['P-1','P-unique','P-2','',"P-1' OR '1'='1",'p-1']) {
@@ -89,7 +89,7 @@ test('indexed item query preserves multi-project links, full children, stable or
       assert.doesNotMatch(result.trace,/^\s*(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|REPLACE)\b/im);
       assert.doesNotMatch(result.trace,/\bfrom\s+"?(projects|contracts|people|meetings|signals|files|worklogs)"?/i);
       const expectedRepository=original.filter((row)=>!project || row.projectId===project || (row.relatedProjectIds || []).includes(project));
-      assert.deepEqual(queryWorkItems(db,{project}).map(normalizeCliWorkItemV2),expectedRepository);
+      assert.deepEqual(queryWorkItems(db,{project}).map(normalizeWorkItem),expectedRepository);
       const selects=result.trace.split('\n').filter((line)=>/^select /i.test(line));
       assert.ok(selects.length < 25, `query count is independent of ${expected.length} matches`);
       assert.ok(selects.every((line)=>(line.match(/\?/g)||[]).length < 10),'no item-count-sized parameter list');
@@ -118,10 +118,10 @@ test('relational WAL items are read without mutating WAL and legacy payload tabl
     rows.forEach((row,i)=>upsertWorkItem(db,row,i));
     db.exec('COMMIT');
     const before=[hash(f.file),hash(`${f.file}-wal`)];
-    const {normalizeCliWorkItemV2}=await import('../packages/core/src/v2Migration.ts');
+    const {normalizeWorkItem}=await import('../packages/core/src/workspaceNormalization.ts');
     const result=f.run(['--project','P-2'],{trace:true});
     assert.equal(result.status,0,result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout),visible(rows.map(normalizeCliWorkItemV2),'P-2'));
+    assert.deepEqual(JSON.parse(result.stdout),visible(rows.map(normalizeWorkItem),'P-2'));
     assert.match(result.trace,/OPEN \{"readOnly":true\}/);
     assert.deepEqual([hash(f.file),hash(`${f.file}-wal`)],before);
 
@@ -198,7 +198,7 @@ test('missing, corrupt, uninitialized and broken selected relations retain safe 
     const fresh=path.join(f.dir,'fresh.db');db=new DatabaseSync(fresh);db.exec(WORKSPACE_SCHEMA);db.close();db=null;
     const freshBefore=hash(fresh);result=f.run([],{target:fresh});assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),[]);assert.equal(hash(fresh),freshBefore);
     db=initRelational(f.file);
-    db.exec(`INSERT INTO work_items(id,project_id,title,sort_order) VALUES('WI-1','P-1','坏关系',0);
+    db.exec(`INSERT INTO work_items(id,project_id,type,title,sort_order) VALUES('WI-1','P-1','任务','坏关系',0);
       INSERT INTO work_item_actions(item_id,position,action_id,title,done) VALUES('WI-1',1,'A-1','缺少位置零',0)`);
     result=f.run(['--project','P-1']);assert.equal(result.status,1);assert.match(result.stderr,/顺序损坏/);
     db.exec(`DELETE FROM work_item_actions; PRAGMA foreign_keys=OFF;

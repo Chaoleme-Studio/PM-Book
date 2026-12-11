@@ -19,8 +19,8 @@ test('structured worklogs roundtrip, attribution modes, meetings, removed items 
     db.exec(WORKSPACE_SCHEMA);
     assert.equal(worklogsTableState(db), 'relational');
     const records = [
-      { ...base, contractModuleId: 'MOD-X', syncToItemProgress: false, updatedBy: 'U-2', source: 'cli' },
-      { ...base, id: 'WL-2', hours: 0.1, contractModuleId: 'MOD-X', itemTitle: '已删除的事项', itemId: '' },
+      { ...base, attributionMode: 'custom', contractModuleId: 'MOD-X', syncToItemProgress: false, updatedBy: 'U-2', source: 'cli' },
+      { ...base, id: 'WL-2', hours: 0.1, attributionMode: 'custom', contractModuleId: 'MOD-X', itemTitle: '已删除的事项', itemId: '' },
       { ...base, id: 'WL-3', hours: null, itemId: '', meetingId: 'MTG-1', meetingOccurrenceDate: '2026-12-04', meetingActualDate: '2026-12-05', meetingTitle: '项目周会', attributionMode: 'inherit' },
       { ...base, id: 'WL-4', hours: 0.0000000000000001, sampleFixtureKey: 'fixture', recorderId: 'U-2', recurringOccurrenceDate: '2026-12-03', contractId: 'C-1', contractScope: 'out', workCategory: '项目管理', entryType: 'planned', createdBy: 'U-1', syncToItemProgress: true },
     ];
@@ -30,8 +30,8 @@ test('structured worklogs roundtrip, attribution modes, meetings, removed items 
     assert.ok(columns.includes('note') && columns.includes('meeting_id') && columns.includes('contract_module_id'));
     assert.ok(!columns.includes('payload') && !columns.includes('extra_json') && !columns.includes('present_json'));
     const before = readWorklogs(db);
-    assert.equal(Object.hasOwn(before[0], 'attributionMode'), false);
-    assert.equal(Object.hasOwn(before[1], 'attributionMode'), false);
+    assert.equal(before[0].attributionMode, 'custom');
+    assert.equal(before[1].attributionMode, 'custom');
     assert.equal(before[2].hours, null);
     const { resolveWorklogAttribution } = await import('../packages/core/src/hierarchyRollup.ts');
     const linked = { id: 'WI-1', projectId: 'P-1', contractId: 'C-1', contractModuleId: 'MOD-Y', attributionMode: 'custom' };
@@ -61,7 +61,7 @@ test('structured worklogs roundtrip, attribution modes, meetings, removed items 
   }
 });
 
-test('negative zero normalizes to zero and invalid or legacy worklogs are rejected', () => {
+test('negative zero normalizes to zero and invalid worklogs are rejected', () => {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(worklogsCreateDDL);
@@ -82,14 +82,6 @@ test('negative zero normalizes to zero and invalid or legacy worklogs are reject
     db.close();
   }
 
-  const legacy = new DatabaseSync(':memory:');
-  try {
-    legacy.exec('CREATE TABLE worklogs(id TEXT PRIMARY KEY,sort_order INTEGER,payload TEXT NOT NULL)');
-    assert.equal(worklogsTableState(legacy), 'legacy');
-    assert.throws(() => readWorklogs(legacy), /payload/);
-  } finally {
-    legacy.close();
-  }
 });
 
 test('new database initializes clean relational worklogs directly', () => {

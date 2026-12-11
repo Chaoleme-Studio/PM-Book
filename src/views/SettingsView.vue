@@ -58,6 +58,7 @@ const platform = desktop?.platform;
 const isDesktop = Boolean(desktop?.getSettings && desktop?.setSetting);
 
 const settings = ref<Settings | null>(null);
+const homeDir = ref('');
 const savingKey = ref<SettingKey | null>(null);
 const errorMsg = ref('');
 const confirmClear = ref(false);
@@ -73,7 +74,7 @@ const holidayTypeDraft = ref<'holiday' | 'workday'>('holiday');
 const holidayLabelDraft = ref<string>('');
 
 // App Update Check state
-const appVersion = ref<string>('0.1.0');
+const appVersion = ref<string>('1.0.0');
 const includePrerelease = ref<boolean>(false);
 const checkingUpdate = ref<boolean>(false);
 const updateResult = ref<UpdateCheckResult | null>(null);
@@ -398,6 +399,9 @@ onMounted(async () => {
       errorMsg.value = formatIpcError(err);
     }
   }
+  if (desktop?.getHomeDir) {
+    try { homeDir.value = await desktop.getHomeDir(); } catch { homeDir.value = ''; }
+  }
   if (desktop?.listBackups) {
     try {
       store.backups = await desktop.listBackups();
@@ -418,6 +422,18 @@ async function toggleSetting(key: SettingKey): Promise<void> {
     errorMsg.value = formatIpcError(err);
   } finally {
     savingKey.value = null;
+  }
+}
+
+async function chooseProjectBaseDir(): Promise<void> {
+  if (!desktop?.selectDirectory || !desktop.setProjectBaseDir) return;
+  try {
+    const selected = await desktop.selectDirectory();
+    if (!selected) return;
+    settings.value = await desktop.setProjectBaseDir(selected);
+    store.pushToast('已设置本机项目文件夹上级目录', 'success');
+  } catch (error) {
+    store.pushToast(formatIpcError(error), 'error');
   }
 }
 
@@ -987,6 +1003,17 @@ function handleImportDatabase(): void {
 
         <div class="panel-body">
           <div class="setting-row setting-row--col">
+            <div class="db-path-header">
+              <div class="flex-1-min0">
+                <div class="setting-title">项目文件夹默认上级目录</div>
+                <div class="mono db-path-value">{{ settings?.projectBaseDir || '未设置' }}</div>
+                <div class="auto-init-desc">选择项目目录时从这里开始；每个项目选择自己的子文件夹，已有项目目录保持不变。</div>
+              </div>
+              <button type="button" class="btn-secondary" :disabled="!desktop?.setProjectBaseDir" @click="chooseProjectBaseDir">
+                <FolderOpen :size="13" />
+                <span>选择上级目录</span>
+              </button>
+            </div>
             <div class="auto-init-card">
               <div>
                 <div class="auto-init-title">
@@ -1278,6 +1305,34 @@ function handleImportDatabase(): void {
       <section class="panel-card panel-card--tight">
         <div class="panel-head">
           <div class="panel-title">
+            <FolderTree :size="14" class="icon-accent" />
+            <span>完整数据目录</span>
+          </div>
+        </div>
+        <div class="panel-body padded">
+          <div class="setting-title">当前本机数据目录</div>
+          <div class="mono db-path-value">{{ homeDir || '仅桌面端可用' }}</div>
+          <div class="db-actions-row">
+            <button type="button" class="btn-primary" :disabled="!desktop?.switchHome || Boolean(store.workspaceTransitionLabel)" @click="store.switchHomeDirectory('move')">
+              <FolderInput :size="13" />
+              <span>迁移完整数据目录</span>
+            </button>
+            <button type="button" class="btn-secondary" :disabled="!desktop?.switchHome || Boolean(store.workspaceTransitionLabel)" @click="store.switchHomeDirectory('use')">
+              <FolderOpen :size="13" />
+              <span>切换到已有数据目录</span>
+            </button>
+          </div>
+          <div class="db-footnote">
+            迁移时会重启应用，并一起复制数据库、备份、草稿、全局媒体和设置；原目录保留以便核对。
+            项目资料目录由各项目单独管理。切换已有数据目录时不会合并两个工作区。
+            也可在关闭应用后使用 <code>pmbook config move-home --root "空文件夹"</code> 或 <code>pmbook config use-home --root "已有数据文件夹"</code>。
+          </div>
+        </div>
+      </section>
+
+      <section class="panel-card panel-card--tight">
+        <div class="panel-head">
+          <div class="panel-title">
             <Database :size="14" class="icon-accent" />
             <span>本地 SQLite 数据库存储与迁移</span>
           </div>
@@ -1335,8 +1390,8 @@ function handleImportDatabase(): void {
             </div>
 
             <div class="db-footnote">
-              默认存放于用户主目录 <code>~/.pmbook</code>，与各项目本地业务资料文件夹严格物理分离；导入或迁移前均自动在 <code>backups/</code> 生成安全备份。
-              导出的 .db 仅包含数据库与媒体索引，不包含笔记图片及项目资料文件；请同时备份 <code>~/.pmbook/媒体资料</code> 和各项目的 <code>媒体资料</code> 文件夹。
+              数据默认存放于用户主目录 <code>~/.pmbook</code>；导入或迁移前均自动在 <code>backups/</code> 生成安全备份。
+              导出的 .db 仅包含数据库与媒体索引，不包含笔记图片及项目资料文件；请同时备份当前数据目录和各项目中的 <code>媒体资料</code> 文件夹。
             </div>
 
           </div>

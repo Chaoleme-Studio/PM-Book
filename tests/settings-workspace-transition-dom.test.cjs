@@ -15,6 +15,7 @@ test('settings storage tab remains open across actual workspace changes and fail
   for (const key of globals) Object.defineProperty(globalThis, key, { configurable: true, writable: true,
     value: key === 'window' ? browser : key === 'getComputedStyle' ? browser.getComputedStyle.bind(browser) : browser[key] });
   let prodDb, sampleDb, server, app, store, rejectSample = false;
+  const homeSwitches = [];
   try {
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
@@ -54,7 +55,9 @@ test('settings storage tab remains open across actual workspace changes and fail
       },
       saveWorkspace: async (data, options) => ({ ok: true, ...saveWorkspaceSafe(options?.sampleMode ? sampleDb : prodDb, data, options) }),
       getSettings: async () => ({}),
+      getHomeDir: async () => dir,
       setSetting: async () => ({}),
+      switchHome: async (mode) => { homeSwitches.push({ mode, savedHours: readWorkspaceFromDb(prodDb).hoursPerDay }); return false; },
     };
     const pinia = createPinia(); setActivePinia(pinia); store = usePmBookStore();
     assert.equal(await store.hydrate(false), true);
@@ -77,6 +80,15 @@ test('settings storage tab remains open across actual workspace changes and fail
     };
     clickText('数据存储与工作区');
     await waitFor(() => root.querySelector('#settings-panel-storage'), '未打开存储标签');
+    store.setHoursPerDay(6);
+    clickText('迁移完整数据目录');
+    await waitFor(() => homeSwitches.length === 1 && !store.workspaceTransitionLabel, '完整数据目录迁移未执行');
+    assert.deepEqual(homeSwitches[0], { mode: 'move', savedHours: 6 }, '目录切换前必须保存待写入的工作区');
+    clickText('切换到已有数据目录');
+    await waitFor(() => homeSwitches.length === 2 && !store.workspaceTransitionLabel, '已有数据目录切换未执行');
+    assert.equal(homeSwitches[1].mode, 'use');
+    store.setHoursPerDay(7);
+    assert.equal(await store.flushPendingPersistence(), true);
     clickText('进入隔离示例工作区');
     await waitFor(() => store.isSampleMode && store.activeTab.route === 'settings' && root.querySelector('#settings-panel-storage'),
       '切入示例库后未回到设置的存储标签');

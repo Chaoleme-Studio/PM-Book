@@ -4,7 +4,7 @@ import { Zap } from 'lucide-vue-next';
 import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { splitMentionText } from '@/utils/mentions';
-import { extractMentionedPersonIds } from '@/utils/v2Migration';
+import { extractMentionedPersonIds } from '@core/mentions';
 import { isActiveWorkItem, workItemStatusLabel } from '@/utils/workItemDisplay';
 import type { CanonicalWorkItemType, SignalCapture, WorkItem } from '@/types/pmbook';
 

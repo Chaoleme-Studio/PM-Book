@@ -18,11 +18,12 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import { displayMentionText } from '@/utils/mentions';
 import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft, scheduleTextFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
-import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
-import { isValidCalendarDate } from '@/utils/meetingSchedule';
-import { isRecurringTaskEnded } from '@/utils/recurringTasks';
-import { linkedMeetingsForItems, meetingBelongsToProject, meetingItemScope, meetingOccurrenceKey } from '@/utils/meetingItemLinks';
+import { flattenHierarchyTree } from '@core/hierarchyRollup';
+import { isValidCalendarDate } from '@core/meetingSchedule';
+import { isRecurringTaskEnded } from '@core/recurringTasks';
+import { linkedMeetingsForItems, meetingBelongsToProject, meetingItemScope, meetingOccurrenceKey } from '@core/meetingItemLinks';
 import type {
   CanonicalWorkItemType,
   ContractModule,
@@ -1056,6 +1057,25 @@ function confirmDeleteMeeting(mtg: Meeting): void {
   });
 }
 
+function confirmDeleteCandidate(meeting: Meeting, candidate: MeetingCandidate): void {
+  const namespace = getActiveDraftNamespace();
+  const snapshot = JSON.stringify(candidate);
+  store.openConfirmDialog({
+    title: '删除会议行动项？',
+    message: '仅删除这条会议行动项，关联的需求、任务和已记录的推进会保留。',
+    danger: true,
+    confirmText: '删除行动项',
+    onConfirm: () => {
+      const latest = store.meetings.find((entry) => entry.id === meeting.id)?.candidates.find((entry) => entry.id === candidate.id);
+      if (getActiveDraftNamespace() !== namespace || !latest || JSON.stringify(latest) !== snapshot) {
+        store.pushToast('行动项或工作区已变化，请重新确认后再删除', 'warn');
+        return;
+      }
+      store.removeMeetingCandidate(meeting.id, candidate.id);
+    },
+  });
+}
+
 function unresolvedCount(meeting: Meeting): number {
   return meeting.candidates.filter(store.isMeetingCandidateUnresolved).length;
 }
@@ -1809,7 +1829,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 @change="handleAddAttendee"
               >
                 <option value="">+ 新增参会人...</option>
-                <optgroup v-if="availableAttendeeInternal.length > 0" label="内部活跃成员">
+                <optgroup v-if="availableAttendeeInternal.length > 0" label="活跃项目成员">
                   <option v-for="p in availableAttendeeInternal" :key="p.id" :value="p.id">
                     @{{ p.name }}
                   </option>
@@ -1915,7 +1935,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 <span>请核对最新内容；点击“保存逐字稿”后可确认是否覆盖。</span>
                 <details>
                   <summary>查看最新转写</summary>
-                  <pre>{{ currentMeeting.transcriptSnippet || '（暂无内容）' }}</pre>
+                  <pre>{{ displayMentionText(currentMeeting.transcriptSnippet || '（暂无内容）', store.people) }}</pre>
                 </details>
               </div>
               <MentionEditor
@@ -2056,6 +2076,15 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                               : '确认生成任务'
                         }}
                       </button>
+                      <button
+                        type="button"
+                        class="btn-secondary meeting-mini-btn"
+                        aria-label="删除行动项"
+                        title="删除行动项，保留关联事项"
+                        @click="confirmDeleteCandidate(currentMeeting, cand)"
+                      >
+                        <Trash2 :size="13" /> 删除
+                      </button>
                     </div>
                   </div>
 
@@ -2098,7 +2127,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       >
                         @{{ store.getPerson(cand.ownerId).name }}（已停用）
                       </option>
-                      <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                      <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                         <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
                           @{{ p.name }}
                         </option>
@@ -2253,7 +2282,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       </option>
                     </select>
                     <select v-model="candOwnerId" class="mini-select meeting-composer-owner" aria-label="行动项责任人">
-                      <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
+                      <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                         <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
                           @{{ person.name }}
                         </option>

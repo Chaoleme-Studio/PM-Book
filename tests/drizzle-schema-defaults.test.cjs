@@ -3,6 +3,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
+const fs = require('node:fs');
+const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
 // The application keeps schemas private to each repository. Capture their
@@ -32,6 +34,13 @@ function newDb(ensure) {
   db.exec('PRAGMA foreign_keys=ON');
   if (ensure) ensureWorkspaceSchema(db);
   else db.exec(WORKSPACE_SCHEMA);
+  return db;
+}
+
+function oldDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(fs.readFileSync(path.join(__dirname, 'fixtures/workspace-schema-v4.sql'), 'utf8'));
   return db;
 }
 
@@ -76,6 +85,7 @@ function insertWithDefaults(db) {
     const columns = getTableColumns(table);
     const values = { id: `DEFAULT-${index}` };
     if (name === 'people' || name === 'projects') values.name = '默认值测试';
+    if (name === 'work_items') values.type = '任务';
     orm.insert(table).values(values).run();
     const row = db.prepare(`SELECT * FROM ${name} WHERE id=?`).get(values.id);
     for (const [key, column] of Object.entries(columns)) {
@@ -109,6 +119,74 @@ test('a previous relational schema is rejected without migration or mutation', (
     assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mention_todos'").get());
     assert.ok(db.prepare("PRAGMA table_info('work_items')").all().some(column => column.name === 'mention_participants_migrated'));
     assert.equal(db.isTransaction, false);
+  } finally { db.close(); }
+});
+
+test('the current schema retains audit markers without enabling older formats', () => {
+  const db = newDb(false);
+  try {
+    db.exec(`INSERT INTO schema_migrations(name,applied_at) VALUES
+      ('workspace_schema_v2','2026-01-01'),('workspace_schema_v3','2026-01-01'),('workspace_schema_v4','2026-01-01');
+      INSERT INTO work_items(id,type,title) VALUES('WI-1','任务','原有任务');`);
+    const markers = db.prepare('SELECT name,applied_at FROM schema_migrations ORDER BY name').all();
+    const changes = db.prepare('SELECT total_changes() AS n').get().n;
+    assertWorkspaceSchema(db);
+    ensureWorkspaceSchema(db);
+    assert.deepEqual(db.prepare('SELECT name,applied_at FROM schema_migrations ORDER BY name').all(), markers);
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
+    assert.equal(db.prepare("SELECT title FROM work_items WHERE id='WI-1'").get().title, '原有任务');
+    assert.throws(() => db.prepare('INSERT INTO work_items(id) VALUES(?)').run('WI-invalid'), /事项类型/);
+    assert.throws(() => db.prepare("UPDATE work_items SET type='专项' WHERE id='WI-1'").run(), /事项类型/);
+  } finally { db.close(); }
+});
+
+test('previous relational schema is rejected without conversion or loss of duplicate records', () => {
+  const db = oldDb();
+  try {
+    db.exec(`INSERT INTO work_items(id,type,title,contract_ref_id) VALUES('WI-1','任务','原有事项','CT-1');
+      INSERT INTO work_item_sources(item_id,position,type,label) VALUES('WI-1',0,'手工记录','相同'),('WI-1',1,'手工记录','相同');`);
+    const markers = db.prepare('SELECT name,applied_at FROM schema_migrations ORDER BY name').all();
+    const before = db.prepare('SELECT * FROM work_item_sources ORDER BY position').all();
+    const changes = db.prepare('SELECT total_changes() AS n').get().n;
+    assert.throws(() => assertWorkspaceSchema(db), /版本标记不匹配/);
+    assert.throws(() => ensureWorkspaceSchema(db), /版本标记不匹配/);
+    assert.equal(db.isTransaction, false);
+    assert.deepEqual(db.prepare('SELECT * FROM work_item_sources ORDER BY position').all(), before);
+    assert.deepEqual(db.prepare('SELECT name,applied_at FROM schema_migrations ORDER BY name').all(), markers);
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n, changes);
+    assert.equal(db.prepare("SELECT contract_id FROM work_items WHERE id='WI-1'").get().contract_id, null);
+    assert.equal(db.prepare("PRAGMA table_info('work_item_sources')").all().some((column) => column.name === 'source_id'), false);
+  } finally { db.close(); }
+});
+
+test('a forged current marker cannot bypass physical schema checks', () => {
+  const db = oldDb();
+  try {
+    db.exec("INSERT INTO schema_migrations VALUES ('workspace_schema_v5','2026-01-01'); INSERT INTO work_items(id,type,title) VALUES('WI-1','任务','保留')");
+    assert.throws(() => assertWorkspaceSchema(db), /身份约束不完整/);
+    assert.throws(() => ensureWorkspaceSchema(db), /身份约束不完整/);
+    assert.equal(db.prepare("SELECT title FROM work_items WHERE id='WI-1'").get().title, '保留');
+  } finally { db.close(); }
+});
+
+test('current schema rejects missing or substituted guards without silently repairing them', () => {
+  const db = newDb(false);
+  try {
+    db.exec("INSERT INTO work_items(id,type,title) VALUES('WI-1','任务','保留'); DROP TRIGGER work_items_type_insert_guard; CREATE TRIGGER work_items_type_insert_guard BEFORE INSERT ON work_items BEGIN SELECT 1; END");
+    assert.throws(() => ensureWorkspaceSchema(db), /事项类型约束不完整/);
+    assert.equal(db.prepare("SELECT title FROM work_items WHERE id='WI-1'").get().title, '保留');
+    assert.match(db.prepare("SELECT sql FROM sqlite_schema WHERE name='work_items_type_insert_guard'").get().sql, /SELECT 1/);
+    assert.equal(db.isTransaction, false);
+  } finally { db.close(); }
+});
+
+test('an unknown newer schema marker is rejected without modifying the database', () => {
+  const db = newDb(false);
+  try {
+    db.exec("INSERT INTO schema_migrations VALUES('workspace_schema_future','2026-01-01')");
+    assert.throws(() => assertWorkspaceSchema(db), /版本标记不匹配/);
+    assert.throws(() => ensureWorkspaceSchema(db), /版本标记不匹配/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE name='workspace_schema_future'").get().n, 1);
   } finally { db.close(); }
 });
 

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { usePmBookStore } from '@/stores/pmbook';
-import { isStrictYmd } from '@/utils/itemActivity';
-import { flattenHierarchyTree, resolveItemAttribution } from '@/utils/hierarchyRollup';
+import { isStrictYmd } from '@core/itemActivity';
+import { flattenHierarchyTree, resolveItemAttribution } from '@core/hierarchyRollup';
 import type { Contract, ContractModule, Project, WorkItem } from '@/types/pmbook';
 
 const props = defineProps<{

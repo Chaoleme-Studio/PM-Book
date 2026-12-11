@@ -69,6 +69,8 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
     assert.ok(known.participantIds.includes('U-01'));
     const explicit = ok('items', 'create', '--title', '明确同名', '--summary', '请 @同名(U-02) 完成').item;
     assert.deepEqual(explicit.participantIds, ['U-02']);
+    const byDepartment = ok('items', 'create', '--title', '按部门选择', '--summary', '请 @同名(三组) 完成').item;
+    assert.deepEqual(byDepartment.participantIds, ['U-03']);
     const prefix = ok('items', 'create', '--title', '非完整提及', '--summary', '请 @李明后续工作').item;
     assert.ok(!prefix.participantIds.includes('U-01'));
     assert.ok(!read().people.some((person) => person.name === '李明后续工作'));
@@ -77,6 +79,8 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
     const ambiguous = run('items', 'create', '--title', '无效示例', '--summary', '请 @不应落库 @同名 处理');
     assert.notEqual(ambiguous.status, 0);
     assert.match(ambiguous.stderr, /匹配多位人员/);
+    assert.match(ambiguous.stderr, /部门或岗位/);
+    assert.doesNotMatch(ambiguous.stderr, /U-0[23]/);
     const invalid = run('items', 'progress', '--id', 'WI-MISSING', '--text', '请 @回滚访客 处理');
     assert.notEqual(invalid.status, 0);
     const sabotage = openDatabase(dbPath);
@@ -102,7 +106,7 @@ test('CLI commits temporary mentions with their sources and rolls back on errors
     let server;
     let store;
     try {
-      server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+      server = await createServer({ optimizeDeps: { noDiscovery: true, include: [] }, configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
       const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
       setActivePinia(createPinia());
       store = usePmBookStore();

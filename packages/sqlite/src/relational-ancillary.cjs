@@ -37,7 +37,7 @@ const specifications = {
   },
   report_snapshots: {
     label: '报告',
-    strings: ['kind', 'period', 'createdAt', 'summary', 'markdown', 'reportKind', 'reportTitle', 'reportContentHtml', 'reportUpdatedAt', 'reportCreatedBy', 'reportUpdatedBy', 'reportSource'],
+    strings: ['kind', 'period', 'createdAt', 'summary', 'markdown', 'reportKind', 'reportTitle', 'reportContentHtml', 'reportUpdatedAt', 'reportCreatedBy', 'reportUpdatedBy', 'reportSource', 'reportSourceProjectId'],
     numbers: ['totalHours', 'totalDays', 'hoursPerDay'],
     booleans: ['referenceRemapWarning', 'reportPinned', 'isFreeReport'],
     snapshots: { entries: 'entries_json', referenceIds: 'reference_ids_json' },
@@ -111,13 +111,12 @@ function ancillaryTableState(db, name) {
   getSpec(name);
   const columns = db.prepare(`PRAGMA table_info('${name}')`).all();
   if (!columns.length) return 'missing';
-  return columns.some((column) => column.name === 'payload') ? 'legacy' : 'relational';
+  return 'relational';
 }
 
 function assertRelationalAncillary(db, name) {
   const spec = getSpec(name);
   const state = ancillaryTableState(db, name);
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   if (state === 'missing') throw new Error(`${spec.label}表尚未初始化。`);
   return spec;
 }
@@ -206,7 +205,6 @@ function readAncillary(connection, name) {
   const spec = getSpec(name);
   const state = ancillaryTableState(connection, name);
   if (state === 'missing') return [];
-  if (state === 'legacy') throw new Error('检测到历史 payload 格式表，当前版本仅支持纯关系型数据库，请重建数据库。');
   const db = drizzleNodeSqlite(connection);
   const rows = db.select().from(spec.table).orderBy(asc(spec.table.sortOrder)).all();
   const grouped = {};

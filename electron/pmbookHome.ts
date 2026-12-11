@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import {
   DB_FILENAME,
@@ -24,6 +24,14 @@ import {
 
 const HOME_SUBDIRS = ['backups', 'drafts', 'cache', 'logs'] as const;
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
+const homeLocation = createRequire(__filename)(path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'home-location.cjs')) as {
+  resolvedHome(): string;
+  acquireHomeLease(exclusive?: boolean): { close(): void };
+  validateHomeMove(target: string): { source: string; target: string };
+  validateHomeUse(target: string): { source: string; target: string };
+  moveHome(target: string): { homeDir: string };
+  useHome(target: string): { homeDir: string };
+};
 
 export interface DbImportResult {
   imported: boolean;
@@ -58,11 +66,21 @@ function normalizePathKey(p: string): string {
 }
 
 export function getPmbookHomeDir(): string {
-  const override = process.env.PMBOOK_HOME;
-  if (typeof override === 'string' && override.trim()) {
-    return path.resolve(override.trim());
-  }
-  return path.join(os.homedir(), '.pmbook');
+  return homeLocation.resolvedHome();
+}
+
+export function acquireHomeAccessLease(): { close(): void } {
+  return homeLocation.acquireHomeLease();
+}
+
+export function validateFullHomeSelection(target: string, mode: 'move' | 'use'): { source: string; target: string } {
+  return mode === 'move' ? homeLocation.validateHomeMove(target) : homeLocation.validateHomeUse(target);
+}
+
+export function switchFullHome(target: string, mode: 'move' | 'use'): { homeDir: string } {
+  const lease = homeLocation.acquireHomeLease(true);
+  try { return mode === 'move' ? homeLocation.moveHome(target) : homeLocation.useHome(target); }
+  finally { lease.close(); }
 }
 
 export function ensurePmbookHomeLayout(homeDir = getPmbookHomeDir()): string {
@@ -85,7 +103,6 @@ export function ensurePmbookHomeLayout(homeDir = getPmbookHomeDir()): string {
 function writeMigratedConfig(
   homeDir: string,
   migratedSettings: Settings,
-  sourceDbPath: string,
   options?: { preserveDbDir?: boolean }
 ): void {
   const configPath = path.join(homeDir, CONFIG_FILENAME);
@@ -100,6 +117,8 @@ function writeMigratedConfig(
   } catch {
     // Ignore malformed existing config when overwriting
   }
+  delete existing.migratedAt;
+  delete existing.migratedFrom;
   const payload = {
     ...existing,
     showDock: migratedSettings.showDock,
@@ -107,8 +126,6 @@ function writeMigratedConfig(
     showTaskbar: migratedSettings.showTaskbar,
     closeToTray: migratedSettings.closeToTray,
     dbDir: options?.preserveDbDir ? migratedSettings.dbDir || '' : '',
-    migratedAt: new Date().toISOString(),
-    migratedFrom: sourceDbPath,
   };
   const tmpPath = `${configPath}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
@@ -695,7 +712,7 @@ export function importSpecificDatabaseToHome(
       }
 
       try {
-        writeMigratedConfig(homeDir, currentSettings, resolvedSource, { preserveDbDir: true });
+        writeMigratedConfig(homeDir, currentSettings, { preserveDbDir: true });
       } catch (configErr) {
         console.warn('写入迁移配置失败（数据库已成功导入且备份已完整保留）:', configErr);
       }

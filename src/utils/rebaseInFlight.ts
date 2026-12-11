@@ -302,6 +302,7 @@ function remapNewReportSnapshots(
   for (const snapshot of payload.reportSnapshots as Array<Record<string, unknown>>) {
     snapshot.reportProjectId = remapStr(snapshot.reportProjectId, remaps.projects);
     if (typeof snapshot.id !== 'string' || existingSnapshotIds.has(snapshot.id)) continue;
+    snapshot.reportSourceProjectId = remapStr(snapshot.reportSourceProjectId, remaps.projects);
     if (Array.isArray(snapshot.entries)) {
       for (const entry of snapshot.entries as Array<Record<string, unknown>>) {
         entry.projectId = remapStr(entry.projectId, remaps.projects);
