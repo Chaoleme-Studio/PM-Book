@@ -356,7 +356,7 @@ test('concurrent Desktop + CLI writes 3-way merge without overwrite, active DB b
         date: '2026-12-06',
         personId: 'U-ME',
         projectId: pid,
-        itemId: '',
+        itemId: wiId,
         hours: 2,
         note: '桌面端并发新增工时',
       });
@@ -620,6 +620,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
       const deskReassign = JSON.parse(JSON.stringify(snapReassign));
       const movedWl = deskReassign.worklogs.find((wl) => wl.id === cliWl.id);
       movedWl.itemId = deskItem.id;
+      movedWl.projectId = deskProj.id;
       const oldItemObj = deskReassign.workItems.find((w) => w.id === cliItem.id);
       oldItemObj.activities = oldItemObj.activities.filter((a) => a.worklogId !== cliWl.id);
       const newItemObj = deskReassign.workItems.find((w) => w.id === deskItem.id);
@@ -634,6 +635,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
       // Move it back to cliItem for subsequent tests
       const snapBack = readWorkspaceFromDb(db);
       snapBack.worklogs.find((wl) => wl.id === cliWl.id).itemId = cliItem.id;
+      snapBack.worklogs.find((wl) => wl.id === cliWl.id).projectId = cliProj.id;
       snapBack.workItems.find((w) => w.id === deskItem.id).activities = snapBack.workItems.find((w) => w.id === deskItem.id).activities.filter((a) => a.worklogId !== cliWl.id);
       snapBack.workItems.find((w) => w.id === cliItem.id).activities.unshift({ date: movedWl.date, actor: '我自己', kind: 'progress', text: `[工时 ${movedWl.hours}h] ${movedWl.note}`, worklogId: cliWl.id });
       writeWorkspaceToDb(db, snapBack);
@@ -688,7 +690,7 @@ test('3-way collision remapping preserves CLI worklog/project links, remaps Desk
         date: '2026-12-07',
         personId: 'U-ME',
         projectId: cliProj.id,
-        itemId: '',
+        itemId: cliItem.id,
         hours: 2,
         note: '桌面并行2h',
       });
@@ -755,11 +757,11 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
   assert.ok(compareSemver('0.2.0', '0.1.0') > 0);
   assert.equal(compareSemver('v0.1.0', '0.1.0'), 0);
 
-  // URL traversal & domain validation
+  // URL traversal & domain validation (official Chaoleme-Studio/PM-Book only)
   assert.equal(isAllowedReleaseUrl('https://github.com/Chaoleme-Studio/PM-Book/releases/tag/v0.2.0'), true);
-  assert.equal(isAllowedReleaseUrl('https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0'), true);
-  assert.equal(isAllowedReleaseUrl('https://github.com/NOBB2333/PM-Book/../../other/repo'), false);
-  assert.equal(isAllowedReleaseUrl('https://evil.test/NOBB2333/PM-Book/releases'), false);
+  assert.equal(isAllowedReleaseUrl('https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0'), false);
+  assert.equal(isAllowedReleaseUrl('https://github.com/Chaoleme-Studio/PM-Book/../../other/repo'), false);
+  assert.equal(isAllowedReleaseUrl('https://evil.test/Chaoleme-Studio/PM-Book/releases'), false);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-update-'));
   try {
@@ -769,7 +771,7 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     execFileSync('node', [
       path.resolve(__dirname, '..', 'scripts', 'generate-update-manifest.mjs'),
       '--tag', 'v0.2.0+build.1',
-      '--repo', 'NOBB2333/PM-Book',
+      '--repo', 'Chaoleme-Studio/PM-Book',
       '--dir', dir,
       '--out', outJson,
       '--prerelease', 'true',
@@ -790,7 +792,7 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     execFileSync('node', [
       copiedScript,
       '--tag', 'v0.2.0+build.1',
-      '--repo', 'NOBB2333/PM-Book',
+      '--repo', 'Chaoleme-Studio/PM-Book',
       '--dir', dir,
       '--out', escapedPathOutput,
       '--prerelease', 'true',
@@ -801,12 +803,12 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     assert.throws(() => validateUpdateManifest({ ...manifest, tag: 'v9.9.9' }));
     assert.throws(() => validateUpdateManifest({ ...manifest, version: '0.2.0+DIFFERENT' }), 'must reject +build metadata mismatch');
     assert.throws(() =>
-      validateUpdateManifest({ ...manifest, releaseUrl: 'https://github.com/NOBB2333/PM-Book/releases/tag/v9.9.9' })
+      validateUpdateManifest({ ...manifest, releaseUrl: 'https://github.com/Chaoleme-Studio/PM-Book/releases/tag/v9.9.9' })
     );
     assert.throws(() =>
       validateUpdateManifest({
         ...manifest,
-        assets: [{ ...manifest.assets[0], url: `https://github.com/NOBB2333/PM-Book/releases/download/v9.9.9/${manifest.assets[0].name}` }],
+        assets: [{ ...manifest.assets[0], url: `https://github.com/Chaoleme-Studio/PM-Book/releases/download/v9.9.9/${manifest.assets[0].name}` }],
       })
     );
     assert.throws(() => validateUpdateManifest({ ...manifest, prerelease: 'false' }));
@@ -824,7 +826,7 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
         ok: true,
         status: 200,
         json: async () => [
-          { tag_name: 'v0.2.0-rc.1', draft: false, prerelease: true, html_url: 'https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0-rc.1', assets: [] },
+          { tag_name: 'v0.2.0-rc.1', draft: false, prerelease: true, html_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/tag/v0.2.0-rc.1', assets: [] },
         ],
       }),
     });
@@ -855,7 +857,7 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
       fetchFn: async () => ({
         ok: true,
         status: 200,
-        json: () => new Promise(() => {}),
+        json: () => new Promise(() => { }),
       }),
     });
     assert.equal(bodyTimeoutRes.ok, false);
@@ -877,15 +879,15 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
                 tag_name: 'v0.2.0',
                 draft: false,
                 prerelease: false,
-                html_url: 'https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0',
+                html_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/tag/v0.2.0',
                 assets: [
                   {
                     name: 'PM-Book-v0.2.0-macos-arm64.zip',
-                    browser_download_url: 'https://github.com/NOBB2333/PM-Book/releases/download/v0.2.0/PM-Book-v0.2.0-macos-arm64.zip',
+                    browser_download_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/download/v0.2.0/PM-Book-v0.2.0-macos-arm64.zip',
                   },
                   {
                     name: 'PM-Book-v0.2.0-macos-arm64.zip.sha256',
-                    browser_download_url: 'https://github.com/NOBB2333/PM-Book/releases/download/v0.2.0/PM-Book-v0.2.0-macos-arm64.zip.sha256',
+                    browser_download_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/download/v0.2.0/PM-Book-v0.2.0-macos-arm64.zip.sha256',
                   },
                 ],
               },
@@ -895,7 +897,7 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
         return {
           ok: true,
           status: 200,
-          text: () => new Promise(() => {}),
+          text: () => new Promise(() => { }),
         };
       },
     });
@@ -924,11 +926,11 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
                 tag_name: 'v0.2.0+build.1',
                 draft: false,
                 prerelease: false,
-                html_url: 'https://github.com/NOBB2333/PM-Book/releases/tag/v0.2.0+build.1',
+                html_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/tag/v0.2.0+build.1',
                 assets: [
                   {
                     name: 'update.json',
-                    browser_download_url: 'https://github.com/NOBB2333/PM-Book/releases/download/v0.2.0+build.1/update.json',
+                    browser_download_url: 'https://github.com/Chaoleme-Studio/PM-Book/releases/download/v0.2.0+build.1/update.json',
                   },
                 ],
               },
@@ -1001,16 +1003,12 @@ test('CLI refuses implicit empty-DB creation when custom dbDir exists as an empt
     };
     delete env.PMBOOK_DATA;
     delete env.PMBOOK_DB;
-    const appSupportDir =
-      process.platform === 'darwin'
-        ? path.join(fakeHome, 'Library', 'Application Support', 'PM Book')
-        : process.platform === 'win32'
-          ? path.join(env.APPDATA, 'PM Book')
-          : path.join(env.XDG_CONFIG_HOME, 'PM Book');
+    const configDir = path.join(fakeHome, '.pmbook');
+    env.PMBOOK_HOME = configDir;
     const emptyCustomDir = path.join(dir, 'empty-mountpoint');
-    fs.mkdirSync(appSupportDir, { recursive: true });
+    fs.mkdirSync(configDir, { recursive: true });
     fs.mkdirSync(emptyCustomDir, { recursive: true });
-    fs.writeFileSync(path.join(appSupportDir, 'settings.json'), JSON.stringify({ dbDir: emptyCustomDir }));
+    fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ dbDir: emptyCustomDir }));
 
     const pathInfo = JSON.parse(
       execFileSync('node', [cliScript, 'db', 'path', '--json'], { encoding: 'utf8', env })
@@ -1459,7 +1457,7 @@ test('in-flight collision remaps new frozen reports without changing existing or
     assert.equal(desktopB.id, 'WI-003');
     const byId = Object.fromEntries(result.reportSnapshots.map((s) => [s.id, s]));
     assert.deepEqual(byId['SNAP-HISTORY'], base.reportSnapshots[0], 'existing frozen report must not be rewritten');
-    assert.deepEqual(byId['SNAP-CLI'], cli.reportSnapshots[1], 'CLI frozen report must not be rewritten');
+    assert.deepEqual(byId['SNAP-CLI'], { ...cli.reportSnapshots[1], reportTags: [] }, 'CLI frozen report must not be rewritten');
     assert.deepEqual(byId['SNAP-SENT'].entries.map((e) => e.itemId), [desktopA.id]);
     assert.deepEqual(byId['SNAP-SENT'].referenceIds.itemIds, [desktopA.id]);
     assert.equal(byId['SNAP-SENT'].markdown, '- [WI-001]');
@@ -1517,8 +1515,8 @@ test('concurrent report snapshots preserve original prose and warn for reassigne
     assert.equal(res.merged, true);
     for (const col of ['projects', 'people', 'workItems', 'milestones', 'risks']) assert.ok(res.idRemaps[col]);
     const byId = Object.fromEntries(readWorkspaceFromDb(db).reportSnapshots.map((s) => [s.id, s]));
-    assert.deepEqual(byId['SNAP-HISTORY'], history, 'existing snapshot remains unchanged');
-    assert.deepEqual(byId['SNAP-CLI'], cliSnapshot, 'CLI snapshot remains unchanged');
+    assert.deepEqual(byId['SNAP-HISTORY'], { ...history, reportTags: [] }, 'existing snapshot remains unchanged');
+    assert.deepEqual(byId['SNAP-CLI'], { ...cliSnapshot, reportTags: [] }, 'CLI snapshot remains unchanged');
     const work = byId['SNAP-WORK'];
     assert.equal(work.markdown, '工作 [WI-001]；备注中的 WI-001 必须保持原样');
     assert.equal(work.summary, '原始摘要 WI-001');
@@ -1864,10 +1862,10 @@ test('3-way merge reconciles lastMovedAt on concurrent Desktop worklog delete + 
   }
 });
 
-test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy AppData database without losing data', () => {
+test('V2 ~/.pmbook unified layout initializes directories, imports DBs safely, and persists drafts without losing data', () => {
   const {
     ensurePmbookHomeLayout,
-    migrateLegacyAppDataIfNeeded,
+    importSpecificDatabaseToHome,
     saveDraftFile,
     clearDraftFile,
     loadAllDraftFiles,
@@ -1876,17 +1874,12 @@ test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-v2-home-'));
   try {
-    const legacyAppDir = path.join(dir, 'LegacyAppData', 'PM Book');
-    fs.mkdirSync(legacyAppDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(legacyAppDir, 'settings.json'),
-      JSON.stringify({ showDock: false, showTray: true, showTaskbar: true, closeToTray: false }, null, 2)
-    );
-
-    const legacyDbPath = path.join(legacyAppDir, 'pmbook.db');
-    const legacyDb = openDatabase(legacyDbPath);
+    const sourceAppDir = path.join(dir, 'SourceAppData');
+    fs.mkdirSync(sourceAppDir, { recursive: true });
+    const sourceDbPath = path.join(sourceAppDir, 'pmbook.db');
+    const sourceDb = openDatabase(sourceDbPath);
     try {
-      writeWorkspaceToDb(legacyDb, {
+      writeWorkspaceToDb(sourceDb, {
         projects: [{ id: 'P-001', code: 'PRJ-01', name: '旧库迁移项目', client: '人保', myRole: '项目经理', phase: '实施', progress: 50, health: '正常', pinned: true, color: '#3B5BDB', rootPath: '', budgetDays: 10, usedDays: 0, nextMilestone: '', members: [] }],
         people: [{ id: 'U-ME', name: '我自己', short: '我', title: 'PM', dept: 'PMO', capacityHours: 40, tags: [] }],
         workItems: [
@@ -1894,18 +1887,19 @@ test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy
             id: 'WI-001',
             projectId: 'P-001',
             relatedProjectIds: [],
-            type: '专项',
+            type: '需求',
             title: '历史三级专项行动',
             status: '进行中',
             priority: '高',
             ownerId: 'U-ME',
             raisedAt: '2026-11-01',
             raisedPrecision: 'day',
+            dueDate: '2026-12-20',
             plannedAt: '2026-12-20',
             lastMovedAt: '2026-11-15',
             nextFollowUpAt: '',
             contractRef: null,
-            summary: '测试旧类型无损迁移',
+            summary: '测试规范化保存',
             sources: [],
             actions: [],
             activities: [],
@@ -1915,7 +1909,8 @@ test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy
             id: 'WI-002',
             projectId: 'P-001',
             relatedProjectIds: [],
-            type: '风险',
+            type: '任务',
+            riskFlag: true,
             title: '第三方接口延期风险',
             status: '待反馈',
             priority: '高',
@@ -1944,7 +1939,7 @@ test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy
         activeTabId: 'T-1',
       });
     } finally {
-      legacyDb.close();
+      sourceDb.close();
     }
 
     const pmbookHome = path.join(dir, '.pmbook');
@@ -1953,27 +1948,25 @@ test('V2 ~/.pmbook unified layout safely backs up, verifies, and migrates legacy
       assert.equal(fs.existsSync(path.join(pmbookHome, sub)), true, `.pmbook/${sub} must exist`);
     }
 
-    const migRes = migrateLegacyAppDataIfNeeded({ homeDir: pmbookHome, legacyDirs: [legacyAppDir] });
-    assert.equal(migRes.migrated, true);
+    const impRes = importSpecificDatabaseToHome(sourceDbPath, { homeDir: pmbookHome });
+    assert.equal(impRes.imported, true);
     assert.equal(fs.existsSync(path.join(pmbookHome, 'pmbook.db')), true);
-    assert.equal(fs.existsSync(path.join(pmbookHome, 'config.json')), true);
-    assert.equal(fs.existsSync(legacyDbPath), true, 'legacy database must never be deleted');
+    assert.equal(fs.existsSync(sourceDbPath), true, 'source database must never be deleted');
 
     const backupFiles = fs.readdirSync(path.join(pmbookHome, 'backups'));
-    assert.ok(backupFiles.some((f) => f.startsWith('legacy-before-migrate-')), 'must backup before migrating');
+    assert.ok(backupFiles.some((f) => f.endsWith('.db')), 'must backup before importing');
 
-    // Verify migrated DB reads cleanly and normalizes legacy WorkItem types losslessly
     const newDb = openDatabase(path.join(pmbookHome, 'pmbook.db'));
     try {
       const ws = readWorkspaceFromDb(newDb);
       assert.equal(ws.projects[0].name, '旧库迁移项目');
       const wi1 = ws.workItems.find((w) => w.id === 'WI-001');
       const wi2 = ws.workItems.find((w) => w.id === 'WI-002');
-      assert.equal(wi1.type, '需求', 'legacy 专项 must migrate to 需求');
-      assert.equal(wi1.legacyType, '专项');
-      assert.equal(wi1.dueDate, '2026-12-20', 'legacy plannedAt migrates to optional dueDate');
-      assert.equal(wi2.type, '任务', 'legacy 风险 must migrate to 任务');
-      assert.equal(wi2.riskFlag, true, 'legacy 风险 must preserve riskFlag = true');
+      assert.equal(wi1.type, '需求');
+      assert.equal('legacyType' in wi1, false);
+      assert.equal(wi1.dueDate, '2026-12-20');
+      assert.equal(wi2.type, '任务');
+      assert.equal(wi2.riskFlag, true);
     } finally {
       newDb.close();
     }
@@ -2210,10 +2203,9 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
   }
 });
 
-test('V2 audit edge cases: legacy migration ambiguity/unavailable blocks, tree collapse, scope/unassigned/planned rollup, 3-level distinct dirs, multiline CSV & binary .xlsx import', async () => {
+test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/planned rollup, 3-level distinct dirs, multiline CSV & binary .xlsx import', async () => {
   const zlib = require('node:zlib');
   const {
-    migrateLegacyAppDataIfNeeded,
     importSpecificDatabaseToHome,
     saveDraftFile,
     loadAllDraftFiles,
@@ -2231,45 +2223,15 @@ test('V2 audit edge cases: legacy migration ambiguity/unavailable blocks, tree c
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-v2-audit-'));
   try {
-    // 1. Legacy profile with unavailable customDbDir MUST NOT fall back to migrating stale default DB
-    const legacyDirA = path.join(dir, 'LegacyA', 'PM Book');
-    fs.mkdirSync(legacyDirA, { recursive: true });
-    const staleDb = openDatabase(path.join(legacyDirA, 'pmbook.db'));
-    writeWorkspaceToDb(staleDb, { projects: [{ id: 'P-OLD', code: 'OLD', name: '旧默认废库', client: '', myRole: 'PM', phase: '', progress: 0, health: '正常', pinned: false, color: '#3B5BDB', rootPath: '', budgetDays: null, usedDays: 0, nextMilestone: '', members: [] }], people: [], workItems: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], theme: 'light', tabs: [], activeTabId: 'T-1' });
-    staleDb.close();
-    fs.writeFileSync(
-      path.join(legacyDirA, 'settings.json'),
-      JSON.stringify({ dbDir: path.join(dir, 'unmounted-usb-drive') }, null, 2)
-    );
-
-    const homeA = path.join(dir, 'homeA', '.pmbook');
-    const migBlockedUnavailable = migrateLegacyAppDataIfNeeded({ homeDir: homeA, legacyDirs: [legacyDirA] });
-    assert.equal(migBlockedUnavailable.migrated, false);
-    assert.equal(migBlockedUnavailable.blocked, true);
-    assert.equal(migBlockedUnavailable.reason, 'legacy-custom-dir-unavailable');
-    assert.equal(fs.existsSync(path.join(homeA, 'pmbook.db')), false, 'must never migrate stale default DB when custom dbDir is unmounted');
-
-    // 2. Two distinct legacy DBs (PM Book & PM Book Dev) MUST pause auto-migration as ambiguous until explicitly imported
     const legacyProd = path.join(dir, 'LegacyDual', 'PM Book');
-    const legacyDev = path.join(dir, 'LegacyDual', 'PM Book Dev');
     fs.mkdirSync(legacyProd, { recursive: true });
-    fs.mkdirSync(legacyDev, { recursive: true });
     const dbProd = openDatabase(path.join(legacyProd, 'pmbook.db'));
     writeWorkspaceToDb(dbProd, { projects: [{ id: 'P-PROD', code: 'PROD', name: '正式库项目', client: '', myRole: 'PM', phase: '', progress: 0, health: '正常', pinned: false, color: '#3B5BDB', rootPath: '', budgetDays: null, usedDays: 0, nextMilestone: '', members: [] }], people: [], workItems: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], theme: 'light', tabs: [], activeTabId: 'T-1' });
     dbProd.close();
-    const dbDev = openDatabase(path.join(legacyDev, 'pmbook.db'));
-    writeWorkspaceToDb(dbDev, { projects: [{ id: 'P-DEV', code: 'DEV', name: '开发测试库', client: '', myRole: 'PM', phase: '', progress: 0, health: '正常', pinned: false, color: '#3B5BDB', rootPath: '', budgetDays: null, usedDays: 0, nextMilestone: '', members: [] }], people: [], workItems: [], signals: [], meetings: [], files: [], contracts: [], worklogs: [], reportSnapshots: [], theme: 'light', tabs: [], activeTabId: 'T-1' });
-    dbDev.close();
 
     const homeDual = path.join(dir, 'homeDual', '.pmbook');
-    const migAmbiguous = migrateLegacyAppDataIfNeeded({ homeDir: homeDual, legacyDirs: [legacyProd, legacyDev] });
-    assert.equal(migAmbiguous.migrated, false);
-    assert.equal(migAmbiguous.blocked, true);
-    assert.equal(migAmbiguous.reason, 'ambiguous-legacy-dbs');
-    assert.equal(migAmbiguous.candidates.length, 2);
-
     const explicitImport = importSpecificDatabaseToHome(path.join(legacyProd, 'pmbook.db'), { homeDir: homeDual });
-    assert.equal(explicitImport.migrated, true);
+    assert.equal(explicitImport.imported, true);
     const checkImported = openDatabase(path.join(homeDual, 'pmbook.db'));
     assert.equal(readWorkspaceFromDb(checkImported).projects[0].id, 'P-PROD');
     checkImported.close();
@@ -2464,9 +2426,11 @@ test('V2 audit edge cases: legacy migration ambiguity/unavailable blocks, tree c
     const oldDb = openDatabase(path.join(cliEnv.PMBOOK_HOME, 'pmbook.db'));
     try {
       const ws = readWorkspaceFromDb(oldDb);
-      ws.mentionTodos.push({ id: 'MTD-001', personId: ws.people.find((person) => person.name === '李薇').id,
+      ws.mentionTodos.push({
+        id: 'MTD-001', personId: ws.people.find((person) => person.name === '李薇').id,
         projectId: cp, sourceKind: 'item_body', sourceRefId: cwi.id, targetItemId: cwi.id,
-        text: '旧待办', dueDate: '2026-12-25', status: 'pending', createdAt: '2026-12-01' });
+        text: '旧待办', dueDate: '2026-12-25', status: 'pending', createdAt: '2026-12-01'
+      });
       writeWorkspaceToDb(oldDb, ws);
     } finally { oldDb.close(); }
     execFileSync('node', [cliScript, 'items', 'update', '--id', cwi.id, '--due', 'none', '--json'], { encoding: 'utf8', env: cliEnv });
@@ -2514,7 +2478,6 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
   } = await import('../src/utils/drafts.ts');
   const { rebaseInFlightAfterMerge } = await import('../src/utils/rebaseInFlight.ts');
   const {
-    migrateLegacyAppDataIfNeeded,
     importSpecificDatabaseToHome,
   } = require('../build/dist-electron/pmbookHome.js');
   const { savePastedImageToWorkDir } = require('../build/dist-electron/filesystem.js');
@@ -2535,7 +2498,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
   };
   globalThis.document = {
     documentElement: {
-      setAttribute: () => {},
+      setAttribute: () => { },
     },
   };
   globalThis.window = {
@@ -2546,17 +2509,13 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-round1-reg-'));
   try {
     // -------------------------------------------------------------------------
-    // 1. Corrupt legacy DB blocks auto-migration + In-place DB import preserves
+    // 1. Corrupt DB blocks import + In-place DB import preserves
     //    inode so an already-open SQLite connection NEVER loses subsequent writes!
     // -------------------------------------------------------------------------
-    const corruptLegacyDir = path.join(dir, 'LegacyCorrupt', 'PM Book');
-    fs.mkdirSync(corruptLegacyDir, { recursive: true });
-    fs.writeFileSync(path.join(corruptLegacyDir, 'pmbook.db'), 'NOT_A_VALID_SQLITE_DATABASE_HEADER');
+    const corruptFile = path.join(dir, 'corrupt.db');
+    fs.writeFileSync(corruptFile, 'NOT_A_VALID_SQLITE_DATABASE_HEADER');
     const corruptHome = path.join(dir, 'corruptHome', '.pmbook');
-    const corruptRes = migrateLegacyAppDataIfNeeded({ homeDir: corruptHome, legacyDirs: [corruptLegacyDir] });
-    assert.equal(corruptRes.migrated, false);
-    assert.equal(corruptRes.blocked, true);
-    assert.equal(corruptRes.reason, 'corrupt-legacy-db', 'corrupt legacy DB must block instead of initializing empty workspace');
+    assert.throws(() => importSpecificDatabaseToHome(corruptFile, { homeDir: corruptHome }), /SQLite/);
     assert.equal(fs.existsSync(path.join(corruptHome, 'pmbook.db')), false);
 
     // Prepare active target DB + an external DB to import while a connection stays open
@@ -2608,7 +2567,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
 
       // Execute manual import while lingeringConn is still open!
       const impRes = importSpecificDatabaseToHome(extSourcePath, { homeDir: liveHome });
-      assert.equal(impRes.migrated, true);
+      assert.equal(impRes.imported, true);
       const inodeAfter = fs.statSync(liveTargetPath).ino;
       assert.equal(inodeAfter, inodeBefore, 'in-place DB replacement must preserve file inode so open connections do not orphan');
 
@@ -2742,7 +2701,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       writeWorkspaceToDb(modMergeDb, {
         projects: [{ id: 'P-1', code: 'P1', name: '项目1', client: '', myRole: 'PM', phase: '', progress: 0, health: '正常', pinned: false, color: '#3B5BDB', rootPath: '', budgetDays: null, usedDays: 0, nextMilestone: '', members: [] }],
         people: [{ id: 'U-ME', name: '我自己', short: '我', title: '', dept: '', capacityHours: 40, tags: [] }],
-        workItems: [],
+        workItems: [{ id: 'WI-CLI-BASE', projectId: 'P-1', type: '任务', title: '甲合同任务', status: '进行中', ownerId: 'U-ME' }],
         signals: [],
         meetings: [],
         files: [],
@@ -2762,7 +2721,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       // Writer A (CLI) adds MOD-001 to CT-001 + 8h worklog
       const cliSnap = JSON.parse(JSON.stringify(baseSnap));
       cliSnap.contracts[0].modules.push({ id: 'MOD-001', contractId: 'CT-001', parentId: null, code: '01', name: '甲合同模块', scope: 'in' });
-      cliSnap.worklogs.push({ id: 'WL-001', date: '2026-12-06', personId: 'U-ME', projectId: 'P-1', itemId: '', attributionMode: 'custom', contractId: 'CT-001', contractModuleId: 'MOD-001', hours: 8, note: '甲合同工时' });
+      cliSnap.worklogs.push({ id: 'WL-001', date: '2026-12-06', personId: 'U-ME', projectId: 'P-1', itemId: 'WI-CLI-BASE', attributionMode: 'custom', contractId: 'CT-001', contractModuleId: 'MOD-001', hours: 8, note: '甲合同工时' });
       saveWorkspaceSafe(modMergeDb, cliSnap, { baseRevision: baseRev, baseSnapshot: baseSnap });
 
       // Writer B (Desktop, from stale baseSnap) adds MOD-001 + child MOD-002 to CT-002, links WI-001 & WL-001 (8h)
@@ -2820,7 +2779,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       assert.equal(ct1Mod.id, 'MOD-001');
       assert.notEqual(ct2Root.id, 'MOD-001', 'CT-002 module must receive a unique non-colliding ID');
       assert.equal(ct2Child.parentId, ct2Root.id, 'child module parentId must remap to new parent MOD ID');
-      assert.equal(mergedWs.workItems[0].contractModuleId, ct2Root.id, 'workItem contractModuleId must remap');
+      assert.equal(mergedWs.workItems.find((w) => w.title === '乙合同任务').contractModuleId, ct2Root.id, 'workItem contractModuleId must remap');
       assert.equal(mergedWs.milestones.find((ms) => ms.id === 'MS-001').contractModuleId, ct2Root.id, 'milestone contractModuleId must remap');
 
       const modRollup = computeHierarchyRollup({
@@ -2834,7 +2793,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       // Also verify rebaseInFlightAfterMerge handles contractModules remaps
       const liveInFlight = JSON.parse(JSON.stringify(deskSnap));
       liveInFlight.workItems.push({
-        ...deskSnap.workItems[0],
+        ...deskSnap.workItems.find((w) => w.title === '乙合同任务'),
         id: 'WI-002',
         title: '保存期间新增引用原MOD-001的任务',
         contractModuleId: 'MOD-001',
@@ -2853,7 +2812,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
 
     // -------------------------------------------------------------------------
     // 4. Real Pinia Store + SQLite Re-read + CLI End-to-End Parity:
-    //    - Cancel importLegacyDatabase dialog returns false without toast
+    //    - Cancel importDatabase dialog returns false without toast
     //    - Reordered Excel module replace/merge preserves existing task links
     //    - Out-of-contract task under in-contract module + child inheriting out-of-contract parent
     //    - Unlinking child task module in ContractsView sets unassigned
@@ -2893,7 +2852,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
             data: res.data,
           };
         },
-        importLegacyDatabase: async () => (cancelDialogSimulated ? null : { ok: true, dbPath: parityDbPath }),
+        importDatabase: async () => (cancelDialogSimulated ? null : { ok: true, dbPath: parityDbPath }),
         savePastedImage: async (rootPath, relDir, dataUrl, fileName) =>
           savePastedImageToWorkDir(rootPath, relDir, dataUrl, fileName),
       };
@@ -2906,7 +2865,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
 
       // 4a. Cancelling legacy DB picker returns false and emits NO success toast
       store.toasts.splice(0, store.toasts.length);
-      const cancelImportOk = await store.importLegacyDatabase();
+      const cancelImportOk = await store.importDatabase();
       assert.equal(cancelImportOk, false, 'cancelled file picker must return false');
       assert.equal(
         store.toasts.some((t) => t.message.includes('已导入')),
@@ -3276,7 +3235,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
   };
   globalThis.document = {
     documentElement: {
-      setAttribute: () => {},
+      setAttribute: () => { },
     },
   };
   globalThis.window = {
@@ -3344,7 +3303,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
       const revBefore = snapBefore.revision;
 
       const importedRes = importSpecificDatabaseToHome(extDbPath, { homeDir: homeCustom });
-      assert.equal(importedRes.migrated, true);
+      assert.equal(importedRes.imported, true);
       assert.equal(importedRes.targetDbPath, customTargetDbPath, 'custom dbDir active DB must be the replacement target');
       assert.equal(fs.statSync(customTargetDbPath).ino, customInodeBefore, 'custom dbDir inode must be preserved');
       assert.equal(readSettings(homeCustom).dbDir, customDbDir, 'custom dbDir setting must be preserved on manual import');
@@ -3406,7 +3365,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
 
     // -------------------------------------------------------------------------
     // 3. Real Pinia Store Verification for Round 2 Findings:
-    //    - Flush failure aborts importLegacyDatabase without losing unsaved task
+    //    - Flush failure aborts importDatabase without losing unsaved task
     //    - 序号 column delete-row + renumbering preserves 订单管理 and unlinks deleted 商品管理
     //    - All 3 meeting @todo edge cases (mid-sentence @person, note text edit preserving task link, task move not reverted by meeting edit)
     //    - Cross-project item move keeps existing & new screenshots in ONE directory + updates exclusive file projectId + allows migration
@@ -3453,7 +3412,7 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
             data: res.data,
           };
         },
-        importLegacyDatabase: async () => {
+        importDatabase: async () => {
           importIpcCalledCount += 1;
           return { ok: true, dbPath: r2DbPath };
         },
@@ -3469,16 +3428,16 @@ test('Codex Round 2 comprehensive regression: post-commit backup safety, flush f
       await store.hydrate(false);
       await store.flushPendingPersistence();
 
-      // 3a. When saving current edits fails, importLegacyDatabase MUST abort and preserve unsaved task!
+      // 3a. When saving current edits fails, importDatabase MUST abort and preserve unsaved task!
       simulateSaveFailure = true;
       const unsavedTask = store.createWorkItem({
         title: '尚未成功落盘的新建任务',
         type: '任务',
         openInInspector: false,
       });
-      const importWhenSaveFailed = await store.importLegacyDatabase(extDbPath);
-      assert.equal(importWhenSaveFailed, false, 'importLegacyDatabase must return false when flushPendingPersistence fails');
-      assert.equal(importIpcCalledCount, 0, 'importLegacyDatabase IPC must not be called when flush fails');
+      const importWhenSaveFailed = await store.importDatabase(extDbPath);
+      assert.equal(importWhenSaveFailed, false, 'importDatabase must return false when flushPendingPersistence fails');
+      assert.equal(importIpcCalledCount, 0, 'importDatabase IPC must not be called when flush fails');
       assert.ok(store.workItems.some((w) => w.id === unsavedTask.id), 'unsaved in-memory task must be preserved');
 
       simulateSaveFailure = false;
@@ -3773,7 +3732,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
   };
   globalThis.document = {
     documentElement: {
-      setAttribute: () => {},
+      setAttribute: () => { },
     },
   };
   globalThis.window = {
@@ -4005,7 +3964,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
     try {
       const resAfterUnlinkErr = importSpecificDatabaseToHome(seedSrcPath, { homeDir: homeUnlinkFail });
       assert.equal(injectedMigratingUnlinkError, true, 'must have triggered .migrating unlink failure');
-      assert.equal(resAfterUnlinkErr.migrated, true, 'committed DB replacement must still return migrated:true');
+      assert.equal(resAfterUnlinkErr.imported, true, 'committed DB replacement must still return imported:true');
     } finally {
       fs.unlinkSync = origUnlinkSync;
     }
@@ -4173,7 +4132,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
           prodMigrateDirCalls += 1;
           return { dbPath: r3ProdDbPath, migrated: true };
         },
-        importLegacyDatabase: async (chosenPath) => {
+        importDatabase: async (chosenPath) => {
           prodImportCalls += 1;
           if (importGateResolve) {
             await new Promise((resolve) => {
@@ -4239,8 +4198,8 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
       assert.equal(store.isSampleMode, true);
       await store.flushPendingPersistence();
 
-      const importInSampleRes = await store.importLegacyDatabase(seedSrcPath);
-      assert.equal(importInSampleRes, false, 'importLegacyDatabase must be blocked in sample mode');
+      const importInSampleRes = await store.importDatabase(seedSrcPath);
+      assert.equal(importInSampleRes, false, 'importDatabase must be blocked in sample mode');
       await store.migrateDatabaseDirectory();
       await store.exportBackup();
       assert.equal(prodImportCalls, 0, 'prod import IPC must NOT be called in sample mode');
@@ -4261,7 +4220,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
       await store.exitSampleWorkspace();
       assert.equal(store.isSampleMode, false);
 
-      // F3. Strict edit-lock (`workspaceTransitionLabel`) blocks mutations during importLegacyDatabase transition
+      // F3. Strict edit-lock (`workspaceTransitionLabel`) blocks mutations during importDatabase transition
       let releaseImportIpc = null;
       const importEnteredPromise = new Promise((resolve) => {
         importGateResolve = (resumeIpc) => {
@@ -4269,7 +4228,7 @@ test('Codex Round 3 comprehensive regression: sample-mode DB locks, transition f
           resolve();
         };
       });
-      const importPromise = store.importLegacyDatabase(seedSrcPath);
+      const importPromise = store.importDatabase(seedSrcPath);
       await importEnteredPromise;
 
       assert.ok(store.workspaceTransitionLabel, 'workspaceTransitionLabel must be active during import');
@@ -4621,7 +4580,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
   globalThis.localStorage = workingLocalStorage;
   globalThis.document = {
     documentElement: {
-      setAttribute: () => {},
+      setAttribute: () => { },
     },
   };
   globalThis.window = {
@@ -4769,7 +4728,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
         newDir: migNewDir,
         commitSettingsSwitch: () => {
           // The committed retirement fence precedes the settings switch.
-          const probeLockConn = openDatabase(migOldProdPath);
+          const probeLockConn = new (require('node:sqlite').DatabaseSync)(migOldProdPath, { readOnly: true });
           probeLockConn.exec('PRAGMA busy_timeout = 0;');
           try {
             const row = probeLockConn.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
@@ -4892,7 +4851,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       homeDir: customRestoreHome,
       allowRestoreMissingCustomDb: true,
     });
-    assert.equal(optInRestoreRes.migrated, true);
+    assert.equal(optInRestoreRes.imported, true);
     assert.equal(fs.existsSync(path.join(emptyMountDir, 'pmbook.db')), true);
     const verifyRestoredCustomConn = openDatabase(path.join(emptyMountDir, 'pmbook.db'));
     try {
@@ -5084,7 +5043,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
             else r4ProdDb = openDatabase(r4ProdDbPath);
           }
         },
-        importLegacyDatabase: async (chosenPath, options) => {
+        importDatabase: async (chosenPath, options) => {
           r4ProdDb.close();
           try {
             const imported = importSpecificDatabaseToHome(chosenPath, {
@@ -5182,7 +5141,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       assert.equal(getActiveDraftNamespace(), sampleDraftNamespace, 'draft namespace must stay sample on migrationError');
       assert.ok(
         store.workItems.some((w) => w.id === sampleTask1.id) &&
-          store.workItems.some((w) => w.id === sampleTaskAfterThrow.id),
+        store.workItems.some((w) => w.id === sampleTaskAfterThrow.id),
         'sample data must NOT be wiped to empty workspace on prod migrationError'
       );
 
@@ -5238,7 +5197,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       // 2. Findings #2, #3, #4: Strict edit-lock across BOTH IPC wait AND
       //    post-IPC `await hydrate()` loading window (import & reset)
       // -----------------------------------------------------------------------
-      // 2A: Pause inside `hydrate()` AFTER `importLegacyDatabase` IPC has already returned
+      // 2A: Pause inside `hydrate()` AFTER `importDatabase` IPC has already returned
       importIpcReturnedFlag = false;
       let releaseImportHydrate = null;
       const importHydratePaused = new Promise((resolve) => {
@@ -5248,11 +5207,11 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
             resolve();
           });
       });
-      const postIpcImportPromise = store.importLegacyDatabase(seedSrcPath);
+      const postIpcImportPromise = store.importDatabase(seedSrcPath);
       await importHydratePaused;
       loadWorkspaceGate = null;
 
-      assert.equal(importIpcReturnedFlag, true, 'importLegacyDatabase IPC has already returned');
+      assert.equal(importIpcReturnedFlag, true, 'importDatabase IPC has already returned');
       assert.ok(
         store.workspaceTransitionLabel,
         'workspaceTransitionLabel must remain active throughout post-IPC hydrate()'
@@ -5550,7 +5509,7 @@ test('Codex Round 4 comprehensive regression: exitSampleWorkspace load-failure &
       await replacedDbShotEntered;
       screenshotGate = null;
 
-      assert.equal(await store.importLegacyDatabase(seedSrcPath), true);
+      assert.equal(await store.importDatabase(seedSrcPath), true);
       const uidAfterReplace = readWorkspaceFromDb(r4ProdDb).workspaceUid;
       assert.notEqual(uidAfterReplace, uidBeforeReplace, 'importSpecificDatabaseToHome must rotate workspaceUid');
 

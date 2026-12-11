@@ -23,7 +23,7 @@ test('report scope shows historical source evidence without treating it as an ex
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const file = '/src/views/NotesView.vue';
     const descriptor = parse(fs.readFileSync(path.resolve(`.${file}`), 'utf8')).descriptor;
     const bindings = compileScript(descriptor, { id: 'report-scope-dom' }).bindings;
@@ -38,6 +38,8 @@ test('report scope shows historical source evidence without treating it as an ex
     setActivePinia(pinia);
     store = usePmBookStore();
     store.$patch(createSeedWorkspace());
+    // This fixture isolates legacy report behavior; meeting projections have dedicated tests.
+    store.meetings = [];
     store.activeTab.projectId = 'P-001';
     const make = (id, patch = {}) => ({ id, period: id, kind: 'weekly', createdAt: '2025-01-01', totalHours: 0, totalDays: 0, summary: '', ...patch });
     const refs = (...projectIds) => ({ projectIds, personIds: [], itemIds: [] });

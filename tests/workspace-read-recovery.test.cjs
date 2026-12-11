@@ -16,7 +16,7 @@ test('failed refresh preserves in-flight edits through manual and watcher recove
   const { createPinia, setActivePinia } = await import('pinia');
   const { createServer } = await import('vite');
   const server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'),
-    server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
   let listener;
   let delayedReject;
   let entered;

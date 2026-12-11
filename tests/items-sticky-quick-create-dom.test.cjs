@@ -27,7 +27,7 @@ test('ItemsView remembers quick-create preferences per project and ContractsView
   };
   const waitUntil = async (predicate, reason) => {
     for (let i = 0; i < 200 && !predicate(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.ok(predicate(), reason);
+    assert.ok(predicate(), `${reason}; saveError=${store?.saveError ?? ''}`);
   };
 
   try {
@@ -36,7 +36,7 @@ test('ItemsView remembers quick-create preferences per project and ContractsView
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const loadComponent = async (file) => {
       const descriptor = parse(fs.readFileSync(path.resolve(file), 'utf8')).descriptor;
       const bindings = compileScript(descriptor, { id: file }).bindings;
@@ -46,7 +46,7 @@ test('ItemsView remembers quick-create preferences per project and ContractsView
       component.render = new Function('Vue', ts.transpileModule(compiled.code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(vue);
       return component;
     };
-    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue', 'src/components/RecurringTaskModal.vue']) {
+    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue', 'src/components/RecurringTaskModal.vue', 'src/features/contracts/ContractAttachmentsPanel.vue', 'src/features/contracts/ContractClausesPanel.vue', 'src/features/contracts/ContractInstallmentsPanel.vue', 'src/features/contracts/ContractModulesTreePanel.vue']) {
       await loadComponent(file);
     }
     const ItemsView = await loadComponent('src/views/ItemsView.vue');
@@ -208,6 +208,7 @@ test('ItemsView remembers quick-create preferences per project and ContractsView
     assert.ok(allTab.classList.contains('active'), '全部视图 tab becomes active when clicked');
     assert.ok(target.querySelector('.module-panel-card'), 'modules section still visible under 全部视图');
     assert.ok(target.querySelector('.signal-strip'), 'signal strip revealed under 全部视图');
+    assert.ok(target.querySelector('[aria-label="新增条款编号"]'), 'clause panel is visible under 全部视图');
   } finally {
     app?.unmount();
     if (store) await store.flushPendingPersistence();
@@ -218,6 +219,6 @@ test('ItemsView remembers quick-create preferences per project and ContractsView
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

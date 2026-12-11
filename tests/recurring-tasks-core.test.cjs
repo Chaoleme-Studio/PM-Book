@@ -42,7 +42,7 @@ test('store records each occurrence separately and preserves historical work thr
   try {
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     setActivePinia(createPinia());
     store = usePmBookStore();
@@ -139,7 +139,7 @@ test('SQLite concurrent saves keep distinct occurrences, colliding worklogs and 
   const dbPath = path.join(dir, 'db.sqlite');
   let db = openDatabase(dbPath);
   try {
-    writeWorkspaceToDb(db, { workItems: [item()], worklogs: [], projects: [{ id: 'P-001', name: '项目' }] });
+    writeWorkspaceToDb(db, { workItems: [item()], worklogs: [], projects: [{ id: 'P-001', name: '项目' }], people: [{ id: 'U-ME', name: '我' }] });
     const base = readWorkspaceFromDb(db);
     const current = structuredClone(base);
     const desktop = structuredClone(base);
@@ -306,11 +306,11 @@ test('new recurring item ID collision remaps its worklogs and leaves the other i
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-recurring-remap-'));
   const db = openDatabase(path.join(dir, 'db.sqlite'));
   try {
-    writeWorkspaceToDb(db, { projects: [{ id: 'P-001', name: '项目' }], workItems: [], worklogs: [] });
+    writeWorkspaceToDb(db, { projects: [{ id: 'P-001', name: '项目' }], people: [{ id: 'U-ME', name: '我' }], workItems: [], worklogs: [] });
     const base = readWorkspaceFromDb(db);
     const current = structuredClone(base); current.workItems.push(item({ title: '当前事项', recurringCompletions: [completion('2028-01-31', '2028-01-31')] }));
     const desktop = structuredClone(base); desktop.workItems.push(item({ title: '桌面事项', recurringCompletions: [completion('2028-02-29', '2028-03-01')] }));
-    desktop.worklogs.push({ id: 'WL-001', itemId: 'WI-001', projectId: 'P-001', date: '2028-03-01', hours: 1, note: '桌面工时', recurringOccurrenceDate: '2028-02-29' });
+    desktop.worklogs.push({ id: 'WL-001', itemId: 'WI-001', projectId: 'P-001', personId: 'U-ME', date: '2028-03-01', hours: 1, note: '桌面工时', recurringOccurrenceDate: '2028-02-29' });
     saveWorkspaceSafe(db, current, { baseRevision: base.revision, baseSnapshot: base });
     const result = saveWorkspaceSafe(db, desktop, { baseRevision: base.revision, baseSnapshot: base });
     const merged = readWorkspaceFromDb(db);

@@ -11,13 +11,65 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import deletionHelpers from './work-item-deletion.cjs';
+import peopleRepository from '../packages/sqlite/src/people.cjs';
+import projectsRepository from '../packages/sqlite/src/projects.cjs';
+import workItemsRepository from '../packages/sqlite/src/work-items.cjs';
+import meetingsRepository from '../packages/sqlite/src/meetings.cjs';
+import filesRepository from '../packages/sqlite/src/files.cjs';
+import milestonesRepository from '../packages/sqlite/src/milestones.cjs';
+import contractsRepository from '../packages/sqlite/src/relational-contracts.cjs';
+import ancillaryRepository from '../packages/sqlite/src/relational-ancillary.cjs';
+import worklogsRepository from '../packages/sqlite/src/worklogs.cjs';
+import worklogValidation from '../packages/sqlite/src/worklog-validation.cjs';
+import schemaOpen from '../packages/sqlite/src/schema-open.cjs';
+import searchFtsModule from '../packages/sqlite/src/search-fts.cjs';
+import analyticsQueriesModule from '../packages/sqlite/src/analytics-queries.cjs';
+import {
+  validateWorkItemParent,
+  flattenHierarchyTree,
+  findContractAndModule,
+  resolveItemAttribution,
+  computeHierarchyRollup,
+  computeExpectedWorkItemRelativeDir,
+} from '../packages/core/src/hierarchyRollup.ts';
+import { meetingOccurrences, meetingWorklogDate } from '../packages/core/src/meetingSchedule.ts';
+import { getRecurringTaskOccurrences } from '../packages/core/src/recurringTasks.ts';
+import { todayLocalStr, getWeekRange, isDateInWeek } from '../packages/core/src/week.ts';
+import { getEffectiveStaleDays, isPlannedWorklog as isPlannedEntry } from '../packages/core/src/itemActivity.ts';
+import { sumActualProjectHours, hoursToPersonDays } from '../packages/core/src/worklogTotals.ts';
+import { isValidWorklogHours, planWorklogProgressRemoval, preserveNonWorklogMove, worklogLastMovedAt } from '../packages/core/src/worklogs.ts';
+import { createWorklogAttribution, describeWorklogContractProjectMismatch, describeWorklogContractSelectionError, isValidNewWorklogTarget,
+  isValidWorklogTarget, isWorklogProjectCompatible, resolveNewWorklogProject, resolveUpdatedWorklogProject,
+  resolveWorklogContractSelection, worklogContractProjectMismatch } from '../packages/core/src/worklogAttribution.ts';
+import { applyWorkItemStatusTransition } from '../packages/core/src/workItemStatus.ts';
+import { applyWorkItemPriority, isPriorityLevel } from '../packages/core/src/workItemPriority.ts';
+import { selectPeople } from '../packages/core/src/people.ts';
+import { resolveReportProjectAssignment as reportProjectAssignment, cliReportTextToHtml as reportTextToHtml } from '../packages/core/src/reports.ts';
+import {
+  normalizeCliWorkItemV2 as normalizeWorkItemV2,
+  normalizeContractV2,
+  extractCliMentionedPersonIds as extractMentionedPersonIds,
+  syncItemMentionParticipants,
+} from '../packages/core/src/v2Migration.ts';
 
 const { workItemDeletionPreview, deleteWorkItemFromWorkspace } = deletionHelpers;
+const { readPeople, upsertPerson, deletePerson } = peopleRepository;
+const { readWorklogs, queryWorklogs, upsertWorklog, deleteWorklog } = worklogsRepository;
+const { assertWorklogChangeInTransaction } = worklogValidation;
+const { beginWriteWithSchemaBackup } = schemaOpen;
+const { readProjects, upsertProject, deleteProject } = projectsRepository;
+const { readWorkItems, queryWorkItems, upsertWorkItem, deleteWorkItem } = workItemsRepository;
+const { readMeetings, upsertMeeting, deleteMeeting } = meetingsRepository;
+const { readFiles, upsertFile, deleteFileReference } = filesRepository;
+const { readMilestones, upsertMilestone, deleteMilestone } = milestonesRepository;
+const { readContracts, upsertContract, deleteContract } = contractsRepository;
+const { ancillaryCreateDDL, readAncillary, upsertAncillary, deleteAncillary } = ancillaryRepository;
+const { syncWorkspaceFts, searchWorkspaceFts } = searchFtsModule;
+const { queryWorkspaceAnalytics } = analyticsQueriesModule;
 
 const DB_FILENAME = 'pmbook.db';
 const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
 const DIR_MIGRATION_JOURNAL_FILENAME = 'dir-migration-journal.json';
-const APP_NAMES = ['PM Book', 'PM Book Dev'];
 
 const PM_LIFECYCLE_FOLDERS = [
   '00 需求对接',
@@ -28,7 +80,6 @@ const PM_LIFECYCLE_FOLDERS = [
   '05 会议纪要',
 ];
 const VALID_CANONICAL_WORK_ITEM_TYPES = ['需求', '任务'];
-const VALID_WORK_ITEM_TYPES = ['专项', '需求', '任务', '问题', '风险', '行动项'];
 const VALID_CONTRACT_SCOPES = ['in', 'out'];
 const VALID_TODO_STATUSES = ['pending', 'done', 'all'];
 const VALID_LEVELS = ['高', '中', '低'];
@@ -37,25 +88,6 @@ const VALID_MILESTONE_STATUSES = ['未开始', '进行中', '已完成', '已延
 const VALID_RISK_KINDS = ['风险', '问题', '决策'];
 const VALID_RISK_STATUSES = ['开放', '应对中', '已缓解', '已关闭'];
 const VALID_SOURCES = ['cli', 'ai', 'import', 'manual'];
-
-function formatLocalDate(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function todayLocalStr(now = new Date()) {
-  return formatLocalDate(now);
-}
-
-function parseLocalDate(dateStr) {
-  const clean = String(dateStr ?? '').trim().slice(0, 10);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
-  if (!m) return null;
-  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return Number.isNaN(dt.getTime()) ? null : dt;
-}
 
 function isStrictYmd(dateStr) {
   const clean = String(dateStr ?? '').trim();
@@ -83,35 +115,15 @@ function assertMeetingTime(value) {
 }
 
 function meetingWorklogActualDate(data, meeting, occurrenceDate) {
-  if (meeting.recurrence && !occurrenceDate) return undefined;
-  if (!meeting.recurrence && !meeting.seriesId && occurrenceDate) return undefined;
-  if (meeting.recurrence && occurrenceDate) {
-    const instance = data.meetings.find((entry) => entry.seriesId === meeting.id && entry.occurrenceDate === occurrenceDate);
-    const instanceDate = String(instance?.date || '').slice(0, 10);
-    if (isStrictYmd(instanceDate)) return instanceDate;
-    const exception = meeting.recurrence.exceptions?.[occurrenceDate];
-    if (exception === null) return undefined;
-    const date = exception || occurrenceDate;
-    return isStrictYmd(date) ? date : undefined;
-  }
-  const date = String(meeting.date || '').slice(0, 10);
-  return isStrictYmd(date) ? date : undefined;
+  return meetingWorklogDate(meeting, occurrenceDate, data.meetings);
 }
 
 function assertMeetingOccurrence(meeting, rawDate) {
   const date = assertStrictYmd(rawDate, '会议场次日期');
   if (meeting.occurrenceDate === date) return date;
   const rule = meeting.recurrence;
-  const start = String(meeting.date || '').slice(0, 10);
-  if (!rule || !isStrictYmd(start) || date < start || (rule.until && date > rule.until) || rule.exceptions?.[date] === null) {
-    throw new Error('所选会议场次无效');
-  }
-  const origin = new Date(`${start}T00:00:00Z`);
-  const candidate = new Date(`${date}T00:00:00Z`);
-  const days = (candidate.getTime() - origin.getTime()) / 86400000;
-  const lastDay = new Date(Date.UTC(candidate.getUTCFullYear(), candidate.getUTCMonth() + 1, 0)).getUTCDate();
-  if (!(rule.frequency === 'daily' || (rule.frequency === 'weekly' && days % 7 === 0) ||
-      (rule.frequency === 'monthly' && candidate.getUTCDate() === Math.min(origin.getUTCDate(), lastDay)))) {
+  const displayed = rule?.exceptions?.[date] || date;
+  if (!rule || !meetingOccurrences(meeting, displayed, displayed).some((entry) => entry.key === date)) {
     throw new Error('所选会议场次无效');
   }
   return date;
@@ -144,14 +156,7 @@ function assertRecurringTaskOccurrence(data, item, rawDate) {
   if (!rule) throw new Error('--occurrence 需要周期任务或周期会议');
   if ((item.recurringCompletions || []).some((entry) => entry.occurrenceDate === date) ||
       (data.worklogs || []).some((entry) => entry.itemId === item.id && entry.recurringOccurrenceDate === date)) return date;
-  const start = rule.startDate;
-  if (!isStrictYmd(start) || date < start || (rule.until && date > rule.until)) throw new Error('所选周期任务期次无效');
-  const origin = new Date(`${start}T00:00:00Z`);
-  const candidate = new Date(`${date}T00:00:00Z`);
-  const days = (candidate.getTime() - origin.getTime()) / 86400000;
-  const lastDay = new Date(Date.UTC(candidate.getUTCFullYear(), candidate.getUTCMonth() + 1, 0)).getUTCDate();
-  if (!((rule.frequency === 'weekly' && days % 7 === 0) ||
-      (rule.frequency === 'monthly' && candidate.getUTCDate() === Math.min(origin.getUTCDate(), lastDay)))) {
+  if (!getRecurringTaskOccurrences(rule, date, date).includes(date)) {
     throw new Error('所选周期任务期次无效');
   }
   return date;
@@ -164,67 +169,6 @@ function assertCompletionTime(raw) {
     throw new Error('完成时间无效，请使用 YYYY-MM-DD 或 ISO 日期时间');
   }
   return value;
-}
-
-function getWeekRange(refDateStr = todayLocalStr()) {
-  const base = parseLocalDate(refDateStr) ?? new Date();
-  const localDay = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-  const offsetFromMonday = (localDay.getDay() + 6) % 7;
-  const monday = new Date(localDay);
-  monday.setDate(localDay.getDate() - offsetFromMonday);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-
-  const thursday = new Date(monday);
-  thursday.setDate(monday.getDate() + 3);
-  const isoYear = thursday.getFullYear();
-  const jan4 = new Date(isoYear, 0, 4);
-  const jan4Offset = (jan4.getDay() + 6) % 7;
-  const week1Monday = new Date(jan4);
-  week1Monday.setDate(jan4.getDate() - jan4Offset);
-  const isoWeek = Math.floor(Math.round((monday.getTime() - week1Monday.getTime()) / 86400000) / 7) + 1;
-
-  const start = formatLocalDate(monday);
-  const end = formatLocalDate(sunday);
-  return {
-    start,
-    end,
-    isoYear,
-    isoWeek,
-    label: `${isoYear}-W${String(isoWeek).padStart(2, '0')} (${start.slice(5, 7)}/${start.slice(8, 10)} - ${end.slice(5, 7)}/${end.slice(8, 10)})`,
-  };
-}
-
-function isDateInWeek(dateStr, refDateStr = todayLocalStr()) {
-  const clean = String(dateStr ?? '').trim().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
-  const range = getWeekRange(refDateStr);
-  return clean >= range.start && clean <= range.end;
-}
-
-function daysBetween(dateStr, refStr = todayLocalStr()) {
-  const refDt = parseLocalDate(refStr);
-  if (!refDt || !dateStr) return null;
-  const exact = parseLocalDate(dateStr);
-  if (exact) return Math.max(0, Math.round((refDt.getTime() - exact.getTime()) / 86400000));
-  if (/^\d{4}-\d{2}/.test(String(dateStr))) {
-    const approx = parseLocalDate(`${String(dateStr).slice(0, 7)}-15`);
-    if (approx) return Math.max(0, Math.round((refDt.getTime() - approx.getTime()) / 86400000));
-  }
-  return null;
-}
-
-function getDefaultBaseDirs() {
-  const home = os.homedir();
-  if (process.platform === 'darwin') {
-    return APP_NAMES.map((name) => ({ name, dir: path.join(home, 'Library', 'Application Support', name) }));
-  }
-  if (process.platform === 'win32') {
-    const base = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return APP_NAMES.map((name) => ({ name, dir: path.join(base, name) }));
-  }
-  const base = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return APP_NAMES.map((name) => ({ name, dir: path.join(base, name) }));
 }
 
 function resolveFileOrDirDbPath(rawPath) {
@@ -671,60 +615,7 @@ function formatUnavailableWarning(candidate) {
     : `[pmbook] 错误：${candidate.appName} 在 ${cfgName} 中配置了自定义目录 ${candidate.configuredDir}，但该目录当前不存在或不可访问（已阻止静默回退到旧默认库）`;
 }
 
-function migrateLegacyToPmbookHomeIfNeeded(pmbookHome, legacyDbPath) {
-  const destDbPath = path.join(pmbookHome, DB_FILENAME);
-  if (fs.existsSync(destDbPath)) return false;
-  if (!legacyDbPath || !fs.existsSync(legacyDbPath)) return false;
-  if (normalizeComparePath(legacyDbPath) === normalizeComparePath(destDbPath)) return false;
-
-  assertSqliteTarget(legacyDbPath);
-  ensurePmbookHomeDirs(pmbookHome);
-  if (fs.existsSync(destDbPath)) return false;
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const backupPath = path.join(pmbookHome, 'backups', `legacy-before-migrate-${stamp}.db`);
-  const tempBackupPath = path.join(pmbookHome, 'backups', `.legacy-backup-tmp-${process.pid}-${Date.now()}.db`);
-  const tempDestPath = path.join(pmbookHome, `.pmbook-migrate-tmp-${process.pid}-${Date.now()}.db`);
-
-  const srcDb = new DatabaseSync(legacyDbPath);
-  try {
-    srcDb.exec('PRAGMA busy_timeout = 5000;');
-    srcDb.exec(`VACUUM INTO '${tempBackupPath.replace(/'/g, "''")}'`);
-    fs.renameSync(tempBackupPath, backupPath);
-    srcDb.exec(`VACUUM INTO '${tempDestPath.replace(/'/g, "''")}'`);
-  } catch (err) {
-    try { if (fs.existsSync(tempBackupPath)) fs.unlinkSync(tempBackupPath); } catch { /* ignore */ }
-    try { if (fs.existsSync(tempDestPath)) fs.unlinkSync(tempDestPath); } catch { /* ignore */ }
-    throw err;
-  } finally {
-    srcDb.close();
-  }
-
-  try {
-    const checkDb = new DatabaseSync(tempDestPath);
-    try {
-      const checkRows = checkDb.prepare('PRAGMA quick_check').all();
-      const ok = checkRows.length === 1 && String(checkRows[0]?.quick_check || '').toLowerCase() === 'ok';
-      if (!ok) {
-        throw new Error(`旧库迁移完整性校验失败 (PRAGMA quick_check): ${JSON.stringify(checkRows)}`);
-      }
-    } finally {
-      checkDb.close();
-    }
-
-    if (!fs.existsSync(destDbPath)) {
-      fs.renameSync(tempDestPath, destDbPath);
-    } else {
-      fs.unlinkSync(tempDestPath);
-    }
-    return true;
-  } catch (err) {
-    try { if (fs.existsSync(tempDestPath)) fs.unlinkSync(tempDestPath); } catch { /* ignore */ }
-    throw err;
-  }
-}
-
-function resolveTargetStore(explicitArg) {
+function resolveTargetStore(explicitArg, { readOnly = false } = {}) {
   // 0. Explicit --data argument
   if (explicitArg && String(explicitArg).trim()) {
     const dbPath = resolveFileOrDirDbPath(String(explicitArg).trim());
@@ -752,7 +643,15 @@ function resolveTargetStore(explicitArg) {
 
   // 2. Unified ~/.pmbook (or PMBOOK_HOME)
   const pmbookHome = getPmbookHome();
-  reconcilePendingDirMigrationCli(pmbookHome);
+  if (readOnly) {
+    // Recovery changes files and configuration. Do not let a read-only list
+    // command perform it implicitly, or read an incompletely moved workspace.
+    if (findCliPendingJournalPath(path.resolve(pmbookHome))) {
+      throw new Error('数据库目录迁移尚未完成，无法安全只读查询；请先启动 PM Book 恢复迁移。');
+    }
+  } else {
+    reconcilePendingDirMigrationCli(pmbookHome);
+  }
 
   // 3. Read ~/.pmbook/config.json (fallback to settings.json if config.json missing)
   const homeConfigPath = path.join(pmbookHome, 'config.json');
@@ -797,110 +696,6 @@ function resolveTargetStore(explicitArg) {
     };
   }
 
-  // 5. Legacy Electron AppData compatibility & auto-migration detection
-  const baseDirs = getDefaultBaseDirs();
-  const configuredCandidates = [];
-  const existingDefaultCandidates = [];
-
-  for (const { name, dir } of baseDirs) {
-    const settingsPath = path.join(dir, 'settings.json');
-    const configPath = path.join(dir, 'config.json');
-    const configured = fs.existsSync(settingsPath)
-      ? inspectConfiguredDbDir(settingsPath, name)
-      : inspectConfiguredDbDir(configPath, name);
-    if (configured) {
-      configuredCandidates.push(configured);
-    } else {
-      const dbPath = path.join(dir, DB_FILENAME);
-      if (fs.existsSync(dbPath)) {
-        existingDefaultCandidates.push({
-          appName: name,
-          mtimeMs: getFileMtimeWithWal(dbPath),
-          dbPath,
-          exists: true,
-          source: `userData (${name})`,
-        });
-      }
-    }
-  }
-
-  // Deduplicate active candidates by resolved path across all profiles
-  const allActive = [...configuredCandidates, ...existingDefaultCandidates];
-  const uniqueMap = new Map();
-  for (const c of allActive) {
-    const norm = normalizeComparePath(c.dbPath);
-    if (!uniqueMap.has(norm)) uniqueMap.set(norm, c);
-  }
-  const uniqueCandidates = [...uniqueMap.values()];
-
-  if (configuredCandidates.length > 0) {
-    configuredCandidates.sort((a, b) => b.settingsMtimeMs - a.settingsMtimeMs);
-    const chosen = configuredCandidates[0];
-    const ambiguous = uniqueCandidates.length > 1;
-    if (chosen.unavailable || ambiguous) {
-      const warning = chosen.unavailable
-        ? formatUnavailableWarning(chosen)
-        : `[pmbook] 注意：检测到多个活动数据库（${uniqueCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选 ${chosen.appName}，写入命令需显式传 --data 或设置 PMBOOK_DATA`;
-      return {
-        dbPath: chosen.dbPath,
-        pmbookHome,
-        source: chosen.source,
-        exists: chosen.exists,
-        dirExists: Boolean(chosen.dirExists),
-        unavailable: Boolean(chosen.unavailable),
-        configuredDir: chosen.configuredDir,
-        ambiguous,
-        candidates: uniqueCandidates.map((c) => ({
-          appName: c.appName,
-          dbPath: c.dbPath,
-          source: c.source,
-          exists: c.exists,
-          unavailable: Boolean(c.unavailable),
-        })),
-        warning,
-      };
-    }
-    return {
-      dbPath: homeDbPath,
-      pmbookHome,
-      legacyDbPath: chosen.dbPath,
-      needsLegacyMigration: true,
-      source: `pmbook-home (migrate from ${chosen.source})`,
-      exists: false,
-      ambiguous: false,
-      candidates: [{ appName: chosen.appName, dbPath: chosen.dbPath, source: chosen.source, exists: true }],
-      warning: null,
-    };
-  }
-
-  if (existingDefaultCandidates.length > 0) {
-    existingDefaultCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const chosen = existingDefaultCandidates[0];
-    const ambiguous = uniqueCandidates.length > 1;
-    if (ambiguous) {
-      return {
-        dbPath: chosen.dbPath,
-        pmbookHome,
-        source: chosen.source,
-        exists: true,
-        ambiguous: true,
-        candidates: uniqueCandidates.map((c) => ({ appName: c.appName, dbPath: c.dbPath, source: c.source, exists: true })),
-        warning: `[pmbook] 注意：检测到多个候选数据库（${uniqueCandidates.map((c) => `${c.appName}: ${c.dbPath}`).join(' | ')}）；只读查询暂选最近修改库，写入命令需显式传 --data 或设置 PMBOOK_DATA`,
-      };
-    }
-    return {
-      dbPath: homeDbPath,
-      pmbookHome,
-      legacyDbPath: chosen.dbPath,
-      needsLegacyMigration: true,
-      source: `pmbook-home (migrate from ${chosen.source})`,
-      exists: false,
-      ambiguous: false,
-      candidates: [{ appName: chosen.appName, dbPath: chosen.dbPath, source: chosen.source, exists: true }],
-      warning: null,
-    };
-  }
-
   return {
     dbPath: homeDbPath,
     pmbookHome,
@@ -912,485 +707,18 @@ function resolveTargetStore(explicitArg) {
   };
 }
 
-const SCHEMA_DDL = `
-  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS work_items (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '', last_moved_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS signals (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', relative_path TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ok', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS contracts (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', direction TEXT NOT NULL DEFAULT 'receivable', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS worklogs (id TEXT PRIMARY KEY, date TEXT NOT NULL, person_id TEXT NOT NULL DEFAULT 'U-ME', project_id TEXT NOT NULL DEFAULT '', item_id TEXT NOT NULL DEFAULT '', hours REAL, sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS report_snapshots (id TEXT PRIMARY KEY, period TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS milestones (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', target_date TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '未开始', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS risks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT '中', status TEXT NOT NULL DEFAULT '开放', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS mention_todos (id TEXT PRIMARY KEY, person_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', sort_order INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL);
-`;
-
 function normalizeWorkItemTypeInput(rawType) {
-  assertOneOf(rawType, VALID_WORK_ITEM_TYPES, '--type');
-  if (rawType === '专项') return { type: '需求', legacyType: '专项', riskFlag: false };
-  if (rawType === '问题' || rawType === '风险') return { type: '任务', legacyType: rawType, riskFlag: true };
-  if (rawType === '行动项') return { type: '任务', legacyType: '行动项', riskFlag: false };
-  return { type: rawType, legacyType: undefined, riskFlag: false };
-}
-
-function normalizeWorkItemV2(raw) {
-  let canonicalType = raw.type === '需求' ? '需求' : '任务';
-  let legacyType = raw.legacyType;
-  let riskFlag = raw.riskFlag;
-
-  if (raw.type === '专项') {
-    canonicalType = '需求';
-    legacyType = legacyType || '专项';
-  } else if (raw.type === '问题' || raw.type === '风险') {
-    canonicalType = '任务';
-    legacyType = legacyType || raw.type;
-    if (riskFlag === undefined) riskFlag = true;
-  } else if (raw.type === '行动项') {
-    canonicalType = '任务';
-    legacyType = legacyType || '行动项';
-  } else if (raw.type !== '需求' && raw.type !== '任务') {
-    canonicalType = '任务';
-    legacyType = legacyType || String(raw.type || '');
-  }
-
-  const dueDate =
-    raw.dueDate !== undefined
-      ? raw.dueDate
-      : isStrictYmd(String(raw.endDate || '').slice(0, 10))
-        ? String(raw.endDate).slice(0, 10)
-        : isStrictYmd(String(raw.plannedAt || '').slice(0, 10))
-          ? String(raw.plannedAt).slice(0, 10)
-          : '';
-
-  const parentId = raw.parentId ?? null;
-  const contractId = raw.contractId ?? raw.contractRef?.contractId ?? '';
-  const contractModuleId = raw.contractModuleId ?? '';
-  const attributionMode =
-    raw.attributionMode === 'inherit' || raw.attributionMode === 'unassigned' || raw.attributionMode === 'custom'
-      ? raw.attributionMode
-      : undefined;
-  const contractScope =
-    raw.contractScope === 'in' || raw.contractScope === 'out' ? raw.contractScope : undefined;
-  const rest = { ...raw };
-  delete rest.contractScope;
-  delete rest.attributionMode;
-
-  return {
-    ...rest,
-    type: canonicalType,
-    ...(legacyType ? { legacyType } : {}),
-    parentId,
-    dueDate,
-    ...(attributionMode ? { attributionMode } : {}),
-    contractId,
-    contractModuleId,
-    ...(contractScope ? { contractScope } : {}),
-    riskFlag: Boolean(riskFlag),
-    relatedProjectIds: Array.isArray(raw.relatedProjectIds) ? raw.relatedProjectIds : [],
-    sources: Array.isArray(raw.sources) ? raw.sources : [],
-    actions: Array.isArray(raw.actions) ? raw.actions : [],
-    activities: Array.isArray(raw.activities) ? raw.activities : [],
-    fileIds: Array.isArray(raw.fileIds) ? raw.fileIds : [],
-  };
-}
-
-function normalizeContractV2(raw) {
-  return {
-    ...raw,
-    modules: Array.isArray(raw.modules)
-      ? raw.modules.map((m) => ({
-          ...m,
-          contractId: m.contractId || raw.id,
-          parentId: m.parentId ?? null,
-          code: String(m.code ?? '').trim(),
-          ...(m.codeSource === 'explicit' || m.codeSource === 'auto' ? { codeSource: m.codeSource } : {}),
-          name: String(m.name ?? '').trim(),
-          scope: m.scope === 'out' ? 'out' : 'in',
-        }))
-      : [],
-    clauses: Array.isArray(raw.clauses) ? raw.clauses : [],
-    installments: Array.isArray(raw.installments) ? raw.installments : [],
-  };
-}
-
-function canSetParent(nodes, nodeId, candidateParentId) {
-  if (!candidateParentId) return true;
-  if (nodeId === candidateParentId) return false;
-  const parentById = new Map();
-  for (const n of nodes) parentById.set(n.id, n.parentId ?? null);
-  if (!parentById.has(candidateParentId)) return false;
-
-  const visited = new Set([nodeId]);
-  let cursor = candidateParentId;
-  while (cursor) {
-    if (visited.has(cursor)) return false;
-    visited.add(cursor);
-    cursor = parentById.get(cursor) ?? null;
-  }
-  return true;
+  return assertOneOf(rawType, VALID_CANONICAL_WORK_ITEM_TYPES, '--type');
 }
 
 function canSetWorkItemParent(allItems, itemId, candidateParentId) {
-  if (!candidateParentId) return { ok: true };
-  const parent = allItems.find((w) => w.id === candidateParentId);
-  if (!parent) return { ok: false, reason: `未找到上级需求: ${candidateParentId}` };
-  if (parent.type !== '需求') {
-    return { ok: false, reason: `上级事项 ${candidateParentId} 类型为「${parent.type}」，只有「需求」才能挂载下级子项` };
+  const check = validateWorkItemParent(allItems, itemId, candidateParentId);
+  if (check.ok) return check;
+  if (check.code === 'missing') return { ok: false, reason: `未找到上级需求: ${candidateParentId}` };
+  if (check.code === 'not-requirement') {
+    return { ok: false, reason: `上级事项 ${candidateParentId} 类型为「${check.parentType}」，只有「需求」才能挂载下级子项` };
   }
-  if (!canSetParent(allItems, itemId, candidateParentId)) {
-    return { ok: false, reason: '不能将自身或下级节点设为父需求（已拦截循环嵌套）' };
-  }
-  return { ok: true };
-}
-
-function flattenHierarchyTree(nodes, getLabel) {
-  const byId = new Map();
-  for (const n of nodes) byId.set(n.id, n);
-
-  const childrenMap = new Map();
-  for (const n of nodes) {
-    const rawParent = n.parentId ?? null;
-    const effectiveParent =
-      rawParent && byId.has(rawParent) && canSetParent(nodes, n.id, rawParent) ? rawParent : null;
-    const list = childrenMap.get(effectiveParent) ?? [];
-    list.push(n);
-    childrenMap.set(effectiveParent, list);
-  }
-
-  const out = [];
-  const visited = new Set();
-
-  function dfs(parentId, depth, ancestorNames) {
-    const list = childrenMap.get(parentId) ?? [];
-    for (const item of list) {
-      if (visited.has(item.id)) continue;
-      visited.add(item.id);
-      const kids = childrenMap.get(item.id) ?? [];
-      const label = getLabel(item);
-      const nextPath = [...ancestorNames, label];
-      out.push({
-        node: item,
-        depth,
-        hasChildren: kids.length > 0,
-        childCount: kids.length,
-        pathNames: nextPath,
-      });
-      if (kids.length > 0) {
-        dfs(item.id, depth + 1, nextPath);
-      }
-    }
-  }
-
-  dfs(null, 0, []);
-
-  for (const n of nodes) {
-    if (!visited.has(n.id)) {
-      visited.add(n.id);
-      out.push({
-        node: n,
-        depth: 0,
-        hasChildren: false,
-        childCount: 0,
-        pathNames: [getLabel(n)],
-      });
-    }
-  }
-  return out;
-}
-
-function findContractAndModule(contracts, contractId, moduleId) {
-  let targetContract = null;
-  let targetModule = null;
-
-  if (contractId) {
-    targetContract = contracts.find((c) => c.id === contractId) ?? null;
-  }
-  if (moduleId) {
-    if (targetContract) {
-      targetModule = (targetContract.modules ?? []).find((m) => m.id === moduleId) ?? null;
-    }
-    if (!targetModule) {
-      for (const c of contracts) {
-        const hit = (c.modules ?? []).find((m) => m.id === moduleId);
-        if (hit) {
-          targetContract = c;
-          targetModule = hit;
-          break;
-        }
-      }
-    }
-  }
-
-  const moduleAncestors = [];
-  if (targetContract && targetModule) {
-    const modMap = new Map();
-    for (const m of targetContract.modules ?? []) modMap.set(m.id, m);
-    const seen = new Set();
-    let cur = targetModule;
-    while (cur && !seen.has(cur.id)) {
-      seen.add(cur.id);
-      moduleAncestors.unshift(cur);
-      cur = cur.parentId ? modMap.get(cur.parentId) : undefined;
-    }
-  }
-
-  return { contract: targetContract, module: targetModule, moduleAncestors };
-}
-
-function resolveItemAttribution(item, itemById, contracts) {
-  const visited = new Set();
-  let cur = item;
-  let contractId = '';
-  let contractModuleId = '';
-  let explicitScope;
-
-  while (cur && !visited.has(cur.id)) {
-    visited.add(cur.id);
-    if (cur.attributionMode === 'unassigned') {
-      if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
-        explicitScope = cur.contractScope;
-      }
-      break;
-    }
-    if (!contractModuleId && cur.contractModuleId) {
-      contractModuleId = cur.contractModuleId;
-    }
-    if (!contractId && (cur.contractId || cur.contractRef?.contractId)) {
-      contractId = cur.contractId || cur.contractRef?.contractId || '';
-    }
-    if (!explicitScope && (cur.contractScope === 'in' || cur.contractScope === 'out')) {
-      explicitScope = cur.contractScope;
-    }
-    if (cur.attributionBoundary === true) break;
-    cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
-  }
-
-  const { contract, module } = findContractAndModule(contracts, contractId, contractModuleId);
-  const resolvedContractId = contract?.id ?? contractId;
-  const resolvedModuleId = module?.id ?? '';
-  const resolvedScope =
-    explicitScope ?? module?.scope ?? (resolvedModuleId || resolvedContractId ? 'in' : 'out');
-
-  return {
-    projectId: item.projectId,
-    contractId: resolvedContractId,
-    contractModuleId: resolvedModuleId,
-    contractScope: resolvedScope,
-  };
-}
-
-function resolveWorklogAttribution(wl, itemById, contracts) {
-  const linkedItem = wl.itemId ? itemById.get(wl.itemId) : undefined;
-  const inherited = linkedItem
-    ? resolveItemAttribution(linkedItem, itemById, contracts)
-    : { projectId: wl.projectId, contractId: '', contractModuleId: '', contractScope: 'out' };
-
-  const projectId = wl.projectId || inherited.projectId;
-
-  if (wl.attributionMode === 'unassigned') {
-    return {
-      projectId,
-      contractId: '',
-      contractModuleId: '',
-      contractScope: wl.contractScope === 'in' ? 'in' : 'out',
-    };
-  }
-
-  if (wl.attributionMode === 'custom' || (wl.attributionMode === undefined && Boolean(wl.contractModuleId))) {
-    const { contract, module } = findContractAndModule(contracts, wl.contractId || inherited.contractId, wl.contractModuleId);
-    const finalContractId = contract?.id ?? wl.contractId ?? '';
-    const finalModuleId = module?.id ?? '';
-    const inheritedSameModuleScope =
-      wl.attributionMode === undefined && linkedItem && inherited.contractModuleId === finalModuleId
-        ? inherited.contractScope
-        : undefined;
-    const finalScope =
-      wl.contractScope ?? inheritedSameModuleScope ?? module?.scope ?? (finalModuleId || finalContractId ? 'in' : 'out');
-    return {
-      projectId,
-      contractId: finalContractId,
-      contractModuleId: finalModuleId,
-      contractScope: finalScope,
-    };
-  }
-
-  const rawModuleId = inherited.contractModuleId;
-  const rawContractId = wl.contractId || inherited.contractId;
-  const { contract, module } = findContractAndModule(contracts, rawContractId, rawModuleId);
-  const finalContractId = contract?.id ?? rawContractId;
-  const finalModuleId = module?.id ?? '';
-  const finalScope =
-    wl.contractScope ?? (linkedItem ? inherited.contractScope : module?.scope ?? (finalContractId ? 'in' : 'out'));
-
-  return {
-    projectId,
-    contractId: finalContractId,
-    contractModuleId: finalModuleId,
-    contractScope: finalScope,
-  };
-}
-
-function computeHierarchyRollup({ worklogs, workItems, contracts }) {
-  const itemById = new Map();
-  for (const w of workItems) itemById.set(w.id, w);
-
-  const moduleDirect = new Map();
-  let totalHours = 0;
-  let plannedHours = 0;
-  let inContractHours = 0;
-  let outContractHours = 0;
-  let unassignedModuleHours = 0;
-
-  const seenLogIds = new Set();
-  for (const wl of worklogs) {
-    if (!wl || seenLogIds.has(wl.id)) continue;
-    seenLogIds.add(wl.id);
-    const hrs = typeof wl.hours === 'number' && Number.isFinite(wl.hours) && wl.hours > 0 ? wl.hours : 0;
-    if (hrs <= 0) continue;
-
-    if (wl.entryType === 'planned' || wl.entryType === 'prefill') {
-      plannedHours += hrs;
-      continue;
-    }
-
-    totalHours += hrs;
-    const attr = resolveWorklogAttribution(wl, itemById, contracts);
-    if (attr.contractScope === 'in') inContractHours += hrs;
-    else outContractHours += hrs;
-
-    if (attr.contractModuleId) {
-      const mPrev = moduleDirect.get(attr.contractModuleId) ?? { hours: 0, count: 0 };
-      moduleDirect.set(attr.contractModuleId, { hours: mPrev.hours + hrs, count: mPrev.count + 1 });
-    } else {
-      unassignedModuleHours += hrs;
-    }
-  }
-
-  const allModules = [];
-  for (const c of contracts) {
-    for (const m of c.modules ?? []) allModules.push(m);
-  }
-  const modById = new Map();
-  for (const m of allModules) modById.set(m.id, m);
-
-  const modChildren = new Map();
-  for (const m of allModules) {
-    if (m.parentId && modById.has(m.parentId) && canSetParent(allModules, m.id, m.parentId)) {
-      const arr = modChildren.get(m.parentId) ?? [];
-      arr.push(m.id);
-      modChildren.set(m.parentId, arr);
-    }
-  }
-
-  const byModuleId = new Map();
-  const visitingMods = new Set();
-  function calcModBucket(id) {
-    const cached = byModuleId.get(id);
-    if (cached) return cached;
-    const direct = moduleDirect.get(id) ?? { hours: 0, count: 0 };
-    if (visitingMods.has(id)) {
-      return { directHours: direct.hours, descendantHours: 0, cumulativeHours: direct.hours, directLogCount: direct.count };
-    }
-    visitingMods.add(id);
-    let desc = 0;
-    for (const cid of modChildren.get(id) ?? []) {
-      desc += calcModBucket(cid).cumulativeHours;
-    }
-    visitingMods.delete(id);
-    const bucket = {
-      directHours: direct.hours,
-      descendantHours: desc,
-      cumulativeHours: direct.hours + desc,
-      directLogCount: direct.count,
-    };
-    byModuleId.set(id, bucket);
-    return bucket;
-  }
-  for (const m of allModules) calcModBucket(m.id);
-
-  return {
-    totalHours,
-    plannedHours,
-    inContractHours,
-    outContractHours,
-    unassignedModuleHours,
-    byModuleId,
-  };
-}
-
-function sanitizeFolderSegment(raw, fallback = '未命名') {
-  const cleaned = String(raw ?? '')
-    .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\.+$/, '');
-  return (cleaned || fallback).slice(0, 48);
-}
-
-function normalizeBoundFolderPath(rawPath) {
-  const trimmed = String(rawPath ?? '').trim();
-  if (!trimmed) return '';
-  if (/^\\\\/.test(trimmed)) {
-    return `//${trimmed.slice(2).replace(/\\+/g, '/').replace(/\/+$/g, '')}`;
-  }
-  const slashNormalized = trimmed.replace(/\\+/g, '/');
-  if (slashNormalized.startsWith('/')) {
-    return `/${slashNormalized.replace(/^\/+/, '').replace(/\/+$/g, '')}`;
-  }
-  if (/^[A-Za-z]:\//.test(slashNormalized)) {
-    return slashNormalized.replace(/\/+$/g, '');
-  }
-  return slashNormalized.replace(/^\/+|\/+$/g, '');
-}
-
-function computeExpectedWorkItemRelativeDir(item, itemById, contracts) {
-  if (item.boundFolderPath && item.boundFolderPath.trim()) {
-    return normalizeBoundFolderPath(item.boundFolderPath);
-  }
-
-  const itemChain = [];
-  const seen = new Set();
-  let cur = item;
-  while (cur && !seen.has(cur.id)) {
-    seen.add(cur.id);
-    itemChain.unshift(cur);
-    cur = cur.parentId ? itemById.get(cur.parentId) : undefined;
-  }
-
-  const leafSeg = sanitizeFolderSegment(`${item.id} ${item.title}`, item.id);
-  let workSegs;
-  if (itemChain.length <= 1) {
-    workSegs = [leafSeg];
-  } else if (itemChain.length === 2) {
-    workSegs = [sanitizeFolderSegment(itemChain[0].title, itemChain[0].id), leafSeg];
-  } else {
-    const rootItem = itemChain[0];
-    const immediateParent = itemChain[itemChain.length - 2];
-    workSegs = [
-      sanitizeFolderSegment(rootItem.title, rootItem.id),
-      sanitizeFolderSegment(immediateParent.title, immediateParent.id),
-      leafSeg,
-    ];
-  }
-
-  const attr = resolveItemAttribution(item, itemById, contracts);
-  const { contract, moduleAncestors } = findContractAndModule(contracts, attr.contractId, attr.contractModuleId);
-
-  if (contract && moduleAncestors.length > 0) {
-    const contractSeg = sanitizeFolderSegment(contract.name, contract.id);
-    const maxSegLen = moduleAncestors.length > 5 ? 28 : 48;
-    const modSegs = moduleAncestors.map((m) =>
-      sanitizeFolderSegment(m.code ? `${m.code} ${m.name}` : m.name, m.id).slice(0, maxSegLen)
-    );
-    return ['04 工作记录', contractSeg, ...modSegs, ...workSegs].join('/');
-  }
-
-  return ['04 工作记录', '未关联合同模块的工作', ...workSegs].join('/');
+  return { ok: false, reason: '不能将自身或下级节点设为父需求（已拦截循环嵌套）' };
 }
 
 function displayExplicitMentions(text, people) {
@@ -1448,64 +776,15 @@ function prepareCliMentionText(ctx, input) {
   });
 }
 
-function extractMentionedPersonIds(text, people) {
-  if (!text || !text.includes('@') || !Array.isArray(people) || people.length === 0) return [];
-  const candidates = [];
-  for (const p of people) {
-    const fullName = String(p.name || '').trim();
-    const firstPart = fullName.split(/\s+/)[0]?.replace(/[（(].*$/, '').trim() || '';
-    const shortName = String(p.short || '').trim();
-    if (fullName) candidates.push({ token: fullName, personId: p.id });
-    if (firstPart && firstPart !== fullName) candidates.push({ token: firstPart, personId: p.id });
-    if (shortName && shortName.length >= 2 && shortName !== firstPart) {
-      candidates.push({ token: shortName, personId: p.id });
-    }
-    if (p.id) candidates.push({ token: p.id, personId: p.id });
-  }
-  candidates.sort((a, b) => b.token.length - a.token.length);
-
-  const found = [];
-  const mentionRegex = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)(?:\(([^()\s]+)\))?/g;
-  let m = mentionRegex.exec(text);
-  while (m !== null) {
-    const seg = m[1];
-    const explicitId = m[2] && (/^U-[\w.-]+$/.test(m[2]) || people.some((person) => person.id === m[2])) ? m[2] : '';
-    const matches = explicitId
-      ? candidates.filter((c) => c.personId === explicitId)
-      : candidates.filter((c) => seg === c.token);
-    const longest = matches[0]?.token.length ?? 0;
-    const ids = [...new Set(matches.filter((c) => explicitId || c.token.length === longest).map((c) => c.personId))];
-    // Ambiguous plain names cannot identify a person; selected mentions carry stable IDs.
-    if (ids.length === 1 && !found.includes(ids[0])) found.push(ids[0]);
-    m = mentionRegex.exec(text);
-  }
-  return found;
-}
-
 function addMentionParticipants(item, ids) {
   if (!item || !ids.length) return;
   item.participantIds = [...new Set([...(item.participantIds || []), ...ids.filter(Boolean)])];
   item.mentionParticipantsMigrated = true;
 }
 
-function migrateItemMentionParticipants(data, item) {
-  if (!item || item.mentionParticipantsMigrated) return;
-  const people = data.people || [];
-  const known = new Set(people.map((person) => person.id));
-  const ids = new Set(extractMentionedPersonIds([item.titleMentionText || item.title, item.summary].filter(Boolean).join('\n'), people));
-  for (const activity of item.activities || []) {
-    for (const id of extractMentionedPersonIds(activity.text || '', people)) ids.add(id);
-    for (const id of activity.mentions || []) if (known.has(id)) ids.add(id);
-  }
-  for (const todo of data.mentionTodos || []) {
-    if (todo.targetItemId === item.id && known.has(todo.personId)) ids.add(todo.personId);
-  }
-  addMentionParticipants(item, [...ids]);
-}
-
 function syncCliMentionSource(data, { text, targetItemId }) {
   const item = (data.workItems || []).find((entry) => entry.id === targetItemId);
-  migrateItemMentionParticipants(data, item);
+  if (item) syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
   addMentionParticipants(item, extractMentionedPersonIds(text, data.people || []));
   return { changed: [], deleted: [], item };
 }
@@ -1580,36 +859,8 @@ function addMentionSpans(html, people) {
   });
 }
 
-function reportTextToHtml(text) {
-  const escaped = String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  return escaped ? `<p>${escaped.replace(/\r\n|\r|\n/g, '<br>')}</p>` : '';
-}
-
 function reportVersion(data, report) {
   return crypto.createHash('sha256').update(`${data.workspaceUid || ''}\0${JSON.stringify(report)}`).digest('hex');
-}
-
-function reportProjectAssignment(report) {
-  if (Object.prototype.hasOwnProperty.call(report, 'reportProjectId')) {
-    return { projectId: typeof report.reportProjectId === 'string' ? report.reportProjectId : '', sourceProjectId: '', projectAssignment: 'explicit' };
-  }
-  const candidates = new Set();
-  const projectRefs = report.referenceIds?.projectIds;
-  if (projectRefs !== undefined) {
-    if (!Array.isArray(projectRefs) || projectRefs.some((id) => typeof id !== 'string' || !id.trim())) {
-      return { projectId: '', sourceProjectId: '', projectAssignment: 'unspecified' };
-    }
-    projectRefs.forEach((id) => candidates.add(id.trim()));
-  }
-  if (report.entries !== undefined) {
-    if (!Array.isArray(report.entries) || report.entries.some((entry) => !entry || typeof entry.projectId !== 'string' || !entry.projectId.trim())) {
-      return { projectId: '', sourceProjectId: '', projectAssignment: 'unspecified' };
-    }
-    report.entries.forEach((entry) => candidates.add(entry.projectId.trim()));
-  }
-  const sourceProjectId = candidates.size === 1 ? [...candidates][0] : '';
-  return { projectId: '', sourceProjectId, projectAssignment: sourceProjectId ? 'source' : 'unspecified' };
 }
 
 function reportView(data, report) {
@@ -1633,17 +884,20 @@ function reportView(data, report) {
   };
 }
 
-function openSqliteDb(storePath, { write }) {
+function openSqliteDb(storePath, { write, readOnly = false }) {
   if (!write && !fs.existsSync(storePath)) {
     throw new Error(`未找到 SQLite 数据库: ${storePath}（请先启动 PM Book 或执行写入命令初始化）`);
   }
   if (write) {
     fs.mkdirSync(path.dirname(storePath), { recursive: true });
   }
-  const db = new DatabaseSync(storePath);
+  const isNewDb = !fs.existsSync(storePath) || fs.statSync(storePath).size === 0;
+  const db = new DatabaseSync(storePath, { readOnly: !write && readOnly });
   db.exec('PRAGMA busy_timeout = 5000;');
   const modeRow = db.prepare('PRAGMA journal_mode').get();
-  if (write && String(modeRow?.journal_mode || '').toLowerCase() !== 'wal') {
+  // Do not change journal mode of an existing database before checking its
+  // retirement marker; old workspaces must remain untouched.
+  if (write && isNewDb && String(modeRow?.journal_mode || '').toLowerCase() !== 'wal') {
     const deadline = Date.now() + 5000;
     while (true) {
       try {
@@ -1695,9 +949,7 @@ function readSqliteContext(db, storePath) {
   }
 
   const readRows = (t) =>
-    existingTables.has(t)
-      ? db.prepare(`SELECT payload FROM ${t} ORDER BY sort_order ASC`).all().map((r) => JSON.parse(r.payload))
-      : [];
+    existingTables.has(t) ? readAncillary(db, t) : [];
   let ui = {};
   try {
     const uiRow = db.prepare("SELECT value FROM meta WHERE key = 'ui_state'").get();
@@ -1716,7 +968,7 @@ function readSqliteContext(db, storePath) {
   for (const row of db.prepare("SELECT key, value FROM meta WHERE key LIKE 'seq:%'").all()) {
     idSequences[row.key.slice(4)] = Number(row.value) || 0;
   }
-  const contractsList = readRows('contracts').map(normalizeContractV2);
+  const contractsList = (existingTables.has('contracts') ? readContracts(db) : []).map(normalizeContractV2);
   let maxMod = Number(idSequences.MOD || 0);
   for (const c of contractsList) {
     for (const m of c.modules || []) {
@@ -1742,18 +994,18 @@ function readSqliteContext(db, storePath) {
     data: {
       workspaceUid,
       workspaceUidRotated,
-      projects: readRows('projects'),
-      people: readRows('people'),
-      workItems: readRows('work_items').map(normalizeWorkItemV2),
+      projects: existingTables.has('projects') ? readProjects(db) : [],
+      people: existingTables.has('people') ? readPeople(db) : [],
+      workItems: (existingTables.has('work_items') ? readWorkItems(db) : []).map(normalizeWorkItemV2),
       signals: readRows('signals'),
-      meetings: readRows('meetings'),
-      files: readRows('files'),
+      meetings: existingTables.has('meetings') ? readMeetings(db) : [],
+      files: existingTables.has('files') ? readFiles(db) : [],
       contracts: contractsList,
-      worklogs: readRows('worklogs'),
+      worklogs: existingTables.has('worklogs') ? readWorklogs(db) : [],
       reportSnapshots: readRows('report_snapshots'),
       notifications: readRows('notifications'),
       notes: readRows('notes'),
-      milestones: readRows('milestones'),
+      milestones: existingTables.has('milestones') ? readMilestones(db) : [],
       risks: readRows('risks'),
       mentionTodos: readRows('mention_todos'),
       workspaceConfig,
@@ -1767,14 +1019,70 @@ function readSqliteContext(db, storePath) {
   };
 }
 
-function loadStoreForCommand(storePath, isWriteCmd) {
-  const db = openSqliteDb(storePath, { write: isWriteCmd });
+function readSqliteListContext(db, storePath, query) {
+  const existingTables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
+  );
+  const empty = { kind: 'sqlite', storePath, data: createEmptyData(), db,
+    initialized: false, inTransaction: false, needsInitSeed: false };
+  if (!existingTables.has('meta')) return empty;
+  const initRow = db.prepare("SELECT value FROM meta WHERE key = 'initialized'").get();
+  if (initRow?.value !== '1') return empty;
+
+  const isItems = query.kind === 'items';
+
+  let ui = {};
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'ui_state'").get();
+    if (row?.value) ui = JSON.parse(row.value);
+  } catch { /* match the existing metadata fallback */ }
+  // Access theme first as the full reader does, including for malformed null UI.
+  const theme = ui.theme === 'dark' ? 'dark' : 'light';
+  const uidRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid'").get();
+  const rotatedRow = db.prepare("SELECT value FROM meta WHERE key = 'workspace_uid_rotated'").get();
+  const revRow = db.prepare("SELECT value FROM meta WHERE key = 'revision'").get();
+  return {
+    ...empty,
+    initialized: true,
+    data: {
+      ...empty.data,
+      workspaceUid: typeof uidRow?.value === 'string' ? uidRow.value.trim() : '',
+      workspaceUidRotated: rotatedRow?.value === '1',
+      revision: Number(revRow?.value || '0') || 0,
+      theme,
+      hoursPerDay: typeof ui.hoursPerDay === 'number' && ui.hoursPerDay > 0 ? ui.hoursPerDay : 8,
+      ...(isItems
+        ? { workItems: queryWorkItems(db, query.filters).map(normalizeWorkItemV2) }
+        : { worklogs: queryWorklogs(db, query.filters) }),
+    },
+  };
+}
+
+function assertWritableWorkspace(db, storePath) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'meta'").get()) return;
+  const pending = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
+  if (pending?.value) throw new Error('数据库目录迁移尚未完成，已阻止对目标库写入，请先恢复迁移。');
+  const retired = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
+  if (retired?.value && String(retired.value).trim() &&
+      normalizeComparePath(String(retired.value).trim()) !== normalizeComparePath(storePath)) {
+    throw new Error(`目标数据库已迁移至新位置（${String(retired.value).trim()}），已阻止向旧目录副本写入，请重试命令以读取最新配置。`);
+  }
+}
+
+function loadStoreForCommand(storePath, isWriteCmd, readOnlyList = null, keepReadTransaction = false) {
+  const db = openSqliteDb(storePath, { write: isWriteCmd, readOnly: Boolean(readOnlyList) });
   if (!isWriteCmd) {
     try {
       db.exec('BEGIN');
       try {
-        const ctx = readSqliteContext(db, storePath);
-        db.exec('COMMIT');
+        const ctx = (readOnlyList && readSqliteListContext(db, storePath, readOnlyList)) ||
+          readSqliteContext(db, storePath);
+        if (keepReadTransaction) {
+          ctx.inTransaction = true;
+          ctx.readTransaction = true;
+        } else {
+          db.exec('COMMIT');
+        }
         return ctx;
       } catch (err) {
         try { db.exec('ROLLBACK'); } catch { /* ignore secondary rollback error */ }
@@ -1786,22 +1094,8 @@ function loadStoreForCommand(storePath, isWriteCmd) {
     }
   }
 
-  // Write commands: acquire BEGIN IMMEDIATE BEFORE reading rows or seq:* from SQLite
   try {
-    db.exec('BEGIN IMMEDIATE');
-    db.exec(SCHEMA_DDL);
-    const pending = db.prepare("SELECT value FROM meta WHERE key = 'migration_pending'").get();
-    if (pending?.value) throw new Error('数据库目录迁移尚未完成，已阻止对目标库写入，请先恢复迁移。');
-    const migRow = db.prepare("SELECT value FROM meta WHERE key = 'migrated_to_db_path'").get();
-    if (
-      migRow?.value &&
-      String(migRow.value).trim() &&
-      normalizeComparePath(String(migRow.value).trim()) !== normalizeComparePath(storePath)
-    ) {
-      throw new Error(
-        `目标数据库已迁移至新位置（${String(migRow.value).trim()}），已阻止向旧目录副本写入，请重试命令以读取最新配置。`
-      );
-    }
+    beginWriteWithSchemaBackup(db, storePath, assertWritableWorkspace);
     const ctx = readSqliteContext(db, storePath);
     ctx.inTransaction = true;
     ctx.needsInitSeed = !ctx.initialized;
@@ -1814,136 +1108,32 @@ function loadStoreForCommand(storePath, isWriteCmd) {
 }
 
 const SQLITE_TABLE_WRITERS = {
-  projects: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO projects(id, code, name, archived, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            code = excluded.code,
-            name = excluded.name,
-            archived = excluded.archived,
-            payload = excluded.payload`,
-    params: (p, sortOrder) => [p.id, p.code || '', p.name || '', p.archived ? 1 : 0, sortOrder, JSON.stringify(p)],
-  },
-  people: {
-    defaultPosition: 'append',
-    sql: `INSERT INTO people(id, name, sort_order, payload)
-          VALUES(?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            payload = excluded.payload`,
-    params: (p, sortOrder) => [p.id, p.name || '', sortOrder, JSON.stringify(p)],
-  },
-  work_items: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO work_items(id, project_id, status, owner_id, last_moved_at, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            status = excluded.status,
-            owner_id = excluded.owner_id,
-            last_moved_at = excluded.last_moved_at,
-            payload = excluded.payload`,
-    params: (w, sortOrder) => [w.id, w.projectId || '', w.status || '未开始', w.ownerId || '', w.lastMovedAt || '', sortOrder, JSON.stringify(w)],
-  },
-  worklogs: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO worklogs(id, date, person_id, project_id, item_id, hours, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            date = excluded.date,
-            person_id = excluded.person_id,
-            project_id = excluded.project_id,
-            item_id = excluded.item_id,
-            hours = excluded.hours,
-            payload = excluded.payload`,
-    params: (wl, sortOrder) => {
-      const h = wl.hours === null || wl.hours === undefined || wl.hours === '' ? null : Number(wl.hours);
-      return [wl.id, wl.date || '', wl.personId || 'U-ME', wl.projectId || '', wl.itemId || '', Number.isFinite(h) ? h : null, sortOrder, JSON.stringify(wl)];
-    },
-  },
-  files: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO files(id, project_id, folder, relative_path, status, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id, folder = excluded.folder,
-            relative_path = excluded.relative_path, status = excluded.status, payload = excluded.payload`,
-    params: (file, sortOrder) => [file.id, file.projectId || '', file.folder || '', file.relativePath || '', file.status || 'ok', sortOrder, JSON.stringify(file)],
-  },
-  milestones: {
-    defaultPosition: 'append',
-    sql: `INSERT INTO milestones(id, project_id, target_date, status, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            target_date = excluded.target_date,
-            status = excluded.status,
-            payload = excluded.payload`,
-    params: (ms, sortOrder) => [ms.id, ms.projectId || '', ms.targetDate || '', ms.status || '未开始', sortOrder, JSON.stringify(ms)],
-  },
-  risks: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO risks(id, project_id, level, status, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            level = excluded.level,
-            status = excluded.status,
-            payload = excluded.payload`,
-    params: (r, sortOrder) => [r.id, r.projectId || '', r.level || '中', r.status || '开放', sortOrder, JSON.stringify(r)],
-  },
-  notes: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO notes(id, project_id, pinned, updated_at, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            pinned = excluded.pinned,
-            updated_at = excluded.updated_at,
-            payload = excluded.payload`,
-    params: (nt, sortOrder) => [nt.id, nt.projectId || '', nt.pinned ? 1 : 0, nt.updatedAt || '', sortOrder, JSON.stringify(nt)],
-  },
-  report_snapshots: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO report_snapshots(id, period, sort_order, payload)
-          VALUES(?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET period = excluded.period, payload = excluded.payload`,
-    params: (report, sortOrder) => [report.id, report.period || '', sortOrder, JSON.stringify(report)],
-  },
-  meetings: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO meetings(id, project_id, sort_order, payload)
-          VALUES(?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            payload = excluded.payload`,
-    params: (m, sortOrder) => [m.id, m.projectId || '', sortOrder, JSON.stringify(m)],
-  },
-  contracts: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO contracts(id, project_id, direction, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            project_id = excluded.project_id,
-            direction = excluded.direction,
-            payload = excluded.payload`,
-    params: (c, sortOrder) => [c.id, c.projectId || '', c.direction || 'receivable', sortOrder, JSON.stringify(c)],
-  },
-  mention_todos: {
-    defaultPosition: 'prepend',
-    sql: `INSERT INTO mention_todos(id, person_id, project_id, status, sort_order, payload)
-          VALUES(?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            person_id = excluded.person_id,
-            project_id = excluded.project_id,
-            status = excluded.status,
-            payload = excluded.payload`,
-    params: (t, sortOrder) => [t.id, t.personId || '', t.projectId || '', t.status || 'pending', sortOrder, JSON.stringify(t)],
-  },
+  projects: { defaultPosition: 'prepend' },
+  people: { defaultPosition: 'append' },
+  work_items: { defaultPosition: 'prepend' },
+  worklogs: { defaultPosition: 'prepend' },
+  files: { defaultPosition: 'prepend' },
+  milestones: { defaultPosition: 'append' },
+  risks: { defaultPosition: 'prepend' },
+  notes: { defaultPosition: 'prepend' },
+  report_snapshots: { defaultPosition: 'prepend' },
+  meetings: { defaultPosition: 'prepend' },
+  contracts: { defaultPosition: 'prepend' },
+  mention_todos: { defaultPosition: 'prepend' },
 };
 
-function commitSqliteMutation(ctx, tableWrites = {}) {
+const FTS_INDEXED_TABLES = new Set([
+  'work_items',
+  'meetings',
+  'notes',
+  'signals',
+  'contracts',
+  'files',
+  'milestones',
+  'risks',
+]);
+
+function commitSqliteMutation(ctx, tableWrites = {}, resultBeforeCommit) {
   const { db, data, storePath } = ctx;
   if (ctx.pendingTemporaryPeople?.length) {
     const { people: explicitPeople, ...otherWrites } = tableWrites;
@@ -1976,10 +1166,8 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
     }
     if (ctx.needsInitSeed) {
       const defaults = createEmptyData();
-      const peopleWriter = SQLITE_TABLE_WRITERS.people;
-      const peopleStmt = db.prepare(peopleWriter.sql);
       defaults.people.forEach((p, idx) => {
-        peopleStmt.run(...peopleWriter.params(p, idx));
+        upsertPerson(db, p, idx);
       });
       if (data.workspaceConfig && typeof data.workspaceConfig === 'object') {
         setMeta.run('workspace_config', JSON.stringify(data.workspaceConfig));
@@ -2000,10 +1188,21 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
       const bounds = db.prepare(`SELECT MIN(sort_order) AS minOrder, MAX(sort_order) AS maxOrder FROM ${table}`).get();
       let nextMin = typeof bounds?.minOrder === 'number' ? bounds.minOrder - 1 : 0;
       let nextMax = typeof bounds?.maxOrder === 'number' ? bounds.maxOrder + 1 : 0;
-      const stmt = db.prepare(writer.sql);
       for (const row of rows) {
         const sortOrder = writer.defaultPosition === 'append' ? nextMax++ : nextMin--;
-        stmt.run(...writer.params(row, sortOrder));
+        if (table === 'people') upsertPerson(db, row, sortOrder);
+        else if (table === 'projects') upsertProject(db, row, sortOrder);
+        else if (table === 'work_items') upsertWorkItem(db, row, sortOrder);
+        else if (table === 'worklogs') {
+          assertWorklogChangeInTransaction(db, row, { deletedItemIds: tableWrites.deletes?.work_items || [] });
+          upsertWorklog(db, row, sortOrder);
+        }
+        else if (table === 'meetings') upsertMeeting(db, row, sortOrder);
+        else if (table === 'files') upsertFile(db, row, sortOrder);
+        else if (table === 'milestones') upsertMilestone(db, row, sortOrder);
+        else if (table === 'contracts') upsertContract(db, row, sortOrder);
+        else if (Object.hasOwn(ancillaryCreateDDL, table)) upsertAncillary(db, table, row, sortOrder);
+        else throw new Error(`不支持的局部表写入: ${table}`);
       }
     }
 
@@ -2012,7 +1211,18 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
         if (!SQLITE_TABLE_WRITERS[table] || !Array.isArray(ids) || ids.length === 0) continue;
         const delStmt = db.prepare(`DELETE FROM ${table} WHERE id = ?`);
         for (const id of ids) {
-          if (typeof id === 'string' && id) delStmt.run(id);
+          if (typeof id === 'string' && id) {
+            if (table === 'projects') deleteProject(db, id);
+            else if (table === 'people') deletePerson(db, id);
+            else if (table === 'worklogs') deleteWorklog(db, id);
+            else if (table === 'work_items') deleteWorkItem(db, id);
+            else if (table === 'meetings') deleteMeeting(db, id);
+            else if (table === 'files') deleteFileReference(db, id);
+            else if (table === 'milestones') deleteMilestone(db, id);
+            else if (Object.hasOwn(ancillaryCreateDDL, table)) deleteAncillary(db, table, id);
+            else if (table === 'contracts') deleteContract(db, id);
+            else delStmt.run(id);
+          }
         }
       }
     }
@@ -2049,16 +1259,27 @@ function commitSqliteMutation(ctx, tableWrites = {}) {
     } else {
       data.workspaceUid = String(wsUidRow.value).trim();
     }
+    const ftsChanges = {};
+    for (const table of FTS_INDEXED_TABLES) {
+      const changed = Array.isArray(tableWrites[table]) ? tableWrites[table].map((row) => row.id) : [];
+      const deleted = Array.isArray(tableWrites.deletes?.[table]) ? tableWrites.deletes[table] : [];
+      if (changed.length || deleted.length) ftsChanges[table] = [...changed, ...deleted];
+    }
+    if (Object.keys(ftsChanges).length) syncWorkspaceFts(db, ftsChanges);
     setMeta.run('updated_at', new Date().toISOString());
     const revRow = db.prepare("SELECT value FROM meta WHERE key = 'revision'").get();
     const nextRevision = (Number(revRow?.value || '0') || 0) + 1;
     setMeta.run('revision', String(nextRevision));
+    // Read any versioned return value while the same write transaction still
+    // owns its SQLite snapshot. After COMMIT another client may write again.
+    const result = resultBeforeCommit?.(db, data);
     db.exec('COMMIT');
     ctx.inTransaction = false;
     ctx.initialized = true;
     ctx.needsInitSeed = false;
     ctx.pendingTemporaryPeople = [];
     data.revision = nextRevision;
+    return result;
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch { /* ignore secondary rollback error */ }
     ctx.inTransaction = false;
@@ -2113,6 +1334,8 @@ function parseArgs(argv) {
     to: null,
     item: '',
     meeting: '',
+    meetings: null,
+    items: null,
     occurrence: '',
     frequency: '',
     until: '',
@@ -2177,6 +1400,8 @@ function parseArgs(argv) {
     '--to',
     '--item',
     '--meeting',
+    '--meetings',
+    '--items',
     '--occurrence',
     '--frequency',
     '--until',
@@ -2255,6 +1480,16 @@ function parseArgs(argv) {
   return { positional, flags, provided };
 }
 
+function parseNoteLinkIds(value, records, flagName) {
+  const text = String(value ?? '').trim();
+  if (!text || text === 'none') return [];
+  const ids = [...new Set(text.split(/[,，\s]+/).filter(Boolean))];
+  const known = new Set((records || []).map((record) => record.id));
+  const missing = ids.filter((id) => !known.has(id));
+  if (missing.length) throw new Error(`${flagName} 关联对象不存在: ${missing.join(', ')}`);
+  return ids;
+}
+
 function assertOneOf(val, allowed, flagName) {
   if (!allowed.includes(val)) {
     throw new Error(`无效参数 ${flagName}: ${val}（须为 ${allowed.join('|')}）`);
@@ -2298,13 +1533,8 @@ function resolveContractModulePatch(data, flags, provided, existing = {}) {
     if (!rawM || rawM === 'none') {
       contractModuleId = '';
     } else {
-      const hit = findContractAndModule(contracts, contractId, rawM);
-      if (!hit.module || !hit.contract) {
-        throw new Error(`合同功能模块不存在: ${rawM}`);
-      }
-      if (provided.has('contract') && contractId && hit.contract.id !== contractId) {
-        throw new Error(`功能模块 ${rawM} 不属于合同 ${contractId}`);
-      }
+      const hit = resolveWorklogContractSelection(contracts, contractId, rawM, provided.has('contract'));
+      if (!hit.ok) throw new Error(describeWorklogContractSelectionError(hit.code, contractId, rawM));
       matchedContract = hit.contract;
       matchedModule = hit.module;
       contractId = hit.contract.id;
@@ -2334,8 +1564,7 @@ function assertWorkItemDateSpan(startDate, endDate) {
 }
 
 function normalizeHoursInput(hoursVal) {
-  if (hoursVal === null) return null;
-  if (!Number.isFinite(hoursVal) || hoursVal <= 0 || hoursVal > 24) {
+  if (!isValidWorklogHours(hoursVal)) {
     throw new Error('--hours 须大于 0 且不超过 24，或填写 null');
   }
   return hoursVal;
@@ -2345,17 +1574,7 @@ function recalcProjectUsedDays(data, projectId, hpd) {
   if (!projectId) return null;
   const proj = data.projects.find((p) => p.id === projectId);
   if (!proj) return null;
-  const sumH = data.worklogs
-    .filter(
-      (x) =>
-        x.projectId === projectId &&
-        x.entryType !== 'planned' &&
-        x.entryType !== 'prefill' &&
-        typeof x.hours === 'number' &&
-        Number.isFinite(x.hours)
-    )
-    .reduce((s, x) => s + x.hours, 0);
-  proj.usedDays = Number((sumH / hpd).toFixed(2));
+  proj.usedDays = hoursToPersonDays(sumActualProjectHours(data.worklogs, projectId), hpd);
   return proj;
 }
 
@@ -2412,24 +1631,24 @@ function printHelp() {
                                                查询历史个人 @待办 清单
   milestones list [--project P-001] [--json]   查询里程碑与阶段节点
   risks list [--project P-001] [--json]        查询风险、问题与决策台账 (RAID)
-  notes list [--project P-001] [--json]        查询自由笔记列表
+  notes list [--project P-001] [--meeting MTG-001] [--item WI-001] [--json]  查询自由笔记
   reports list [--project P-001] [--kind daily|weekly|monthly|other] [--json]  查询报告和版本
   reports get --id <报告ID> [--json]            读取正文、版本及原始来源
   meetings list [--project P-001] [--json]     查询会议及未关闭遗留数
   worklogs list [--from DATE] [--to DATE] [--json] 查询工作记录
   resources inventory [--project P-001] [--json]   盘点本地资料与失联引用
   reports preview [--json]                     生成本周带来源引用的周报草稿
-  search <keyword> [--json]                    跨 9 大业务域全局全文检索
-  analytics summary [--range day|week|month|year|all] [--person U-ME] [--json]
-                                               汇总工时、人天、加班(>8h)、合同内外及功能模块归集
+  search <keyword> [--project P-001] [--json]  跨业务域全局全文检索 (FTS5)
+  analytics summary [--project P-001] [--range day|week|month|year|all] [--person U-ME] [--json]
+                                               汇总工时、人天、加班(>8h)、合同内外、工时类别及功能模块归集
 
 写入与改写命令 (桌面端关闭或打开时均可直接写入同一 SQLite 数据库，行级事务 + revision 递增):
   projects create --name <名称> [--client <甲方>] [--root <本地目录>] [--json]
   people create --name <姓名> [--dept <部门>] [--json]
-  items create --title <标题> [--project P-001] [--type 需求|任务|专项|问题|风险|行动项] [--parent WI-001] [--due YYYY-MM-DD] [--contract CT-001] [--module MOD-001] [--scope in|out] [--risk] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items create --title <标题> [--project P-001] [--type 需求|任务] [--parent WI-001] [--due YYYY-MM-DD] [--contract CT-001] [--module MOD-001] [--scope in|out] [--risk] [--priority 高|中|低] [--owner U-ME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
   items create --title <标题> --frequency weekly|monthly --start YYYY-MM-DD [--until YYYY-MM-DD] [--calendar true|false] [--parent WI-001] [--project P-001] [--json]  新建周期任务
                                                标题/描述中的 @人员 会加入任务参与人
-  items update --id <WI-001> [--title <新标题>] [--summary <新需求描述>] [--type <类型>] [--parent WI-001|none] [--due YYYY-MM-DD|none] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--risk true|false] [--priority 高|中|低] [--status <状态>] [--owner U-XX] [--project P-XXX] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
+  items update --id <WI-001> [--title <新标题>] [--summary <新需求描述>] [--type <类型>] [--parent WI-001|none] [--due YYYY-MM-DD|none] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--risk true|false] [--priority 高|中|低] [--status <状态>] [--reason <终止原因>] [--owner U-XX] [--project P-XXX] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--json]
   items update --id <WI-001> [--pinned true|false] [--frequency weekly|monthly] [--start YYYY-MM-DD] [--until YYYY-MM-DD|none] [--calendar true|false]  修改置顶或周期规则
   items complete --id <WI-001> --occurrence YYYY-MM-DD [--completed-at <完成时间>] [--note <说明>] [--json]  记录周期任务某一期完成事实
   items convert --id <WI-001> --to <需求|任务> [--json]
@@ -2443,11 +1662,12 @@ function printHelp() {
   milestones update --id <MS-001> [--contract CT-001|none] [--module MOD-001|none] [--title ...] [--status 未开始|进行中|已完成|已延期] [--date YYYY-MM-DD] [--phase ...] [--deliverables ...] [--note ...] [--json]
   risks create --project <P-001> --title <标题> [--kind 风险|问题|决策] [--level 高|中|低] [--probability 高|中|低] [--mitigation <应对措施>] [--owner U-ME] [--item WI-001] [--due YYYY-MM-DD] [--json]
   risks update --id <RSK-001> [--title ...] [--status 开放|应对中|已缓解|已关闭] [--level 高|中|低] [--probability 高|中|低] [--mitigation ...] [--json]
-  notes create --title <标题> [--project P-001] [--content <文本>] [--tags <标签1,标签2>] [--json]
+  notes create --title <标题> [--project P-001] [--content <文本>] [--tags <标签1,标签2>] [--meetings <ID,ID>] [--items <ID,ID>] [--json]
+  notes update --id <笔记ID> [--meetings <ID,ID|none>] [--items <ID,ID|none>] [--json]  修改关联
   reports create --title <标题> [--kind daily|weekly|monthly|other] [--project P-001] [--content <文本>|--content-file <路径>] [--json]
   reports update --id <报告ID> --if-version <版本> [--title <标题>] [--kind daily|weekly|monthly|other] [--project P-001|none] [--content <文本>|--content-file <路径>] [--tags <标签1,标签2>] [--json]
-  worklogs add --note <内容> (--item WI-001 | --meeting MTG-001) [--occurrence YYYY-MM-DD] [--project P-001] [--contract CT-001] [--module MOD-001] [--scope in|out] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
-  worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out] [--json]
+  worklogs add --note <内容> (--item WI-001 | --meeting MTG-001) [--occurrence YYYY-MM-DD] [--project P-001] [--contract CT-001] [--module MOD-001] [--scope in|out|auto] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
+  worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out|auto] [--json]
   worklogs delete --id <WL-001> [--json]
   meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--summary <会议摘要>] [--note <纪要>] [--json]
   meetings update --id <MTG-001> [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--summary <会议摘要>] [--note <纪要>] [--json]
@@ -2464,9 +1684,8 @@ function printHelp() {
 
 环境变量与默认库解析顺序:
   PMBOOK_DATA / PMBOOK_DB                      未传 --data 时优先读取环境变量指定的数据库路径；
-  PMBOOK_HOME / ~/.pmbook                      优先读取 ~/.pmbook/config.json（兼容 settings.json）中的 dbDir；
-                                               其次打开 ~/.pmbook/pmbook.db；
-                                               若新库尚不存在则检测旧版 AppData 库并先 VACUUM INTO 备份再迁移至 ~/.pmbook/pmbook.db`);
+  PMBOOK_HOME / ~/.pmbook                      优先读取数据目录中 config.json（兼容 settings.json）里的 dbDir；
+                                               未配置时使用该数据目录下的 pmbook.db`);
 }
 
 function output(payload, flags, textPrinter) {
@@ -2504,6 +1723,7 @@ function main() {
     'risks create',
     'risks update',
     'notes create',
+    'notes update',
     'reports create',
     'reports update',
     'worklogs add',
@@ -2512,7 +1732,9 @@ function main() {
     'meetings create',
     'meetings update',
   ]);
-  const target = resolveTargetStore(flags.data);
+  const readOnlyList = cmd === 'worklogs list' ? { kind: 'worklogs', filters: flags }
+    : cmd === 'items list' ? { kind: 'items', filters: flags } : null;
+  const target = resolveTargetStore(flags.data, { readOnly: Boolean(readOnlyList) });
   assertSqliteTarget(target.dbPath);
   if (target.warning) {
     console.error(target.warning);
@@ -2525,7 +1747,6 @@ function main() {
       exists: target.exists,
       unavailable: Boolean(target.unavailable),
       ambiguous: Boolean(target.ambiguous),
-      ...(target.needsLegacyMigration ? { needsLegacyMigration: true, legacyDbPath: target.legacyDbPath } : {}),
       candidates: target.candidates || [],
     };
     output(payload, flags, (info) => {
@@ -2534,13 +1755,6 @@ function main() {
       console.log(`- 文件存在: ${info.exists ? '是' : '否'}`);
       if (info.unavailable) {
         console.log(`- 状态异常: 自定义目录当前不可访问（已阻止静默回退到旧默认库）`);
-      }
-      if (info.needsLegacyMigration && info.legacyDbPath) {
-        console.log(`- 待迁移旧库: ${info.legacyDbPath}（首次打开或写入时将自动备份并迁移至统一目录）`);
-      }
-      if (info.ambiguous && info.candidates.length > 1) {
-        console.log(`- 存在多库歧义（写命令需显式 --data 或 PMBOOK_DATA）:`);
-        info.candidates.forEach((c) => console.log(`  * ${c.appName}: ${c.dbPath}${c.unavailable ? ' [目录不可用]' : ''}`));
       }
     });
     return;
@@ -2555,18 +1769,11 @@ function main() {
       `检测到 ${target.source} ${reason}。为防止误新建空库或回退旧默认库已中止，请检查外部磁盘挂载状态、恢复数据库文件，或通过 --data 明确指定数据库路径。`
     );
   }
-  if (isWriteCmd && target.ambiguous) {
-    const list = (target.candidates || []).map((c) => `  - ${c.appName}: ${c.dbPath}`).join('\n');
-    throw new Error(
-      `检测到多个活动数据库（如正式版与开发版分别配置了不同目录），为防止写错库已拒绝自动猜测：\n${list}\n请使用 --data <数据库路径>、设置环境变量 PMBOOK_DATA 明确指定目标库，或先在桌面端「系统配置」中选定并导入旧库。`
-    );
-  }
-  if (target.needsLegacyMigration && target.legacyDbPath && target.pmbookHome) {
-    migrateLegacyToPmbookHomeIfNeeded(target.pmbookHome, target.legacyDbPath);
-  } else if (isWriteCmd && target.pmbookHome && target.source === 'pmbook-home-default') {
+  if (isWriteCmd && target.pmbookHome && target.source === 'pmbook-home-default') {
     ensurePmbookHomeDirs(target.pmbookHome);
   }
-  const ctx = loadStoreForCommand(target.dbPath, isWriteCmd);
+  const dataPath = target.dbPath;
+  const ctx = loadStoreForCommand(dataPath, isWriteCmd, readOnlyList, cmd === 'analytics summary' || cmd === 'search');
   const { data } = ctx;
   const today = todayLocalStr();
   const week = getWeekRange(today);
@@ -2625,7 +1832,7 @@ function main() {
       commitSqliteMutation(ctx, { projects: [proj], sequences: ['P'] });
       output({ ok: true, project: proj }, flags, () => console.log(`已创建项目 ${proj.id} · ${proj.name}`));
     } else if (cmd === 'people list') {
-      const sharedPeople = data.people.filter((person) => !person.temporary && (flags.all || (!person.archived && !person.external)));
+      const sharedPeople = selectPeople(data.people, flags.all ? { status: 'all', includeExternal: true } : undefined);
       output(sharedPeople, flags, (rows) => {
         console.log(`共享人员池（共 ${rows.length} 人）`);
         rows.forEach((p) => console.log(`- ${p.id} ${p.name} (${p.dept || '未分组'} · ${p.title || ''})`));
@@ -2686,6 +1893,7 @@ function main() {
       const worklogs = assertOneOf(flags.worklogs, ['keep', 'delete'], '--worklogs');
       if (!parseBooleanFlag(flags.confirm, '--confirm')) throw new Error('未确认删除');
       const oldTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
+      const oldNoteLinks = new Map((data.notes || []).map((entry) => [entry.id, JSON.stringify(entry.linkedItemIds || [])]));
       const result = deleteWorkItemFromWorkspace(data, flags.id, {
         deleteChildren: children === 'delete', deleteWorklogs: worklogs === 'delete',
       });
@@ -2693,7 +1901,7 @@ function main() {
       const remainingTodoIds = new Set(data.mentionTodos.map((entry) => entry.id));
       commitSqliteMutation(ctx, {
         projects: data.projects, work_items: data.workItems, worklogs: data.worklogs, files: data.files,
-        contracts: data.contracts, meetings: data.meetings, risks: data.risks, mention_todos: data.mentionTodos,
+        contracts: data.contracts, meetings: data.meetings, notes: (data.notes || []).filter((entry) => oldNoteLinks.get(entry.id) !== JSON.stringify(entry.linkedItemIds || [])), risks: data.risks, mention_todos: data.mentionTodos,
         deletes: { work_items: result.deletedItemIds, worklogs: result.deletedWorklogIds,
           mention_todos: [...oldTodoIds].filter((id) => !remainingTodoIds.has(id)) },
         sequences: [],
@@ -2711,55 +1919,6 @@ function main() {
       });
     } else if (cmd === 'items stale') {
       const wlById = new Map((data.worklogs || []).map((wl) => [wl.id, wl]));
-      const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-      const isPlanned = (wl) => wl?.entryType === 'planned' || wl?.entryType === 'prefill';
-      const effectiveLastMoved = (w) => {
-        const stored = typeof w.lastMovedAt === 'string' && ymdRe.test(w.lastMovedAt.trim()) ? w.lastMovedAt.trim() : '';
-        const matureWlDates = [];
-        for (const a of w.activities || []) {
-          if (!a?.worklogId || isPlanned(wlById.get(a.worklogId))) continue;
-          if (typeof a.date === 'string' && ymdRe.test(a.date.trim()) && a.date.trim() <= today) {
-            matureWlDates.push(a.date.trim());
-          }
-        }
-        if (!stored) {
-          if (matureWlDates.length === 0) return '';
-          matureWlDates.sort();
-          return matureWlDates[matureWlDates.length - 1];
-        }
-        if (stored <= today) {
-          const onlyPlanned =
-            (w.activities || []).some(
-              (a) => a?.worklogId && typeof a.date === 'string' && a.date.trim() === stored && isPlanned(wlById.get(a.worklogId))
-            ) &&
-            !matureWlDates.some((d) => d >= stored) &&
-            !(typeof w.nonWorklogMovedAt === 'string' && w.nonWorklogMovedAt >= stored) &&
-            !(typeof w.statusUpdatedAt === 'string' && w.statusUpdatedAt >= stored) &&
-            !(typeof w.completedAt === 'string' && w.completedAt >= stored);
-          if (!onlyPlanned) {
-            const c = [stored, ...matureWlDates];
-            c.sort();
-            return c[c.length - 1];
-          }
-        }
-        const cands = [];
-        const push = (val) => {
-          if (typeof val !== 'string') return;
-          const d = val.trim();
-          if (ymdRe.test(d) && d <= today) cands.push(d);
-        };
-        for (const a of w.activities || []) {
-          if (a?.worklogId && isPlanned(wlById.get(a.worklogId))) continue;
-          push(a?.date);
-        }
-        for (const asg of w.assignments || []) push(asg?.updatedAt);
-        push(w.statusUpdatedAt);
-        push(w.completedAt);
-        push(w.nonWorklogMovedAt);
-        if (cands.length === 0) return '';
-        cands.sort();
-        return cands[cands.length - 1];
-      };
       const list = data.workItems
         .filter((w) => !w.recurrence && w.status !== '已完成' && w.status !== '已终止')
         .map((w) => ({
@@ -2767,7 +1926,7 @@ function main() {
           projectId: w.projectId,
           status: w.status,
           ownerId: w.ownerId,
-          staleDays: daysBetween(effectiveLastMoved(w), today),
+          staleDays: getEffectiveStaleDays(w, today, wlById),
           title: w.title,
         }))
         .filter((w) => w.staleDays !== null && w.staleDays >= flags.days)
@@ -2784,7 +1943,7 @@ function main() {
       const isRecurring = provided.has('frequency');
       if (isRecurring) {
         assertOneOf(flags.frequency, ['weekly', 'monthly'], '--frequency');
-        if (typeInfo.type !== '任务' || typeInfo.legacyType) throw new Error('周期任务的类型须为任务');
+        if (typeInfo !== '任务') throw new Error('周期任务的类型须为任务');
         if (provided.has('status') || provided.has('due') || provided.has('end')) throw new Error('周期任务使用周期规则，不设置普通状态、截止或排期结束日期');
         if (!provided.has('start')) throw new Error('周期任务须提供 --start 首次日期');
       } else if (provided.has('until') || provided.has('calendar')) {
@@ -2845,7 +2004,7 @@ function main() {
       const effectiveContractScope = provided.has('scope')
         ? cmPatch.contractScope
         : undefined;
-      const riskFlag = provided.has('risk') ? parseBooleanFlag(flags.risk, '--risk') : Boolean(typeInfo.riskFlag);
+      const riskFlag = provided.has('risk') ? parseBooleanFlag(flags.risk, '--risk') : false;
 
       const linkedContractProjId = cmPatch.contractId
         ? ((data.contracts || []).find((c) => c.id === cmPatch.contractId)?.projectId || '')
@@ -2860,10 +2019,9 @@ function main() {
         id,
         projectId: resolvedProjectId,
         relatedProjectIds: [],
-        type: typeInfo.type,
+        type: typeInfo,
         ...(pinned ? { pinned: true } : {}),
         ...(isRecurring ? { recurrence: { frequency: flags.frequency, startDate, ...(recurrenceUntil ? { until: recurrenceUntil } : {}), showOnCalendar: calendar }, recurringCompletions: [] } : {}),
-        ...(typeInfo.legacyType ? { legacyType: typeInfo.legacyType } : {}),
         parentId,
         title: cleanTitle,
         ...(cleanTitle !== rawTitle ? { titleMentionText: rawTitle } : {}),
@@ -2909,7 +2067,7 @@ function main() {
       if (!flags.id || !String(flags.text || '').trim()) throw new Error('请提供 --id <WI-xxx> --text <进展内容>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
-      migrateItemMentionParticipants(data, item);
+      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
       if (!Array.isArray(item.activities)) item.activities = [];
       const progressText = flags.text.trim();
       const mentionedPersonIds = extractMentionedPersonIds(progressText, data.people);
@@ -2938,33 +2096,10 @@ function main() {
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       if (item.recurrence) throw new Error('周期任务没有普通流程状态，请使用 items complete 记录某期完成');
-      migrateItemMentionParticipants(data, item);
+      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
       if (flags.status === '已终止' && !String(flags.reason || '').trim()) throw new Error('终止事项必须提供 --reason <终止原因>');
-      const prev = item.status;
-      item.status = flags.status;
-      if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
-      if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
-      if (prev !== flags.status) {
-        item.statusUpdatedAt = today;
-      }
-      if (flags.status === '已完成') {
-        if (prev !== '已完成') {
-          item.completedAt = today;
-        }
-      } else if (prev === '已完成') {
-        delete item.completedAt;
-      }
-      if (flags.status === '已终止') {
-        item.terminationReason = flags.reason.trim();
-        item.nextFollowUpAt = '';
-      }
-      if (!Array.isArray(item.activities)) item.activities = [];
-      item.activities.unshift({
-        id: createActivityId(),
-        date: today,
-        actor,
-        kind: flags.status === '已终止' ? 'terminated' : 'status',
-        text: flags.status === '已终止' ? `标记「已终止」：${item.terminationReason}` : `状态由「${prev}」变更为「${flags.status}」。`,
+      applyWorkItemStatusTransition(item, {
+        status: flags.status, date: today, actor, reason: flags.reason, activityId: createActivityId(),
       });
       if (!item.createdBy) item.createdBy = actor;
       item.updatedBy = actor;
@@ -2997,24 +2132,24 @@ function main() {
       if (!flags.id) throw new Error('请提供 --id <WI-xxx>');
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
-      migrateItemMentionParticipants(data, item);
+      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
 
       if (!item.recurrence && (provided.has('frequency') || provided.has('until') || provided.has('calendar'))) throw new Error('普通需求和任务不能通过修改规则转换成周期任务');
       if (item.recurrence && (provided.has('status') || provided.has('due') || provided.has('end'))) throw new Error('周期任务使用周期规则，不设置普通状态、截止或排期结束日期');
 
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
       const typeInfo = provided.has('type') ? normalizeWorkItemTypeInput(flags.type) : null;
-      if (item.recurrence && typeInfo && (typeInfo.type !== '任务' || typeInfo.legacyType)) throw new Error('周期任务不能转换为其他类型');
-      if (typeInfo && item.type === '需求' && typeInfo.type === '任务') {
+      if (item.recurrence && typeInfo && typeInfo !== '任务') throw new Error('周期任务不能转换为其他类型');
+      if (typeInfo && item.type === '需求' && typeInfo === '任务') {
         const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
         if (childCount > 0) {
           throw new Error(`事项 ${item.id} 存在 ${childCount} 个下级子项，不能转换为「任务」（请先解除下级子项关联）`);
         }
       }
-      if (provided.has('priority')) assertOneOf(flags.priority, VALID_LEVELS, '--priority');
+      if (provided.has('priority') && !isPriorityLevel(flags.priority)) assertOneOf(flags.priority, VALID_LEVELS, '--priority');
       if (provided.has('status')) {
         assertOneOf(flags.status, VALID_WORK_ITEM_STATUSES, '--status');
-        if (flags.status === '已终止' && !String(flags.reason || item.terminationReason || '').trim()) {
+        if (flags.status === '已终止' && !String(flags.reason || '').trim()) {
           throw new Error('终止事项必须提供 --reason <终止原因>');
         }
       }
@@ -3073,10 +2208,7 @@ function main() {
         changed.push('需求描述');
       }
       if (typeInfo) {
-        item.type = typeInfo.type;
-        if (typeInfo.legacyType) item.legacyType = typeInfo.legacyType;
-        else delete item.legacyType;
-        if (typeInfo.riskFlag && !provided.has('risk')) item.riskFlag = true;
+        item.type = typeInfo;
         changed.push('类型');
       }
       if (provided.has('parent')) {
@@ -3144,22 +2276,9 @@ function main() {
         changed.push('优先级');
       }
       if (provided.has('status')) {
-        const prevSt = item.status;
-        item.status = flags.status;
-        if (prevSt !== flags.status) {
-          item.statusUpdatedAt = today;
-        }
-        if (flags.status === '已完成') {
-          if (prevSt !== '已完成') {
-            item.completedAt = today;
-          }
-        } else if (prevSt === '已完成') {
-          delete item.completedAt;
-        }
-        if (flags.status === '已终止') {
-          item.terminationReason = String(flags.reason || item.terminationReason).trim();
-          item.nextFollowUpAt = '';
-        }
+        applyWorkItemStatusTransition(item, {
+          status: flags.status, date: today, actor, reason: flags.reason, activityId: createActivityId(),
+        });
         changed.push('状态');
       }
       if (provided.has('owner')) {
@@ -3186,26 +2305,29 @@ function main() {
       }
       const onlyPin = changed.length === 1 && provided.has('pinned');
       if (!onlyPin) {
-        if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
-        if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
-        if (!Array.isArray(item.activities)) item.activities = [];
-        item.activities.unshift({
-          id: createActivityId(),
-          date: today,
-          actor,
-          kind: provided.has('status') && item.status === '已终止' ? 'terminated' : 'progress',
-          text:
-            provided.has('status') && item.status === '已终止'
-              ? `标记「已终止」：${item.terminationReason}`
-              : `通过 pmbook CLI 更新字段：${changed.join('、')}`,
-        });
+        if (!provided.has('priority')) {
+          if (!item.lastMovedAt || today > item.lastMovedAt) item.lastMovedAt = today;
+          if (!item.nonWorklogMovedAt || today > item.nonWorklogMovedAt) item.nonWorklogMovedAt = today;
+        }
+        const otherChanges = changed.filter((field) => field !== '状态');
+        if (!provided.has('status') || otherChanges.length > 0) {
+          if (!Array.isArray(item.activities)) item.activities = [];
+          item.activities.unshift({
+            id: createActivityId(),
+            date: today,
+            actor,
+            kind: 'progress',
+            text: `通过 pmbook CLI 更新字段：${otherChanges.join('、')}`,
+          });
+        }
       }
       if (!item.createdBy) item.createdBy = actor;
       item.updatedBy = actor;
       if (provided.has('source') || !item.source) item.source = source;
 
       const itemByIdForDir = new Map(data.workItems.map((w) => [w.id, w]));
-      item.expectedFolderPath = computeExpectedWorkItemRelativeDir(item, itemByIdForDir, data.contracts || []);
+      if (provided.has('priority')) applyWorkItemPriority(item, flags.priority, today, itemByIdForDir, data.contracts || []);
+      else item.expectedFolderPath = computeExpectedWorkItemRelativeDir(item, itemByIdForDir, data.contracts || []);
 
       const tableWrites = { work_items: [item], sequences: [] };
       if (provided.has('title') || provided.has('summary')) {
@@ -3245,7 +2367,7 @@ function main() {
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       if (item.recurrence && targetType !== '任务') throw new Error('周期任务不能转换为需求');
-      migrateItemMentionParticipants(data, item);
+      syncItemMentionParticipants(item, data.people || [], data.mentionTodos || []);
 
       if (targetType === '任务') {
         const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
@@ -3518,8 +2640,12 @@ function main() {
           isFreeReport: true, reportCreatedBy: actor, reportSource: source,
         };
         data.reportSnapshots.unshift(report);
-        commitSqliteMutation(ctx, { report_snapshots: [report] });
-        output({ ok: true, report: reportView(data, report) }, flags, (value) => console.log(`已创建报告 ${value.report.id} · 版本 ${value.report.version}`));
+        const view = commitSqliteMutation(ctx, { report_snapshots: [report] }, (db, workspace) => {
+          const saved = readAncillary(db, 'report_snapshots').find((entry) => entry.id === report.id);
+          if (!saved) throw new Error('报告写入后无法读取，已回滚。');
+          return reportView(workspace, saved);
+        });
+        output({ ok: true, report: view }, flags, (value) => console.log(`已创建报告 ${value.report.id} · 版本 ${value.report.version}`));
       } else {
         const report = (data.reportSnapshots || []).find((entry) => entry.id === flags.id);
         if (!report) throw new Error(`找不到报告: ${flags.id || '请提供 --id'}`);
@@ -3541,11 +2667,18 @@ function main() {
         report.reportUpdatedAt = stamp;
         report.reportUpdatedBy = actor;
         report.reportSource = source;
-        commitSqliteMutation(ctx, { report_snapshots: [report] });
-        output({ ok: true, report: reportView(data, report) }, flags, (value) => console.log(`已更新报告 ${value.report.id} · 版本 ${value.report.version}`));
+        const view = commitSqliteMutation(ctx, { report_snapshots: [report] }, (db, workspace) => {
+          const saved = readAncillary(db, 'report_snapshots').find((entry) => entry.id === report.id);
+          if (!saved) throw new Error('报告写入后无法读取，已回滚。');
+          return reportView(workspace, saved);
+        });
+        output({ ok: true, report: view }, flags, (value) => console.log(`已更新报告 ${value.report.id} · 版本 ${value.report.version}`));
       }
     } else if (cmd === 'notes list') {
-      const list = (data.notes || []).filter((n) => !flags.project || n.projectId === flags.project);
+      const list = (data.notes || []).filter((n) =>
+        (!flags.project || n.projectId === flags.project) &&
+        (!flags.meeting || (n.linkedMeetingIds || []).includes(flags.meeting)) &&
+        (!flags.item || (n.linkedItemIds || []).includes(flags.item)));
       output(list, flags, (rows) => {
         console.log(`自由笔记列表（共 ${rows.length} 篇）`);
         rows.forEach((n) => {
@@ -3556,6 +2689,8 @@ function main() {
     } else if (cmd === 'notes create') {
       if (!String(flags.title || '').trim()) throw new Error('请提供 --title <笔记标题>');
       if (!Array.isArray(data.notes)) data.notes = [];
+      const linkedMeetingIds = provided.has('meetings') ? parseNoteLinkIds(flags.meetings, data.meetings, '--meetings') : [];
+      const linkedItemIds = provided.has('items') ? parseNoteLinkIds(flags.items, data.workItems, '--items') : [];
       const id = allocateId(data, 'NOTE', data.notes);
       const stamp = `${today} ${new Date().toTimeString().slice(0, 5)}`;
       const tags = flags.tags
@@ -3568,6 +2703,8 @@ function main() {
         id,
         title: flags.title.trim(),
         projectId: flags.project || '',
+        linkedMeetingIds,
+        linkedItemIds,
         tags,
         contentHtml: addMentionSpans(plainTextToHtml(flags.content || ''), data.people),
         pinned: false,
@@ -3579,80 +2716,118 @@ function main() {
       data.notes.unshift(note);
       commitSqliteMutation(ctx, { notes: [note], sequences: ['NOTE'] });
       output({ ok: true, note }, flags, () => console.log(`已创建自由笔记 ${note.id} · ${note.title}`));
+    } else if (cmd === 'notes update') {
+      if (!flags.id || (!provided.has('meetings') && !provided.has('items'))) {
+        throw new Error('请提供 --id 及 --meetings 或 --items');
+      }
+      const note = (data.notes || []).find((entry) => entry.id === flags.id);
+      if (!note) throw new Error(`未找到笔记: ${flags.id}`);
+      const linkedMeetingIds = provided.has('meetings') ? parseNoteLinkIds(flags.meetings, data.meetings, '--meetings') : undefined;
+      const linkedItemIds = provided.has('items') ? parseNoteLinkIds(flags.items, data.workItems, '--items') : undefined;
+      if (linkedMeetingIds !== undefined) note.linkedMeetingIds = linkedMeetingIds;
+      if (linkedItemIds !== undefined) note.linkedItemIds = linkedItemIds;
+      note.updatedAt = `${today} ${new Date().toTimeString().slice(0, 5)}`;
+      note.updatedBy = actor;
+      commitSqliteMutation(ctx, { notes: [note] });
+      output({ ok: true, note }, flags, () => console.log(`已更新笔记关联 ${note.id} · ${note.title}`));
     } else if (cmd === 'search') {
       const keyword = (positional.slice(1).join(' ').trim() || flags.text || '').trim();
       if (!keyword) throw new Error('请提供检索关键词，例如：pmbook search 验收');
       const q = keyword.toLowerCase();
+      const projectFilter = flags.project || undefined;
       const has = (...parts) => parts.some((v) => String(v ?? '').toLowerCase().includes(q));
+      const ftsHits = searchWorkspaceFts(ctx.db, keyword, { projectId: projectFilter, limit: 200 });
+
+      const byId = {
+        work_item: new Map((data.workItems || []).map((w) => [w.id, w])),
+        note: new Map((data.notes || []).map((n) => [n.id, n])),
+        meeting: new Map((data.meetings || []).map((m) => [m.id, m])),
+        milestone: new Map((data.milestones || []).map((ms) => [ms.id, ms])),
+        risk: new Map((data.risks || []).map((r) => [r.id, r])),
+        contract: new Map((data.contracts || []).map((c) => [c.id, c])),
+        file: new Map((data.files || []).map((f) => [f.id, f])),
+        signal: new Map((data.signals || []).map((s) => [s.id, s])),
+      };
 
       const results = {
         projects: (data.projects || [])
-          .filter((p) => has(p.id, p.code, p.name, p.client, p.phase, p.myRole, p.rootPath))
+          .filter((p) => (!projectFilter || p.id === projectFilter) && has(p.id, p.code, p.name, p.client, p.phase, p.myRole, p.rootPath))
           .map((p) => ({ id: p.id, code: p.code, name: p.name, phase: p.phase, health: p.health })),
-        workItems: (data.workItems || [])
-          .filter((w) =>
-            has(
-              w.id,
-              w.title,
-              w.summary,
-              w.recurrence ? '周期任务' : w.status,
-              w.type,
-              ...(w.activities || []).map((a) => `${a.actor} ${a.text}`),
-              ...(w.sources || []).map((s) => `${s.label} ${s.quote}`)
-            )
-          )
-          .map((w) => ({ id: w.id, projectId: w.projectId, status: w.recurrence ? '周期任务' : w.status, title: w.title, ...(w.recurrence ? { recurrence: w.recurrence } : {}) })),
-        notes: (data.notes || [])
-          .filter((n) => has(n.id, n.title, ...(n.tags || []), stripHtml(n.contentHtml)))
-          .map((n) => ({
-            id: n.id,
-            projectId: n.projectId,
-            title: n.title,
-            updatedAt: n.updatedAt,
-            snippet: stripHtml(n.contentHtml).slice(0, 100),
-          })),
-        meetings: (data.meetings || [])
-          .filter((m) =>
-            has(
-              m.id,
-              m.title,
-              m.location,
-              m.transcriptSnippet,
-              ...(m.notesHtml || []),
-              ...(m.chapters || []).flatMap((ch) => [ch.title, ch.summary]),
-              ...(m.candidates || []).map((c) => c.text)
-            )
-          )
-          .map((m) => ({ id: m.id, projectId: m.projectId, date: m.date, title: m.title })),
-        milestones: (data.milestones || [])
-          .filter((ms) => has(ms.id, ms.title, ms.phase, ms.deliverables, ms.note, ms.targetDate))
-          .map((ms) => ({ id: ms.id, projectId: ms.projectId, targetDate: ms.targetDate, status: ms.status, title: ms.title })),
-        risks: (data.risks || [])
-          .filter((r) => has(r.id, r.title, r.mitigation, r.kind, r.level, r.status))
-          .map((r) => ({ id: r.id, projectId: r.projectId, kind: r.kind, level: r.level, status: r.status, title: r.title })),
-        contracts: (data.contracts || [])
-          .filter((c) =>
-            has(
-              c.id,
-              c.name,
-              c.code,
-              c.vendor,
-              ...(c.clauses || []).map((cl) => `${cl.no} ${cl.title}`),
-              ...(c.installments || []).map((ins) => `${ins.name} ${ins.teamName || ''}`),
-              ...(c.modules || []).map((m) => `${m.code || ''} ${m.name || ''} ${m.description || ''}`)
-            )
-          )
-          .map((c) => ({ id: c.id, projectId: c.projectId, code: c.code, name: c.name })),
-        files: (data.files || [])
-          .filter((f) => has(f.id, f.name, f.relativePath, f.folder, f.preview))
-          .map((f) => ({ id: f.id, projectId: f.projectId, folder: f.folder, name: f.name, status: f.status })),
+        workItems: [],
+        notes: [],
+        meetings: [],
+        milestones: [],
+        risks: [],
+        contracts: [],
+        files: [],
+        signals: [],
         worklogs: (data.worklogs || [])
-          .filter((wl) => has(wl.id, wl.note, wl.date))
+          .filter((wl) => (!projectFilter || wl.projectId === projectFilter) && has(wl.id, wl.note, wl.date))
           .map((wl) => ({ id: wl.id, date: wl.date, projectId: wl.projectId, personId: wl.personId, hours: wl.hours, note: wl.note })),
       };
 
+      for (const hit of ftsHits) {
+        if (hit.entityType === 'work_item') {
+          const w = byId.work_item.get(hit.entityId);
+          results.workItems.push(
+            w
+              ? { id: w.id, projectId: w.projectId, status: w.recurrence ? '周期任务' : w.status, title: w.title, ...(w.recurrence ? { recurrence: w.recurrence } : {}), snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, status: '', title: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'note') {
+          const n = byId.note.get(hit.entityId);
+          results.notes.push(
+            n
+              ? { id: n.id, projectId: n.projectId, title: n.title, updatedAt: n.updatedAt, snippet: hit.snippet || stripHtml(n.contentHtml).slice(0, 100) }
+              : { id: hit.entityId, projectId: hit.projectId, title: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'meeting') {
+          const m = byId.meeting.get(hit.entityId);
+          results.meetings.push(
+            m
+              ? { id: m.id, projectId: m.projectId, date: m.date, title: m.title, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, title: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'milestone') {
+          const ms = byId.milestone.get(hit.entityId);
+          results.milestones.push(
+            ms
+              ? { id: ms.id, projectId: ms.projectId, targetDate: ms.targetDate, status: ms.status, title: ms.title, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, title: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'risk') {
+          const r = byId.risk.get(hit.entityId);
+          results.risks.push(
+            r
+              ? { id: r.id, projectId: r.projectId, kind: r.kind, level: r.level, status: r.status, title: r.title, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, title: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'contract') {
+          const c = byId.contract.get(hit.entityId);
+          results.contracts.push(
+            c
+              ? { id: c.id, projectId: c.projectId, code: c.code, name: c.name, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, name: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'file') {
+          const f = byId.file.get(hit.entityId);
+          results.files.push(
+            f
+              ? { id: f.id, projectId: f.projectId, folder: f.folder, name: f.name, status: f.status, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, name: hit.title, snippet: hit.snippet }
+          );
+        } else if (hit.entityType === 'signal') {
+          const s = byId.signal.get(hit.entityId);
+          results.signals.push(
+            s
+              ? { id: s.id, projectId: s.projectId, sourceHint: s.sourceHint, raw: s.raw, snippet: hit.snippet }
+              : { id: hit.entityId, projectId: hit.projectId, title: hit.title, snippet: hit.snippet }
+          );
+        }
+      }
+
       const totalHits = Object.values(results).reduce((s, arr) => s + arr.length, 0);
-      output({ keyword, totalHits, results }, flags, (out) => {
+      output({ keyword, projectFilter: projectFilter || 'ALL', totalHits, results, ftsHits }, flags, (out) => {
         console.log(`全局全文检索「${out.keyword}」（共命中 ${out.totalHits} 条）`);
         const labels = [
           ['projects', '项目'],
@@ -3663,13 +2838,14 @@ function main() {
           ['risks', '风险与问题'],
           ['contracts', '合同与付款'],
           ['files', '本地资料'],
+          ['signals', '快速捕获'],
           ['worklogs', '工作与工时'],
         ];
         for (const [k, label] of labels) {
           const arr = out.results[k];
           if (!arr.length) continue;
           console.log(`\n[${label} · ${arr.length}]`);
-          arr.forEach((row) => console.log(`  - ${row.id} ${row.title || row.name || row.note}`));
+          arr.forEach((row) => console.log(`  - ${row.id} ${row.title || row.name || row.note || row.sourceHint || row.raw}`));
         }
       });
     } else if (cmd === 'analytics summary') {
@@ -3677,6 +2853,7 @@ function main() {
       if (!['day', 'week', 'month', 'year', 'all'].includes(range)) {
         throw new Error('--range 须为 day|week|month|year|all');
       }
+      const projectFilter = provided.has('project') && flags.project && flags.project !== 'all' ? flags.project : null;
       const personFilter = provided.has('person') && flags.person && flags.person !== 'all' ? flags.person : null;
       const dateInRange = (d) => {
         const clean = String(d || '').slice(0, 10);
@@ -3686,6 +2863,20 @@ function main() {
         if (range === 'year') return clean.slice(0, 4) === today.slice(0, 4);
         return true;
       };
+      const sqlDateBounds = range === 'day'
+        ? { startDate: today, endDate: today }
+        : range === 'week'
+          ? { startDate: week.start, endDate: week.end }
+          : range === 'month'
+            ? { startDate: `${today.slice(0, 7)}-01`, endDate: `${today.slice(0, 7)}-31` }
+            : range === 'year'
+              ? { startDate: `${today.slice(0, 4)}-01-01`, endDate: `${today.slice(0, 4)}-12-31` }
+              : {};
+      const sqlAnalytics = queryWorkspaceAnalytics(ctx.db, {
+        ...(projectFilter ? { projectId: projectFilter } : {}),
+        ...(personFilter ? { personId: personFilter } : {}),
+        ...sqlDateBounds,
+      });
       const periodLabel =
         range === 'day'
           ? today
@@ -3698,13 +2889,15 @@ function main() {
                 : '全部历史';
 
       const scopedLogs = (data.worklogs || []).filter(
-        (wl) => dateInRange(wl.date) && (!personFilter || wl.personId === personFilter)
+        (wl) => dateInRange(wl.date) && (!projectFilter || wl.projectId === projectFilter) && (!personFilter || wl.personId === personFilter)
       );
       const isPlannedLog = (wl) => wl?.entryType === 'planned' || wl?.entryType === 'prefill';
       const actualScopedLogs = scopedLogs.filter((wl) => !isPlannedLog(wl));
       const pendingHoursLogs = actualScopedLogs.filter((wl) => typeof wl.hours !== 'number' || !Number.isFinite(wl.hours)).length;
       const numericLogs = actualScopedLogs.filter((wl) => typeof wl.hours === 'number' && Number.isFinite(wl.hours) && wl.hours > 0);
-      const totalHoursRaw = numericLogs.reduce((s, wl) => s + wl.hours, 0);
+      const totalHoursRaw = personFilter
+        ? numericLogs.reduce((s, wl) => s + wl.hours, 0)
+        : sqlAnalytics.hoursSummary.totalActualHours;
       const totalHours = Number(totalHoursRaw.toFixed(1));
       const totalDays = Number((totalHoursRaw / hpd).toFixed(2));
 
@@ -3716,8 +2909,10 @@ function main() {
       for (const wl of numericLogs) {
         const pid = wl.projectId || 'COMMON';
         const uid = wl.personId || 'U-ME';
-        const dpKey = `${uid}::${wl.date}`;
-        dayPersonHours.set(dpKey, (dayPersonHours.get(dpKey) || 0) + wl.hours);
+        if (isStrictYmd(wl.date)) {
+          const dpKey = `${uid}::${wl.date}`;
+          dayPersonHours.set(dpKey, (dayPersonHours.get(dpKey) || 0) + wl.hours);
+        }
 
         if (!projMap.has(pid)) {
           const proj = pid === 'COMMON' ? null : (data.projects || []).find((p) => p.id === pid);
@@ -3810,12 +3005,13 @@ function main() {
       const summary = {
         range,
         periodLabel,
+        projectFilter: projectFilter || 'ALL',
         personFilter: personFilter || 'ALL',
         hoursPerDay: hpd,
         totalLogs: actualScopedLogs.length,
         pendingHoursLogs,
         totalHours,
-        plannedHours: Number(rollup.plannedHours.toFixed(1)),
+        plannedHours: personFilter ? Number(rollup.plannedHours.toFixed(1)) : Number(sqlAnalytics.hoursSummary.totalPlannedHours.toFixed(1)),
         totalDays,
         extraHours: Number(extraHoursRaw.toFixed(1)),
         extraDays: Number((extraHoursRaw / hpd).toFixed(2)),
@@ -3825,6 +3021,9 @@ function main() {
         byContractModule,
         byProject,
         byPerson,
+        byContractScope: sqlAnalytics.byContractScope,
+        byWorkCategory: sqlAnalytics.byWorkCategory,
+        itemHealth: sqlAnalytics.itemHealth,
       };
       output(summary, flags, (s) => {
         console.log(`工时与投入汇总 [${s.periodLabel} · 人员: ${s.personFilter}]`);
@@ -3886,7 +3085,7 @@ function main() {
         attendees: ['U-ME'],
         mediaFiles: [],
         transcriptSnippet: '',
-        notesHtml: flags.note ? flags.note.split('\n').map((line) => line.trim()).filter(Boolean) : [],
+        notesHtml: flags.note ? String(flags.note).split('\n') : [],
         candidates: [],
         createdBy: actor,
         source,
@@ -3925,7 +3124,7 @@ function main() {
       if (provided.has('title')) meeting.title = flags.title.trim();
       if (provided.has('summary')) meeting.summary = String(flags.summary || '').trim();
       if (provided.has('date') || provided.has('time')) meeting.date = `${nextDate}${timeSuffix}`;
-      if (provided.has('note')) meeting.notesHtml = String(flags.note || '').split('\n').map((line) => line.trim()).filter(Boolean);
+      if (provided.has('note')) meeting.notesHtml = flags.note ? String(flags.note).split('\n') : [];
       if (provided.has('frequency') || provided.has('until')) {
         if (!frequency || frequency === 'none') delete meeting.recurrence;
         else meeting.recurrence = { frequency, ...(until ? { until } : {}), ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}) };
@@ -3946,7 +3145,7 @@ function main() {
         const sumH = list.filter((l) => l.entryType !== 'planned' && l.entryType !== 'prefill').reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0);
         const planned = list.filter((l) => l.entryType === 'planned' || l.entryType === 'prefill').reduce((s, l) => s + (typeof l.hours === 'number' ? l.hours : 0), 0);
         console.log(`工作记录（${list.length} 条 · 实际 ${sumH.toFixed(1)}h / ${(sumH / hpd).toFixed(2)} 人天 · 计划 ${planned.toFixed(1)}h）`);
-        list.forEach((l) => console.log(`- ${l.id} [${l.date}] ${l.personId} ${l.hours === null ? '待补工时' : `${l.hours}h`} · ${l.note}`));
+        list.forEach((l) => console.log(`- ${l.id} [${l.date || '未设置日期'}] ${l.personId} ${l.hours === null ? '待补工时' : `${l.hours}h`} · ${l.note}`));
       });
     } else if (cmd === 'worklogs add') {
       if (!String(flags.note || '').trim()) throw new Error('请提供 --note <工作内容>');
@@ -3960,34 +3159,32 @@ function main() {
       const id = allocateId(data, 'WL', data.worklogs);
       const linkedItemForAdd = flags.item ? data.workItems.find((w) => w.id === flags.item) : null;
       const linkedMeetingForAdd = flags.meeting ? data.meetings.find((meeting) => meeting.id === flags.meeting) : null;
-      if (Boolean(flags.item) === Boolean(flags.meeting) || (flags.item && !linkedItemForAdd) || (flags.meeting && !linkedMeetingForAdd)) throw new Error('请选择一个已有需求、任务或会议（--item 或 --meeting）');
+      if (!isValidNewWorklogTarget(flags.item, flags.meeting, linkedItemForAdd, linkedMeetingForAdd)) throw new Error('请选择一个已有需求、任务或会议（--item 或 --meeting）');
       if (linkedMeetingForAdd?.cancelledOccurrence || linkedMeetingForAdd?.cancelledSeries) throw new Error('该会议已取消，不能新建关联工时');
       if (linkedMeetingForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期会议须提供 --occurrence 场次原始日期');
       if (linkedItemForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期任务须提供 --occurrence 期次日期');
       const occurrence = provided.has('occurrence') && linkedMeetingForAdd ? assertMeetingOccurrence(linkedMeetingForAdd, flags.occurrence) : linkedMeetingForAdd?.occurrenceDate;
       const taskOccurrence = provided.has('occurrence') && !linkedMeetingForAdd ? assertRecurringTaskOccurrence(data, linkedItemForAdd, flags.occurrence) : undefined;
       const meetingActualDate = linkedMeetingForAdd ? meetingWorklogActualDate(data, linkedMeetingForAdd, occurrence) : undefined;
-      const effectiveProjId = flags.project || linkedItemForAdd?.projectId || linkedMeetingForAdd?.projectId || '';
       const linkedTarget = linkedItemForAdd || linkedMeetingForAdd;
-      if (effectiveProjId && linkedTarget && effectiveProjId !== linkedTarget.projectId && !(linkedTarget.relatedProjectIds || []).includes(effectiveProjId)) throw new Error('所选项目与关联对象不匹配');
+      const effectiveProjId = resolveNewWorklogProject(flags.project, linkedTarget);
+      if (!isWorklogProjectCompatible(effectiveProjId, linkedTarget)) throw new Error('所选项目与关联对象不匹配');
       const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
       const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
       const isExplicitUnassigned =
         (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
         (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
-      const cmPatch = (provided.has('contract') || provided.has('module') || provided.has('scope'))
-        ? resolveContractModulePatch(data, flags, provided)
+      const autoScope = provided.has('scope') && String(flags.scope ?? '').trim() === 'auto';
+      const contractOptions = autoScope ? new Set([...provided].filter((option) => option !== 'scope')) : provided;
+      const cmPatch = (contractOptions.has('contract') || contractOptions.has('module') || contractOptions.has('scope'))
+        ? resolveContractModulePatch(data, flags, contractOptions)
         : null;
       const attributionMode = isExplicitUnassigned
         ? 'unassigned'
-        : provided.has('module') && cmPatch?.contractModuleId
+        : (provided.has('module') && cmPatch?.contractModuleId) || (provided.has('contract') && cmPatch?.contractId)
           ? 'custom'
           : 'inherit';
-      const explicitScope = provided.has('scope')
-        ? cmPatch?.contractScope
-        : isExplicitUnassigned
-          ? 'out'
-          : undefined;
+      const explicitScope = contractOptions.has('scope') ? cmPatch?.contractScope : undefined;
       const wl = {
         id,
         date: wlDate,
@@ -3999,16 +3196,8 @@ function main() {
         ...(linkedMeetingForAdd ? { meetingId: linkedMeetingForAdd.id, meetingTitle: linkedMeetingForAdd.title } : {}),
         ...(occurrence ? { meetingOccurrenceDate: occurrence } : {}),
         ...(meetingActualDate ? { meetingActualDate } : {}),
-        attributionMode,
-        ...(isExplicitUnassigned
-          ? { contractId: '', contractModuleId: '' }
-          : attributionMode === 'inherit'
-            ? { ...(cmPatch?.contractId ? { contractId: cmPatch.contractId } : {}) }
-            : {
-                ...(cmPatch?.contractId ? { contractId: cmPatch.contractId } : {}),
-                ...(cmPatch?.contractModuleId ? { contractModuleId: cmPatch.contractModuleId } : {}),
-              }),
-        ...(explicitScope ? { contractScope: explicitScope } : {}),
+        ...createWorklogAttribution({ attributionMode, contractId: cmPatch?.contractId,
+          contractModuleId: cmPatch?.contractModuleId, contractScope: explicitScope }),
         hours,
         ...(workCategory ? { workCategory } : {}),
         ...(rawEntryType ? { entryType: rawEntryType } : {}),
@@ -4016,6 +3205,8 @@ function main() {
         createdBy: actor,
         source,
       };
+      const mismatch = worklogContractProjectMismatch(wl, data.workItems, data.contracts);
+      if (mismatch) throw new Error(describeWorklogContractProjectMismatch(mismatch));
       data.worklogs.unshift(wl);
 
       const tableWrites = { worklogs: [wl], sequences: ['WL'] };
@@ -4025,20 +3216,12 @@ function main() {
       if (wl.itemId) {
         const linkedItem = data.workItems.find((w) => w.id === wl.itemId);
         if (linkedItem) {
-          migrateItemMentionParticipants(data, linkedItem);
+          syncItemMentionParticipants(linkedItem, data.people || [], data.mentionTodos || []);
           addMentionParticipants(linkedItem, extractMentionedPersonIds(wl.note, data.people));
           if (!Array.isArray(linkedItem.activities)) linkedItem.activities = [];
-          const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-          const isActualEffective = wl.date <= today && wl.entryType !== 'planned' && wl.entryType !== 'prefill';
+          const isActualEffective = wl.date <= today && !isPlannedEntry(wl);
           if (isActualEffective) {
-            if (typeof linkedItem.lastMovedAt === 'string' && ymdRe.test(linkedItem.lastMovedAt)) {
-              const explainedByWl = linkedItem.activities.some(
-                (a) => Boolean(a?.worklogId) && typeof a.date === 'string' && ymdRe.test(a.date) && a.date >= linkedItem.lastMovedAt
-              );
-              if (!explainedByWl && (!linkedItem.nonWorklogMovedAt || linkedItem.lastMovedAt > linkedItem.nonWorklogMovedAt)) {
-                linkedItem.nonWorklogMovedAt = linkedItem.lastMovedAt;
-              }
-            }
+            preserveNonWorklogMove(linkedItem, 'exact');
             if (!linkedItem.lastMovedAt || wl.date >= linkedItem.lastMovedAt) {
               linkedItem.lastMovedAt = wl.date;
             }
@@ -4102,41 +3285,69 @@ function main() {
       const nextItem = data.workItems.find((item) => item.id === nextItemId);
       const nextMeeting = data.meetings.find((meeting) => meeting.id === nextMeetingId);
       if (targetChanged && (nextMeeting?.cancelledOccurrence || nextMeeting?.cancelledSeries)) throw new Error('该会议已取消，不能新增关联工时');
-      if ((nextItemId && nextMeetingId) || (targetChanged && !nextItemId && !nextMeetingId && (wl.itemId || wl.meetingId)) ||
-          (targetChanged && ((nextItemId && !nextItem) || (nextMeetingId && !nextMeeting)))) throw new Error('请选择一个有效的需求、任务或会议');
-      const nextProjectId = provided.has('project') ? flags.project : (targetChanged ? nextItem?.projectId || nextMeeting?.projectId || '' : wl.projectId);
+      if (!isValidWorklogTarget(nextItemId, nextMeetingId, nextItem, nextMeeting, targetChanged, wl.itemId, wl.meetingId)) throw new Error('请选择一个有效的需求、任务或会议');
       const nextTarget = nextItem || nextMeeting;
-      if ((targetChanged || nextProjectId !== wl.projectId) && nextTarget && nextProjectId && nextProjectId !== nextTarget.projectId && !(nextTarget.relatedProjectIds || []).includes(nextProjectId)) throw new Error('所选项目与关联对象不匹配');
+      const nextProjectId = resolveUpdatedWorklogProject(flags.project, wl.projectId, targetChanged, nextTarget, provided.has('project'));
+      if ((targetChanged || nextProjectId !== wl.projectId) && !isWorklogProjectCompatible(nextProjectId, nextTarget)) throw new Error('所选项目与关联对象不匹配');
       const nextOccurrence = provided.has('occurrence') && nextMeeting ? assertMeetingOccurrence(nextMeeting, flags.occurrence) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
       const nextTaskOccurrence = provided.has('occurrence') && !nextMeeting ? assertRecurringTaskOccurrence(data, nextItem, flags.occurrence) : (targetChanged ? undefined : wl.recurringOccurrenceDate);
       if (targetChanged && nextMeeting?.recurrence && !nextOccurrence) throw new Error('周期会议须提供 --occurrence 场次原始日期');
       if (targetChanged && nextItem?.recurrence && !nextTaskOccurrence) throw new Error('周期任务须提供 --occurrence 期次日期');
 
+      const previewProjectId = nextProjectId || (nextItemId ? nextItem?.projectId || '' : '');
+      const attributionPreview = { ...wl, projectId: previewProjectId, itemId: nextItemId };
+      const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
+      const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
+      const isExplicitUnassigned =
+        (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
+        (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
+      const autoScope = provided.has('scope') && String(flags.scope ?? '').trim() === 'auto';
+      const contractOptions = autoScope ? new Set([...provided].filter((option) => option !== 'scope')) : provided;
+      const cmPatch = (contractOptions.has('contract') || contractOptions.has('module') || contractOptions.has('scope'))
+        ? resolveContractModulePatch(data, flags, contractOptions, attributionPreview)
+        : null;
+      if (isExplicitUnassigned) {
+        const attribution = createWorklogAttribution({ attributionMode: 'unassigned',
+          contractScope: contractOptions.has('scope') ? cmPatch.contractScope : attributionPreview.contractScope });
+        Object.assign(attributionPreview, attribution);
+        if (attribution.contractScope === undefined) delete attributionPreview.contractScope;
+      } else if (cmPatch) {
+        if (provided.has('module')) {
+          attributionPreview.attributionMode = 'custom';
+          if (cmPatch.contractId) attributionPreview.contractId = cmPatch.contractId;
+          else delete attributionPreview.contractId;
+          if (cmPatch.contractModuleId) attributionPreview.contractModuleId = cmPatch.contractModuleId;
+          else delete attributionPreview.contractModuleId;
+        } else if (provided.has('contract')) {
+          if (cmPatch.contractId) attributionPreview.contractId = cmPatch.contractId;
+          else delete attributionPreview.contractId;
+          if (cmPatch.contractModuleId) attributionPreview.contractModuleId = cmPatch.contractModuleId;
+          else delete attributionPreview.contractModuleId;
+          attributionPreview.attributionMode = 'custom';
+        }
+        if (contractOptions.has('scope')) {
+          attributionPreview.contractScope = cmPatch.contractScope;
+        }
+      }
+      if (!provided.has('contract') && !provided.has('module') && provided.has('item') &&
+          nextItemId !== wl.itemId && attributionPreview.attributionMode !== 'unassigned') {
+        attributionPreview.attributionMode = 'inherit';
+        delete attributionPreview.contractId;
+        delete attributionPreview.contractModuleId;
+      }
+      if (autoScope) delete attributionPreview.contractScope;
+      if (targetChanged || nextProjectId !== wl.projectId || provided.has('contract') || provided.has('module')) {
+        const mismatch = worklogContractProjectMismatch(attributionPreview, data.workItems, data.contracts);
+        if (mismatch) throw new Error(describeWorklogContractProjectMismatch(mismatch));
+      }
       const oldProjId = wl.projectId;
       const oldItemId = wl.itemId;
       const oldDate = wl.date;
       const oldEntryType = wl.entryType;
 
       const wlById = new Map((data.worklogs || []).map((entry) => [entry.id, entry]));
-      const isPlannedEntry = (entry) => entry?.entryType === 'planned' || entry?.entryType === 'prefill';
       const recomputeItemLastMoved = (item, removedOrOld) => {
-        if (removedOrOld && item.lastMovedAt && item.lastMovedAt > removedOrOld && item.lastMovedAt <= today) return;
-        const cands = [];
-        const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-        for (const a of item.activities || []) {
-          if (a?.worklogId && isPlannedEntry(wlById.get(a.worklogId))) continue;
-          if (typeof a?.date === 'string' && ymdRe.test(a.date) && a.date <= today) cands.push(a.date);
-        }
-        for (const asg of item.assignments || []) if (typeof asg?.updatedAt === 'string' && ymdRe.test(asg.updatedAt) && asg.updatedAt <= today) cands.push(asg.updatedAt);
-        if (typeof item.statusUpdatedAt === 'string' && ymdRe.test(item.statusUpdatedAt) && item.statusUpdatedAt <= today) cands.push(item.statusUpdatedAt);
-        if (typeof item.completedAt === 'string' && ymdRe.test(item.completedAt) && item.completedAt <= today) cands.push(item.completedAt);
-        if (typeof item.nonWorklogMovedAt === 'string' && ymdRe.test(item.nonWorklogMovedAt) && item.nonWorklogMovedAt <= today) cands.push(item.nonWorklogMovedAt);
-        if (cands.length > 0) {
-          cands.sort();
-          item.lastMovedAt = cands[cands.length - 1];
-        } else {
-          item.lastMovedAt = '';
-        }
+        item.lastMovedAt = worklogLastMovedAt(item, today, wlById, removedOrOld, 'exact');
       };
 
       wl.date = nextDate;
@@ -4159,7 +3370,7 @@ function main() {
         if (meetingActualDate) wl.meetingActualDate = meetingActualDate;
         else delete wl.meetingActualDate;
       }
-      if (!wl.projectId && wl.itemId) {
+      if ((targetChanged || provided.has('project')) && !wl.projectId && wl.itemId) {
         wl.projectId = data.workItems.find((w) => w.id === wl.itemId)?.projectId || '';
       }
       if (provided.has('category')) {
@@ -4172,47 +3383,9 @@ function main() {
         if (et) wl.entryType = et;
         else delete wl.entryType;
       }
-      const rawModuleFlag = provided.has('module') ? String(flags.module ?? '').trim() : '';
-      const rawContractFlag = provided.has('contract') ? String(flags.contract ?? '').trim() : '';
-      const isExplicitUnassigned =
-        (provided.has('module') && (!rawModuleFlag || rawModuleFlag === 'none')) ||
-        (!provided.has('module') && provided.has('contract') && (!rawContractFlag || rawContractFlag === 'none'));
-      const cmPatch = (provided.has('contract') || provided.has('module') || provided.has('scope'))
-        ? resolveContractModulePatch(data, flags, provided, wl)
-        : null;
-      if (isExplicitUnassigned) {
-        wl.attributionMode = 'unassigned';
-        wl.contractId = '';
-        wl.contractModuleId = '';
-        wl.contractScope = provided.has('scope') ? cmPatch.contractScope : 'out';
-      } else if (cmPatch) {
-        if (provided.has('module')) {
-          wl.attributionMode = 'custom';
-          if (cmPatch.contractId) wl.contractId = cmPatch.contractId;
-          else delete wl.contractId;
-          if (cmPatch.contractModuleId) wl.contractModuleId = cmPatch.contractModuleId;
-          else delete wl.contractModuleId;
-          if (!provided.has('scope')) {
-            delete wl.contractScope;
-          }
-        } else if (provided.has('contract')) {
-          if (cmPatch.contractId) wl.contractId = cmPatch.contractId;
-          else delete wl.contractId;
-          if (cmPatch.contractModuleId) wl.contractModuleId = cmPatch.contractModuleId;
-          else delete wl.contractModuleId;
-          if (!wl.attributionMode || wl.attributionMode === 'unassigned') wl.attributionMode = 'inherit';
-          if (!provided.has('scope')) {
-            delete wl.contractScope;
-          }
-        }
-        if (provided.has('scope')) {
-          wl.contractScope = cmPatch.contractScope;
-        }
-      } else if (provided.has('item') && nextItemId !== oldItemId && wl.attributionMode !== 'unassigned') {
-        wl.attributionMode = 'inherit';
-        delete wl.contractId;
-        delete wl.contractModuleId;
-        delete wl.contractScope;
+      for (const key of ['attributionMode', 'contractId', 'contractModuleId', 'contractScope']) {
+        if (Object.prototype.hasOwnProperty.call(attributionPreview, key)) wl[key] = attributionPreview[key];
+        else delete wl[key];
       }
       if (!wl.createdBy) wl.createdBy = actor;
       wl.updatedBy = actor;
@@ -4236,14 +3409,8 @@ function main() {
         const hasLinked = item.activities.some((a) => a.worklogId === wl.id);
         if (!hasLinked) continue;
         if (wl.itemId === item.id) {
-          const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-          if (isActualEffective && (!wasActualEffective || wl.date > oldDate) && typeof item.lastMovedAt === 'string' && ymdRe.test(item.lastMovedAt)) {
-            const explainedByWl = item.activities.some(
-              (a) => Boolean(a?.worklogId) && typeof a.date === 'string' && ymdRe.test(a.date) && a.date >= item.lastMovedAt
-            );
-            if (!explainedByWl && (!item.nonWorklogMovedAt || item.lastMovedAt > item.nonWorklogMovedAt)) {
-              item.nonWorklogMovedAt = item.lastMovedAt;
-            }
+          if (isActualEffective && (!wasActualEffective || wl.date > oldDate)) {
+            preserveNonWorklogMove(item, 'exact');
           }
           for (const act of item.activities) {
             if (act.worklogId === wl.id) {
@@ -4272,14 +3439,8 @@ function main() {
           const targetItem = data.workItems.find((w) => w.id === wl.itemId);
           if (targetItem) {
             if (!Array.isArray(targetItem.activities)) targetItem.activities = [];
-            const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-            if (isActualEffective && typeof targetItem.lastMovedAt === 'string' && ymdRe.test(targetItem.lastMovedAt)) {
-              const explainedByWl = targetItem.activities.some(
-                (a) => Boolean(a?.worklogId) && typeof a.date === 'string' && ymdRe.test(a.date) && a.date >= targetItem.lastMovedAt
-              );
-              if (!explainedByWl && (!targetItem.nonWorklogMovedAt || targetItem.lastMovedAt > targetItem.nonWorklogMovedAt)) {
-                targetItem.nonWorklogMovedAt = targetItem.lastMovedAt;
-              }
+            if (isActualEffective) {
+              preserveNonWorklogMove(targetItem, 'exact');
             }
             if (!targetItem.activities.some((a) => a.worklogId === wl.id)) {
               targetItem.activities.unshift({
@@ -4302,7 +3463,7 @@ function main() {
         if (wl.itemId) {
           const target = data.workItems.find((w) => w.id === wl.itemId);
           if (target) {
-            migrateItemMentionParticipants(data, target);
+            syncItemMentionParticipants(target, data.people || [], data.mentionTodos || []);
             addMentionParticipants(target, extractMentionedPersonIds(wl.note, data.people));
             affectedItemsMap.set(target.id, target);
           }
@@ -4324,33 +3485,12 @@ function main() {
         data.worklogs.splice(wlIdx, 1);
 
         const wlByIdDel = new Map((data.worklogs || []).map((entry) => [entry.id, entry]));
-        const isPlannedDel = (entry) => entry?.entryType === 'planned' || entry?.entryType === 'prefill';
-        const recomputeItemLastMoved = (item, removedOrOld) => {
-          if (removedOrOld && item.lastMovedAt && item.lastMovedAt > removedOrOld && item.lastMovedAt <= today) return;
-          const cands = [];
-          const ymdRe = /^\d{4}-\d{2}-\d{2}$/;
-          for (const a of item.activities || []) {
-            if (a?.worklogId && isPlannedDel(wlByIdDel.get(a.worklogId))) continue;
-            if (typeof a?.date === 'string' && ymdRe.test(a.date) && a.date <= today) cands.push(a.date);
-          }
-          for (const asg of item.assignments || []) if (typeof asg?.updatedAt === 'string' && ymdRe.test(asg.updatedAt) && asg.updatedAt <= today) cands.push(asg.updatedAt);
-          if (typeof item.statusUpdatedAt === 'string' && ymdRe.test(item.statusUpdatedAt) && item.statusUpdatedAt <= today) cands.push(item.statusUpdatedAt);
-          if (typeof item.completedAt === 'string' && ymdRe.test(item.completedAt) && item.completedAt <= today) cands.push(item.completedAt);
-          if (typeof item.nonWorklogMovedAt === 'string' && ymdRe.test(item.nonWorklogMovedAt) && item.nonWorklogMovedAt <= today) cands.push(item.nonWorklogMovedAt);
-          if (cands.length > 0) {
-            cands.sort();
-            item.lastMovedAt = cands[cands.length - 1];
-          } else {
-            item.lastMovedAt = '';
-          }
-        };
-
         const affectedItems = [];
         for (const item of data.workItems) {
-          if (!Array.isArray(item.activities)) continue;
-          if (!item.activities.some((a) => a.worklogId === wl.id)) continue;
-          item.activities = item.activities.filter((a) => a.worklogId !== wl.id);
-          recomputeItemLastMoved(item, oldDate);
+          const removal = planWorklogProgressRemoval(item, wl.id, oldDate, today, wlByIdDel, 'exact');
+          if (!removal) continue;
+          item.activities = removal.activities;
+          item.lastMovedAt = removal.lastMovedAt;
           affectedItems.push(item);
         }
 
@@ -4412,6 +3552,10 @@ function main() {
       }
       throw err;
     } finally {
+      if (ctx.readTransaction && ctx.inTransaction && ctx.db) {
+        ctx.db.exec('COMMIT');
+        ctx.inTransaction = false;
+      }
       if (ctx.db) ctx.db.close();
     }
   }

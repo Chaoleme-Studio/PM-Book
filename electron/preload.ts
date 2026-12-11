@@ -1,5 +1,18 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { BackupInfo, DeleteWorkItemRequest, DeleteWorkItemResult } from './db';
+import type {
+  AnalyticsQueryInput,
+  BackupInfo,
+  DeleteRecordRequest,
+  DeleteWorkItemRequest,
+  DeleteWorkItemResult,
+  FtsSearchHit,
+  FtsSearchInput,
+  NoteSaveRequest,
+  ProtectedWorkspaceConflict,
+  RecordMutationResult,
+  WorklogSaveRequest,
+  WorkspaceAnalyticsSummary,
+} from './db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
@@ -47,6 +60,8 @@ if (process.isMainFrame) {
     ): Promise<{
       ok: boolean;
       savedAt: string;
+      error?: string;
+      protectedConflicts?: ProtectedWorkspaceConflict[];
       revision?: number;
       workspaceUid?: string;
       merged?: boolean;
@@ -66,11 +81,23 @@ if (process.isMainFrame) {
     listBackups: (): Promise<BackupInfo[]> => ipcRenderer.invoke('workspace:list-backups'),
     migrateDbDir: (): Promise<{ dbPath: string; migrated: boolean } | null> =>
       ipcRenderer.invoke('workspace:migrate-db-dir'),
-    importLegacyDatabase: (
+    importDatabase: (
       explicitPath?: string,
       options?: { allowRestoreMissingCustomDb?: boolean }
     ): Promise<{ ok: boolean; dbPath: string } | null> =>
-      ipcRenderer.invoke('workspace:import-legacy-db', explicitPath, options),
+      ipcRenderer.invoke('workspace:import-db', explicitPath, options),
+    searchWorkspaceFts: (options: FtsSearchInput): Promise<FtsSearchHit[]> =>
+      ipcRenderer.invoke('workspace:search-fts', options),
+    getAnalyticsSummary: (options?: AnalyticsQueryInput): Promise<WorkspaceAnalyticsSummary> =>
+      ipcRenderer.invoke('workspace:analytics-summary', options),
+    saveWorklogRecord: (req: WorklogSaveRequest): Promise<RecordMutationResult> =>
+      ipcRenderer.invoke('worklog:save', req),
+    deleteWorklogRecord: (req: DeleteRecordRequest): Promise<RecordMutationResult> =>
+      ipcRenderer.invoke('worklog:delete', req),
+    saveNoteRecord: (req: NoteSaveRequest): Promise<RecordMutationResult> =>
+      ipcRenderer.invoke('note:save', req),
+    deleteNoteRecord: (req: DeleteRecordRequest): Promise<RecordMutationResult> =>
+      ipcRenderer.invoke('note:delete', req),
     getPathForFile: (file: File): string => {
       try {
         return webUtils.getPathForFile(file) || '';

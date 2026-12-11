@@ -30,14 +30,22 @@ test('late Excel reads cannot overwrite edited, reopened or switched contract fo
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
     server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
-    const source = fs.readFileSync(path.resolve('src/views/ContractsView.vue'), 'utf8');
-    const descriptor = parse(source).descriptor;
-    const bindings = compileScript(descriptor, { id: 'contract-import-race-test' }).bindings;
-    const compiled = compileTemplate({ source: descriptor.template.content, filename: 'ContractsView.vue', id: 'contract-import-race-test', compilerOptions: { mode: 'function', bindingMetadata: bindings } });
-    assert.deepEqual(compiled.errors, []);
-    const component = (await server.ssrLoadModule('/src/views/ContractsView.vue')).default;
-    const code = typescript.transpileModule(compiled.code, { compilerOptions: { target: typescript.ScriptTarget.ES2022 } }).outputText;
-    component.render = new Function('Vue', code)(vue);
+    async function loadComponent(file) {
+      const source = fs.readFileSync(path.resolve(file), 'utf8');
+      const descriptor = parse(source).descriptor;
+      const bindings = compileScript(descriptor, { id: file }).bindings;
+      const compiled = compileTemplate({ source: descriptor.template.content, filename: file, id: file, compilerOptions: { mode: 'function', bindingMetadata: bindings } });
+      assert.deepEqual(compiled.errors, []);
+      const component = (await server.ssrLoadModule(`/${file}`)).default;
+      const code = typescript.transpileModule(compiled.code, { compilerOptions: { target: typescript.ScriptTarget.ES2022 } }).outputText;
+      component.render = new Function('Vue', code)(vue);
+      return component;
+    }
+    await loadComponent('src/features/contracts/ContractAttachmentsPanel.vue');
+    await loadComponent('src/features/contracts/ContractClausesPanel.vue');
+    await loadComponent('src/features/contracts/ContractInstallmentsPanel.vue');
+    await loadComponent('src/features/contracts/ContractModulesTreePanel.vue');
+    const component = await loadComponent('src/views/ContractsView.vue');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const { exportContractModulesXlsx } = await server.ssrLoadModule('/src/utils/contractModulesXlsx.ts');

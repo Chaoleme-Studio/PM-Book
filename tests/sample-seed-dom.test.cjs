@@ -22,7 +22,7 @@ test('new sample has calendar spans and module milestones without changing the e
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const { createEmptyWorkspace, createSeedWorkspace, PM_ACCEPTANCE_CHECKLIST, PM_LIFECYCLE_FOLDERS } = await server.ssrLoadModule('/src/data/seed.ts');
     assert.equal(createEmptyWorkspace().workItems.length, 0);
     assert.equal(createEmptyWorkspace().milestones.length, 0);
@@ -94,7 +94,18 @@ test('new sample has calendar spans and module milestones without changing the e
     const { openDatabase, writeWorkspaceToDb, readWorkspaceFromDb } = require('../build/dist-electron/db.js');
     const sampleDbPath = path.join(dir, 'sample.db');
     let sampleDb = openDatabase(sampleDbPath);
-    writeWorkspaceToDb(sampleDb, JSON.parse(JSON.stringify(store.$state)));
+    // The test intentionally removes sample tasks while retaining their history.
+    const diskFixture = JSON.parse(JSON.stringify(store.$state));
+    const itemIds = new Set(diskFixture.workItems.map((item) => item.id));
+    const historicalLogs = diskFixture.worklogs.filter((entry) => entry.itemId && !itemIds.has(entry.itemId));
+    diskFixture.worklogs = diskFixture.worklogs.filter((entry) => !entry.itemId || itemIds.has(entry.itemId));
+    writeWorkspaceToDb(sampleDb, diskFixture);
+    sampleDb.exec('BEGIN IMMEDIATE');
+    try {
+      const { upsertWorklog } = require('../packages/sqlite/src/worklogs.cjs');
+      for (const entry of historicalLogs) upsertWorklog(sampleDb, entry, store.worklogs.findIndex((row) => row.id === entry.id));
+      sampleDb.exec('COMMIT');
+    } catch (error) { sampleDb.exec('ROLLBACK'); throw error; }
     sampleDb.close();
     sampleDb = openDatabase(sampleDbPath);
     const reopened = readWorkspaceFromDb(sampleDb);

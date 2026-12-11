@@ -143,6 +143,73 @@ test('quick capture separates title and summary and retains unsaved input withou
     const shiftEnter = new browser.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
     target.querySelector('textarea').dispatchEvent(shiftEnter);
     assert.equal(shiftEnter.defaultPrevented, false, 'Shift+Enter must insert a newline even with the mention picker open');
+
+    // A failed quick-capture save can remain in memory while another view
+    // creates a risk linked to it. Switching capture mode must not delete it.
+    await chooseTask(); await input('保存失败但已有关联的任务');
+    browser.desktop.saveWorkspace = async () => ({ ok: false, error: '模拟失败3' });
+    submit(); await tick();
+    const linkedItem = store.workItems[0];
+    const linkedRisk = store.createRisk({ projectId: 'P-001', title: '关联风险', linkedItemId: linkedItem.id });
+    const signalCountBeforeBlockedSwitch = store.signals.length;
+    const modeSelect = target.querySelector('[aria-label="选择录入类型"]');
+    modeSelect.value = 'signal';
+    modeSelect.dispatchEvent(new browser.Event('change', { bubbles: true }));
+    await vue.nextTick();
+    submitSignal(); await tick();
+    assert.ok(store.workItems.some((entry) => entry.id === linkedItem.id), 'linked task must survive mode switch');
+    assert.equal(linkedRisk.linkedItemId, linkedItem.id);
+    assert.equal(store.signals.length, signalCountBeforeBlockedSwitch, 'the blocked switch must not create a second record');
+    assert.equal(target.querySelector('textarea').value, '保存失败但已有关联的任务');
+    assert.ok(store.toasts.some((toast) => toast.message?.includes('已关联其他记录')));
+    browser.desktop.saveWorkspace = async () => ({ ok: true });
+
+    // Every other independently stored reference must also prevent silently
+    // discarding an otherwise pending item. After removing it, discard works.
+    const referenceCases = [
+      (id) => {
+        const other = store.workItems.find((entry) => entry.id !== id);
+        const previous = other.linkedItemIds;
+        other.linkedItemIds = [...(previous ?? []), id];
+        return () => { other.linkedItemIds = previous; };
+      },
+      (id) => {
+        const clauses = store.contracts[0].clauses;
+        clauses.push({ no: 'test', title: '临时条款', linkedItemIds: [id] });
+        return () => { clauses.pop(); };
+      },
+      (id) => {
+        const candidates = store.meetings[0].candidates;
+        candidates.push({ id: 'temporary-candidate', parentId: id, targetItemId: '', ownerId: '', text: '', mode: 'new', confirmed: false });
+        return () => { candidates.pop(); };
+      },
+      (id) => {
+        const todo = { id: 'temporary-todo', sourceKind: 'meeting', sourceRefId: 'candidate', targetItemId: id };
+        store.mentionTodos.push(todo);
+        return () => { store.mentionTodos.splice(store.mentionTodos.indexOf(todo), 1); };
+      },
+      (id) => {
+        const item = store.workItems.find((entry) => entry.id === id);
+        item.activities.push({ kind: 'progress', date: '2026-12-10', actor: 'U-ME', text: '新增的推进' });
+        return () => { item.activities.pop(); };
+      },
+    ];
+    for (const attach of referenceCases) {
+      const item = store.createWorkItem({ title: '待丢弃测试', projectId: 'P-001', openInInspector: false });
+      const detach = attach(item.id);
+      assert.equal(store.discardPendingQuickCapture('item', item.id), false);
+      assert.ok(store.workItems.some((entry) => entry.id === item.id));
+      detach();
+      assert.equal(store.discardPendingQuickCapture('item', item.id), true);
+    }
+
+    const signal = store.addSignal('已被引用的信息', 'P-001', []);
+    const referencingItem = store.createWorkItem({ title: '引用速记', openInInspector: false });
+    referencingItem.sources.push({ type: '手工记录', refId: signal.id, label: '', quote: '' });
+    assert.equal(store.discardPendingQuickCapture('signal', signal.id), false);
+    assert.ok(store.signals.some((entry) => entry.id === signal.id));
+    referencingItem.sources.pop();
+    assert.equal(store.discardPendingQuickCapture('signal', signal.id), true);
   } finally {
     app?.unmount();
     if (store) await store.flushPendingPersistence();

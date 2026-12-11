@@ -75,6 +75,8 @@ test('ProjectAnalyticsView renders 3 dimension tabs, computes budget burn/scope 
     chartComp.render = (ctx) =>
       vue.h('div', { class: 'chart-fixture', 'data-empty': String(Boolean(ctx.$props.isEmpty)) });
 
+    await loadComponent('src/features/analytics/AnalyticsBudgetTab.vue');
+    await loadComponent('src/features/analytics/AnalyticsDeliveryTab.vue');
     const analyticsView = await loadComponent('src/views/ProjectAnalyticsView.vue');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const { createEmptyWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');

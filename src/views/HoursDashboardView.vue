@@ -5,6 +5,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search } from 'lucid
 import { usePmBookStore } from '@/stores/pmbook';
 import { isPlannedWorklog } from '@/utils/itemActivity';
 import { formatLocalDate, getWeekRange, parseLocalDate } from '@/utils/week';
+import { isValidCalendarDate } from '@/utils/meetingSchedule';
 import PmChart from '@/components/charts/PmChart.vue';
 import { getChartTokens } from '@/utils/chartTheme';
 import type { Worklog } from '@/types/pmbook';
@@ -72,7 +73,7 @@ const bounds = computed<{ start: string; end: string }>(() => {
     const e = customEnd.value || t;
     return s <= e ? { start: s, end: e } : { start: e, end: s };
   }
-  const dates = store.worklogs.map((w) => w.date.slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const dates = store.worklogs.map((w) => (w.date ?? '').slice(0, 10)).filter(isValidCalendarDate).sort();
   return { start: dates[0] ?? `${dt.getFullYear()}-01-01`, end: dates[dates.length - 1] > t ? dates[dates.length - 1] : t };
 });
 
@@ -87,7 +88,8 @@ const scopedPersonLogs = computed<Worklog[]>(() =>
 
 const rangedAllLogs = computed<Worklog[]>(() =>
   scopedPersonLogs.value.filter((wl) => {
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
+    if (!isValidCalendarDate(d)) return rangeMode.value === 'all';
     return d >= bounds.value.start && d <= bounds.value.end;
   })
 );
@@ -95,6 +97,8 @@ const rangedAllLogs = computed<Worklog[]>(() =>
 const rangedLogs = computed<Worklog[]>(() =>
   rangedAllLogs.value.filter((wl) => !isPlannedWorklog(wl))
 );
+
+const undatedLogs = computed(() => rangedAllLogs.value.filter((wl) => !isValidCalendarDate((wl.date ?? '').slice(0, 10))));
 
 const contractRollup = computed(() => store.computeScopedRollup(rangedAllLogs.value));
 
@@ -113,7 +117,7 @@ const futureOutsideRangeInfo = computed<{ count: number; hours: number }>(() => 
   const t = today.value;
   const prefix = rangeMode.value === 'this_month' ? t.slice(0, 7) : t.slice(0, 4);
   const futureLogs = scopedPersonLogs.value.filter((wl) => {
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
     return d.startsWith(prefix) && d > t;
   });
   return {
@@ -144,7 +148,8 @@ const categoryAllocations = computed(() => {
 const dailyMap = computed<Map<string, { hours: number; pending: number; logs: Worklog[] }>>(() => {
   const map = new Map<string, { hours: number; pending: number; logs: Worklog[] }>();
   for (const wl of rangedLogs.value) {
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
+    if (!isValidCalendarDate(d)) continue;
     const cur = map.get(d) ?? { hours: 0, pending: 0, logs: [] };
     if (wl.hours === null) cur.pending += 1;
     else cur.hours += wl.hours;
@@ -163,7 +168,8 @@ const personDayMap = computed<
     { personId: string; date: string; hours: number; pending: number; logs: Worklog[] }
   >();
   for (const wl of rangedLogs.value) {
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
+    if (!isValidCalendarDate(d)) continue;
     const pid = wl.personId || 'U-ME';
     const key = `${pid}::${d}`;
     const cur = map.get(key) ?? { personId: pid, date: d, hours: 0, pending: 0, logs: [] };
@@ -178,7 +184,9 @@ const personDayMap = computed<
 const stdH = computed(() => store.hoursPerDay || 8);
 
 const kpi = computed(() => {
-  let totalHours = 0;
+  let datedHours = 0;
+  const undatedHours = undatedLogs.value.filter((wl) => !isPlannedWorklog(wl))
+    .reduce((sum, wl) => sum + (typeof wl.hours === 'number' && Number.isFinite(wl.hours) && wl.hours > 0 ? wl.hours : 0), 0);
   let loggedPersonDays = 0;
   let overDays = 0;
   let underDays = 0;
@@ -192,7 +200,7 @@ const kpi = computed(() => {
     if (pd.hours <= 0) continue;
     const roundedH = Math.round(pd.hours * 1000) / 1000;
     loggedPersonDays += 1;
-    totalHours += pd.hours;
+    datedHours += pd.hours;
     const rule = store.getHolidayRule(pd.date);
     if (rule?.type === 'workday') makeupWorkdayCount += 1;
 
@@ -258,14 +266,15 @@ const kpi = computed(() => {
   const prevPersonDaysSet = new Set<string>();
   for (const wl of scopedPersonLogs.value) {
     if (isPlannedWorklog(wl)) continue;
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
     if (d >= prevStart && d <= prevEnd && wl.hours !== null && wl.hours > 0) {
       prevHours += wl.hours;
       prevPersonDaysSet.add(`${wl.personId || 'U-ME'}::${d}`);
     }
   }
 
-  const avgDaily = loggedPersonDays > 0 ? totalHours / loggedPersonDays : 0;
+  const totalHours = datedHours + undatedHours;
+  const avgDaily = loggedPersonDays > 0 ? datedHours / loggedPersonDays : 0;
   const extraHours = workdayExtraHours + restDayHours;
 
   return {
@@ -293,7 +302,7 @@ const kpi = computed(() => {
     prevEnd,
     prevHours,
     prevDays: prevPersonDaysSet.size,
-    periodDelta: totalHours - prevHours,
+    periodDelta: datedHours - prevHours,
   };
 });
 
@@ -314,7 +323,7 @@ const heatmapCells = computed(() => {
   const monthLogsMap = new Map<string, { hours: number; pending: number }>();
   for (const wl of scopedPersonLogs.value) {
     if (isPlannedWorklog(wl)) continue;
-    const d = wl.date.slice(0, 10);
+    const d = (wl.date ?? '').slice(0, 10);
     if (!d.startsWith(heatmapMonth.value)) continue;
     const cur = monthLogsMap.get(d) ?? { hours: 0, pending: 0 };
     if (wl.hours === null) cur.pending += 1;
@@ -354,7 +363,7 @@ const heatmapCells = computed(() => {
 const selectedHmLogs = computed(() => {
   if (!selectedHmDate.value) return [];
   return scopedPersonLogs.value.filter(
-    (wl) => !isPlannedWorklog(wl) && wl.date.slice(0, 10) === selectedHmDate.value
+    (wl) => !isPlannedWorklog(wl) && (wl.date ?? '').slice(0, 10) === selectedHmDate.value
   );
 });
 
@@ -598,7 +607,7 @@ const projectAllocations = computed(() => {
         contractNames: contracts.map((c) => c.name),
         hours: data.hours,
         percent: Math.round((data.hours / total) * 100),
-        logs: [...data.logs].sort((a, b) => b.date.localeCompare(a.date)),
+        logs: [...data.logs].sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? ''))),
       };
     });
 });
@@ -611,7 +620,7 @@ function toggleProjectExpand(key: string): void {
 
 const searchedLogs = computed(() => {
   const q = searchKeyword.value.trim().toLowerCase();
-  const sorted = [...rangedLogs.value].sort((a, b) => b.date.localeCompare(a.date));
+  const sorted = [...rangedLogs.value].sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
   if (!q) return sorted.slice(0, 12);
   return sorted.filter((wl) => {
     const pName = wl.projectId ? store.getProject(wl.projectId)?.name ?? '' : '日常';
@@ -628,6 +637,9 @@ const searchedLogs = computed(() => {
         <div class="view-title-row">
           <h1 class="view-title">我的工时 · 数据看板</h1>
           <span class="pill slate mono">{{ bounds.start }} — {{ bounds.end }}</span>
+          <span v-if="undatedLogs.length" class="pill slate" title="日期缺失或无效的记录计入相应实际或计划总量，不计入日均、日期趋势和加班">
+            {{ undatedLogs.length }} 条未设置有效日期
+          </span>
           <span
             v-if="rangeMode === 'this_month' || rangeMode === 'this_year'"
             class="pill accent"
@@ -984,7 +996,7 @@ const searchedLogs = computed(() => {
                 :key="wl.id"
                 class="alloc-log-row"
               >
-                <span class="mono alloc-log-date">{{ wl.date }}</span>
+                <span class="mono alloc-log-date">{{ wl.date || '未设置日期' }}</span>
                 <strong class="mono alloc-log-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
                 <span class="log-note-text">{{ wl.note }}</span>
               </div>
@@ -1017,7 +1029,7 @@ const searchedLogs = computed(() => {
             class="search-result-row"
           >
             <div class="search-result-meta">
-              <span class="mono search-result-date">{{ wl.date }}</span>
+              <span class="mono search-result-date">{{ wl.date || '未设置日期' }}</span>
               <strong class="mono search-result-hrs">{{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补' }}</strong>
               <span class="pill slate pill-square pill-xs">
                 {{ wl.projectId ? store.getProject(wl.projectId)?.name || wl.projectId : '日常协调' }}

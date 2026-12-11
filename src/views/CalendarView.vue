@@ -8,7 +8,7 @@ import { Bell, CalendarClock, Check, ChevronLeft, ChevronRight, Flag, Mic, Trash
 import { usePmBookStore } from '@/stores/pmbook';
 import { formatLocalDate, parseLocalDate } from '@/utils/week';
 import { isPlannedWorklog } from '@/utils/itemActivity';
-import { meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import { isValidCalendarDate, meetingCalendarOccurrences, meetingOccurrences, resolveMeetingWorklog } from '@/utils/meetingSchedule';
 import { getRecurringTaskOccurrences } from '@/utils/recurringTasks';
 import { findContractAndModule, flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import type { Meeting, MentionTodo, WorkItem, Worklog } from '@/types/pmbook';
@@ -302,8 +302,8 @@ const filteredWorklogs = computed<Worklog[]>(() =>
 const hoursByDate = computed<Record<string, number>>(() => {
   const map: Record<string, number> = {};
   for (const wl of filteredWorklogs.value) {
-    const d = wl.date.slice(0, 10);
-    if (!isYmd(d)) continue;
+    const d = (wl.date ?? '').slice(0, 10);
+    if (!isValidCalendarDate(d)) continue;
     if (!isPlannedWorklog(wl)) map[d] = (map[d] || 0) + (wl.hours ?? 0);
   }
   return map;
@@ -499,8 +499,8 @@ const allSpanEvents = computed<CalendarSpanEvent[]>(() => {
   // 5. Daily Worklog summary bars (exact wl.date where work was logged)
   const logsByDay = new Map<string, Worklog[]>();
   for (const wl of filteredWorklogs.value) {
-    const d = wl.date.slice(0, 10);
-    if (!isYmd(d)) continue;
+    const d = (wl.date ?? '').slice(0, 10);
+    if (!isValidCalendarDate(d)) continue;
     const arr = logsByDay.get(d) ?? [];
     arr.push(wl);
     logsByDay.set(d, arr);
@@ -658,7 +658,7 @@ const yearMonths = computed(() => {
 
 // Selected day detail records
 const selectedDayWorklogs = computed(() =>
-  filteredWorklogs.value.filter((wl) => wl.date.slice(0, 10) === selectedDate.value)
+  filteredWorklogs.value.filter((wl) => (wl.date ?? '').slice(0, 10) === selectedDate.value)
 );
 const selectedDayItems = computed(() => {
   const d = selectedDate.value;

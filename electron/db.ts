@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 
 export const DB_FILENAME = 'pmbook.db';
 export const SAMPLE_DB_FILENAME = 'pmbook-sample.db';
@@ -37,149 +38,43 @@ export function generateWorkspaceUid(): string {
 }
 
 export function openDatabase(dbPath: string): DatabaseSync {
+  const existing = fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0;
+  const checkWritable = (conn: DatabaseSync) => {
+    const hasMeta = conn.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'meta'").get();
+    if (hasMeta) assertDatabaseNotRetired(conn, dbPath);
+  };
+  // Check retirement and interrupted migrations before opening the file for
+  // writes, changing its journal mode or creating a schema backup.
+  if (existing) {
+    const probe = new DatabaseSync(dbPath, { readOnly: true });
+    try { checkWritable(probe); } finally { probe.close(); }
+  }
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec('PRAGMA busy_timeout = 5000;');
-  initSchema(db);
   try {
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    if (!existing) db.exec('PRAGMA journal_mode = WAL;');
+    const { beginWriteWithSchemaBackup } = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'schema-open.cjs')
+    ) as { beginWriteWithSchemaBackup(db: DatabaseSync, dbPath: string, guard: (conn: DatabaseSync) => void): void };
+    beginWriteWithSchemaBackup(db, dbPath, checkWritable);
     if (getMeta(db, 'initialized') === '1' && !(getMeta(db, 'workspace_uid') || '').trim()) {
       setMeta(db, 'workspace_uid', generateWorkspaceUid());
     }
-  } catch {
-    // Best-effort backfill of workspace_uid on legacy initialized databases
+    db.exec('COMMIT');
+  } catch (error) {
+    try { if (db.isTransaction) db.exec('ROLLBACK'); } catch { /* retain the original error */ }
+    db.close();
+    throw error;
   }
   return db;
 }
 
 export function initSchema(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS meta (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS projects (
-      id TEXT PRIMARY KEY,
-      code TEXT NOT NULL,
-      name TEXT NOT NULL,
-      archived INTEGER NOT NULL DEFAULT 0,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS people (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS work_items (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL,
-      owner_id TEXT NOT NULL DEFAULT '',
-      last_moved_at TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS signals (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS meetings (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS files (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      folder TEXT NOT NULL DEFAULT '',
-      relative_path TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'ok',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS contracts (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      direction TEXT NOT NULL DEFAULT 'receivable',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS worklogs (
-      id TEXT PRIMARY KEY,
-      date TEXT NOT NULL,
-      person_id TEXT NOT NULL DEFAULT 'U-ME',
-      project_id TEXT NOT NULL DEFAULT '',
-      item_id TEXT NOT NULL DEFAULT '',
-      hours REAL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS report_snapshots (
-      id TEXT PRIMARY KEY,
-      period TEXT NOT NULL,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS notifications (
-      id TEXT PRIMARY KEY,
-      timestamp TEXT NOT NULL,
-      read INTEGER NOT NULL DEFAULT 0,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS notes (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      pinned INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS milestones (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      target_date TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT '未开始',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS risks (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL DEFAULT '',
-      level TEXT NOT NULL DEFAULT '中',
-      status TEXT NOT NULL DEFAULT '开放',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS mention_todos (
-      id TEXT PRIMARY KEY,
-      person_id TEXT NOT NULL DEFAULT '',
-      project_id TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      payload TEXT NOT NULL
-    );
-  `);
+  const { ensureWorkspaceSchema } = createRequire(__filename)(
+    path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'migrations.cjs')
+  ) as { ensureWorkspaceSchema(db: DatabaseSync): void };
+  ensureWorkspaceSchema(db);
 }
 
 function getMeta(db: DatabaseSync, key: string): string | null {
@@ -192,6 +87,358 @@ function setMeta(db: DatabaseSync, key: string, value: string): void {
     key,
     value
   );
+}
+
+interface PeopleRepository {
+  peopleTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readPeople(db: DatabaseSync): unknown[];
+  upsertPerson(db: DatabaseSync, person: unknown, sortOrder: number, options?: { updateSortOrder?: boolean }): void;
+  deletePerson(db: DatabaseSync, id: string): void;
+}
+
+interface ProjectsRepository {
+  projectsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readProjects(db: DatabaseSync): unknown[];
+  upsertProject(db: DatabaseSync, project: unknown, sortOrder: number, options?: { updateSortOrder?: boolean }): void;
+  deleteProject(db: DatabaseSync, id: string): void;
+}
+
+interface WorkItemsRepository {
+  workItemsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readWorkItems(db: DatabaseSync): unknown[];
+  canonicalizeWorkItem(item: unknown, sortOrder: number): unknown;
+  upsertWorkItem(db: DatabaseSync, item: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteWorkItem(db: DatabaseSync, id: string): void;
+}
+
+interface WorklogsRepository {
+  worklogsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readWorklogs(db: DatabaseSync): unknown[];
+  upsertWorklog(db: DatabaseSync, worklog: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteWorklog(db: DatabaseSync, id: string): void;
+}
+
+interface MeetingsRepository {
+  meetingsTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readMeetings(db: DatabaseSync): unknown[];
+  canonicalizeMeeting(meeting: unknown, sortOrder: number): unknown;
+  upsertMeeting(db: DatabaseSync, meeting: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteMeeting(db: DatabaseSync, id: string): void;
+}
+
+interface ContractsRepository {
+  contractTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readContracts(db: DatabaseSync): unknown[];
+  validateContract(contract: unknown, id: string): void;
+  canonicalContract(contract: unknown): unknown;
+  upsertContract(db: DatabaseSync, contract: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteContract(db: DatabaseSync, id: string): void;
+}
+
+interface FilesRepository {
+  filesTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readFiles(db: DatabaseSync): unknown[];
+  canonicalizeFile(file: unknown, sortOrder: number): unknown;
+  upsertFile(db: DatabaseSync, file: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteFileReference(db: DatabaseSync, id: string): void;
+}
+
+interface MilestonesRepository {
+  milestonesTableState(db: DatabaseSync): 'missing' | 'legacy' | 'relational';
+  readMilestones(db: DatabaseSync): unknown[];
+  canonicalizeMilestone(milestone: unknown, sortOrder: number): unknown;
+  upsertMilestone(db: DatabaseSync, milestone: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteMilestone(db: DatabaseSync, id: string): void;
+}
+
+interface AncillaryRepository {
+  ancillaryTableState(db: DatabaseSync, table: string): 'missing' | 'legacy' | 'relational';
+  readAncillary(db: DatabaseSync, table: string): unknown[];
+  canonicalizeAncillary(table: string, record: unknown): unknown;
+  upsertAncillary(db: DatabaseSync, table: string, record: unknown, sortOrder: number, options: { updateSortOrder: boolean }): void;
+  deleteAncillary(db: DatabaseSync, table: string, id: string): void;
+}
+
+export interface FtsSearchInput {
+  query: string;
+  projectId?: string;
+  limit?: number;
+  sampleMode?: boolean;
+}
+
+export interface FtsSearchHit {
+  entityType: string;
+  entityId: string;
+  projectId: string;
+  title: string;
+  snippet: string;
+}
+
+export interface AnalyticsQueryInput {
+  projectId?: string;
+  personId?: string;
+  startDate?: string;
+  endDate?: string;
+  sampleMode?: boolean;
+}
+
+export interface WorkspaceAnalyticsSummary {
+  hoursSummary: {
+    totalActualHours: number;
+    totalPlannedHours: number;
+    worklogCount: number;
+  };
+  byProject: Array<{
+    projectId: string;
+    projectName: string;
+    budgetDays: number | null;
+    actualHours: number;
+    plannedHours: number;
+    worklogCount: number;
+    openItemCount: number;
+    doneItemCount: number;
+  }>;
+  byPerson: Array<{
+    personId: string;
+    personName: string;
+    actualHours: number;
+    plannedHours: number;
+    worklogCount: number;
+  }>;
+  byContractScope: Array<{
+    scope: string;
+    actualHours: number;
+    worklogCount: number;
+  }>;
+  byWorkCategory: Array<{
+    category: string;
+    actualHours: number;
+    worklogCount: number;
+  }>;
+  itemHealth: {
+    totalItems: number;
+    activeItems: number;
+    doneItems: number;
+    terminatedItems: number;
+    waitingFeedbackItems: number;
+    overdueCount: number;
+  };
+}
+
+interface RecordNotification {
+  id: string;
+  message: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  timestamp: string;
+  read: boolean;
+}
+
+export interface WorklogSaveRequest {
+  sampleMode?: boolean;
+  expectedWorkspaceUid: string;
+  expectedRevision: number;
+  worklog: Record<string, unknown>;
+  sortOrder?: number;
+  notification?: RecordNotification;
+}
+
+export interface NoteSaveRequest {
+  sampleMode?: boolean;
+  expectedWorkspaceUid: string;
+  expectedRevision: number;
+  note: Record<string, unknown>;
+  sortOrder?: number;
+}
+
+export interface DeleteRecordRequest {
+  sampleMode?: boolean;
+  expectedWorkspaceUid: string;
+  expectedRevision: number;
+  id: string;
+  notification?: RecordNotification;
+}
+
+export interface RecordMutationResult {
+  revision: number;
+  workspaceUid: string;
+}
+
+interface SearchFtsRepository {
+  rebuildWorkspaceFts(db: DatabaseSync): { indexedCount: number };
+  syncWorkspaceFts(db: DatabaseSync, changes: Record<string, string[]>): { indexedCount: number };
+  searchWorkspaceFts(
+    db: DatabaseSync,
+    rawQuery: string,
+    options?: { projectId?: string; limit?: number; entityTypes?: string[] }
+  ): FtsSearchHit[];
+}
+
+interface AnalyticsQueriesRepository {
+  queryWorkspaceAnalytics(
+    db: DatabaseSync,
+    options?: { projectId?: string; personId?: string; startDate?: string; endDate?: string }
+  ): WorkspaceAnalyticsSummary;
+}
+
+interface SchemaValidator<T> {
+  parse(value: unknown, label?: string): T;
+}
+
+interface CoreValidationModule {
+  ftsQueryInputSchema: SchemaValidator<{ query: string; projectId?: string; limit?: number }>;
+  analyticsQueryInputSchema: SchemaValidator<{ projectId?: string; personId?: string; startDate?: string; endDate?: string }>;
+  worklogSaveCommandSchema: SchemaValidator<{
+    expectedWorkspaceUid: string;
+    expectedRevision: number;
+    worklog: Record<string, unknown> & {
+      id: string;
+      date?: string;
+      personId?: string;
+      projectId?: string;
+      itemId?: string;
+      hours?: number | null;
+      note?: string;
+    };
+    sortOrder?: number;
+    notification?: RecordNotification;
+  }>;
+  noteSaveCommandSchema: SchemaValidator<{
+    expectedWorkspaceUid: string;
+    expectedRevision: number;
+    note: Record<string, unknown> & {
+      id: string;
+      title: string;
+      projectId: string;
+      contentHtml: string;
+      pinned: boolean;
+      createdAt: string;
+      updatedAt: string;
+    };
+    sortOrder?: number;
+  }>;
+  deleteRecordCommandSchema: SchemaValidator<{
+    expectedWorkspaceUid: string;
+    expectedRevision: number;
+    id: string;
+    notification?: RecordNotification;
+  }>;
+}
+
+let peopleRepository: PeopleRepository | undefined;
+let projectsRepository: ProjectsRepository | undefined;
+let workItemsRepository: WorkItemsRepository | undefined;
+let ancillaryRepository: AncillaryRepository | undefined;
+let worklogsRepository: WorklogsRepository | undefined;
+let meetingsRepository: MeetingsRepository | undefined;
+let contractsRepository: ContractsRepository | undefined;
+let filesRepository: FilesRepository | undefined;
+let milestonesRepository: MilestonesRepository | undefined;
+let searchFtsRepository: SearchFtsRepository | undefined;
+let analyticsQueriesRepository: AnalyticsQueriesRepository | undefined;
+let coreValidationModule: CoreValidationModule | undefined;
+
+function getPeopleRepository(): PeopleRepository {
+  if (!peopleRepository) {
+    peopleRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'people.cjs')
+    ) as PeopleRepository;
+  }
+  return peopleRepository;
+}
+
+function getProjectsRepository(): ProjectsRepository {
+  if (!projectsRepository) {
+    projectsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'projects.cjs')
+    ) as ProjectsRepository;
+  }
+  return projectsRepository;
+}
+
+function getSearchFtsRepository(): SearchFtsRepository {
+  if (!searchFtsRepository) {
+    searchFtsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'search-fts.cjs')
+    ) as SearchFtsRepository;
+  }
+  return searchFtsRepository;
+}
+
+function getAnalyticsQueriesRepository(): AnalyticsQueriesRepository {
+  if (!analyticsQueriesRepository) {
+    analyticsQueriesRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'analytics-queries.cjs')
+    ) as AnalyticsQueriesRepository;
+  }
+  return analyticsQueriesRepository;
+}
+
+function getCoreValidation(): CoreValidationModule {
+  if (!coreValidationModule) {
+    coreValidationModule = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'core', 'src', 'validation.ts')
+    ) as CoreValidationModule;
+  }
+  return coreValidationModule;
+}
+
+function getWorkItemsRepository(): WorkItemsRepository {
+  if (!workItemsRepository) {
+    workItemsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'work-items.cjs')
+    ) as WorkItemsRepository;
+  }
+  return workItemsRepository;
+}
+
+function getWorklogsRepository(): WorklogsRepository {
+  if (!worklogsRepository) {
+    worklogsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'worklogs.cjs')
+    ) as WorklogsRepository;
+  }
+  return worklogsRepository;
+}
+
+function getMeetingsRepository(): MeetingsRepository {
+  if (!meetingsRepository) {
+    meetingsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'meetings.cjs')
+    ) as MeetingsRepository;
+  }
+  return meetingsRepository;
+}
+
+function getContractsRepository(): ContractsRepository {
+  if (!contractsRepository) {
+    contractsRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'relational-contracts.cjs')
+    ) as ContractsRepository;
+  }
+  return contractsRepository;
+}
+
+function getFilesRepository(): FilesRepository {
+  if (!filesRepository) filesRepository = createRequire(__filename)(
+    path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'files.cjs')
+  ) as FilesRepository;
+  return filesRepository;
+}
+
+function getMilestonesRepository(): MilestonesRepository {
+  if (!milestonesRepository) milestonesRepository = createRequire(__filename)(
+    path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'milestones.cjs')
+  ) as MilestonesRepository;
+  return milestonesRepository;
+}
+
+function getAncillaryRepository(): AncillaryRepository {
+  if (!ancillaryRepository) {
+    ancillaryRepository = createRequire(__filename)(
+      path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'relational-ancillary.cjs')
+    ) as AncillaryRepository;
+  }
+  return ancillaryRepository;
 }
 
 export function allocateNextId(db: DatabaseSync, prefix: string, existingIds: string[] = [], padWidth = 3): string {
@@ -281,6 +528,178 @@ function stableJson(val: unknown): string {
   return JSON.stringify(val ?? null);
 }
 
+// Relation migration reconstructs records in a different key order and turns
+// a few legacy omissions into explicit domain defaults. Compare only those
+// migrated entity types semantically; keep other collections' merge policy intact.
+const RELATIONAL_ENTITY_KEYS = new Set(['projects', 'people', 'workItems', 'worklogs', 'meetings', 'contracts', 'files', 'milestones', 'signals', 'notes', 'notifications', 'mentionTodos', 'risks', 'reportSnapshots']);
+const WORK_ITEM_RELATIONS = new Set([
+  'relatedProjectIds', 'participantIds', 'assignments', 'linkedItemIds', 'sources',
+  'actions', 'activities', 'fileIds', 'recurringCompletions',
+]);
+function normalizeJsonShape(value: unknown): unknown {
+  if (typeof value === 'number' && value === 0) return 0;
+  if (Array.isArray(value)) return value.map((entry) => entry === undefined ? null : normalizeJsonShape(entry));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .map(([key, entry]) => [key, normalizeJsonShape(entry)]));
+  }
+  return value;
+}
+function emptyRelation(value: unknown): unknown {
+  return value === undefined || value === null ? [] : value;
+}
+function normalizeActivityForMerge(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const activity = { ...(value as Record<string, unknown>) };
+  activity.mentions = emptyRelation(activity.mentions);
+  activity.attachmentFileIds = emptyRelation(activity.attachmentFileIds);
+  return activity;
+}
+function normalizeMeetingCandidateForMerge(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const candidate = { ...(value as Record<string, unknown>) };
+  if (candidate.parentId === null) delete candidate.parentId;
+  return candidate;
+}
+function normalizeMeetingRecurrenceForMerge(value: unknown): unknown {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return value;
+  const recurrence = { ...(value as Record<string, unknown>) };
+  if (recurrence.exceptions === undefined || recurrence.exceptions === null) recurrence.exceptions = {};
+  return recurrence;
+}
+const CONTRACT_COLLECTIONS = new Set(['modules', 'clauses', 'teams', 'attachments', 'installments']);
+const INSTALLMENT_COLLECTIONS = new Set(['conditions', 'applyMaterials', 'extraMaterials', 'invoiceFiles', 'attachments', 'payments', 'receipts']);
+function contractIdForMerge(recordId: string): string {
+  const childIndex = recordId.search(/\.(?:modules|clauses|teams|installments|attachments)\[/);
+  return childIndex < 0 ? recordId : recordId.slice(0, childIndex);
+}
+function normalizeContractChildForMerge(field: string, value: unknown, contractId: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const child = { ...(value as Record<string, unknown>) };
+  if (field === 'modules') {
+    if (child.contractId === undefined || child.contractId === '') child.contractId = contractId;
+    if (child.parentId === undefined) child.parentId = null;
+    if (child.code === undefined) child.code = '';
+    if (child.name === undefined) child.name = '';
+    if (child.scope === undefined) child.scope = 'in';
+  } else if (field === 'clauses' && child.linkedItemIds === undefined) child.linkedItemIds = [];
+  else if (field === 'teams' && child.memberIds === undefined) child.memberIds = [];
+  else if (field === 'installments') {
+    for (const key of INSTALLMENT_COLLECTIONS) if (child[key] === undefined) child[key] = [];
+  }
+  return child;
+}
+function sortedJsonShape(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortedJsonShape);
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [key, sortedJsonShape(entry)])
+  );
+  return value;
+}
+function normalizeMergeField(collection: string, recordId: string, field: string, value: unknown): unknown {
+  if (collection === 'projects') {
+    if (field === 'members' && value === undefined) return [];
+    if (field === 'budgetDays' && value === undefined) return null;
+  }
+  if (collection === 'people' && field === 'tags' && value === undefined) return [];
+  if (collection === 'worklogs' && field === 'hours' && value === undefined) return null;
+  if ((collection === 'files' && field === 'linkedItems') || (collection === 'milestones' && field === 'fileIds')) return emptyRelation(value);
+  if (((collection === 'signals' && field === 'mentions') || (collection === 'notes' && ['tags', 'linkedMeetingIds', 'linkedItemIds'].includes(field)) ||
+       (collection === 'reportSnapshots' && field === 'reportTags')) && value === undefined) return [];
+  if (collection === 'contracts') {
+    const parentId = contractIdForMerge(recordId);
+    if (CONTRACT_COLLECTIONS.has(field)) {
+      const normalized = value === undefined ? [] : value;
+      return Array.isArray(normalized) ? normalized.map((entry) => normalizeContractChildForMerge(field, entry, parentId)) : normalized;
+    }
+    if (recordId.includes('.modules[')) {
+      if (field === 'parentId' && value === undefined) return null;
+      if (field === 'contractId' && (value === undefined || value === '')) return parentId;
+      if ((field === 'code' || field === 'name') && value === undefined) return '';
+      if (field === 'scope' && value === undefined) return 'in';
+    }
+    if ((recordId.includes('.clauses[') && field === 'linkedItemIds') ||
+        (recordId.includes('.teams[') && field === 'memberIds') ||
+        (recordId.includes('.installments[') && INSTALLMENT_COLLECTIONS.has(field))) {
+      if (value === undefined) return [];
+    }
+  }
+  if (collection === 'meetings') {
+    if (recordId.includes('.candidates[') && field === 'parentId' && value === null) return undefined;
+    if (field === 'recurrence') return normalizeMeetingRecurrenceForMerge(value);
+    if (['relatedProjectIds', 'attendees', 'mediaFiles', 'notesHtml', 'chapters', 'candidates'].includes(field)) {
+      const normalized = emptyRelation(value);
+      if (field === 'candidates' && Array.isArray(normalized)) return normalized.map(normalizeMeetingCandidateForMerge);
+      return normalized;
+    }
+  }
+  if (collection === 'workItems') {
+    if (recordId.includes('.activities[') && (field === 'mentions' || field === 'attachmentFileIds')) return emptyRelation(value);
+    if (WORK_ITEM_RELATIONS.has(field)) {
+      const normalized = emptyRelation(value);
+      if (field === 'activities' && Array.isArray(normalized)) return normalized.map(normalizeActivityForMerge);
+      return normalized;
+    }
+    if ((field === 'parentId' || field === 'contractRef' || field === 'attributionMode' || field === 'contractScope' || field === 'estimatedHours') && value === undefined) return null;
+    if (field === 'recurrence' && value === null) return undefined;
+  }
+  return value;
+}
+function mergeFieldEqual(collection: string, recordId: string, field: string, left: unknown, right: unknown): boolean {
+  // An absent recurrence exception means the meeting takes place normally;
+  // an explicit null means cancellation. Their difference must survive merge.
+  if (collection === 'meetings' && recordId.endsWith('.exceptions')) {
+    return isDeepStrictEqual(normalizeJsonShape(left), normalizeJsonShape(right));
+  }
+  if (!RELATIONAL_ENTITY_KEYS.has(collection)) return stableJson(left) === stableJson(right);
+  return isDeepStrictEqual(normalizeJsonShape(normalizeMergeField(collection, recordId, field, left)), normalizeJsonShape(normalizeMergeField(collection, recordId, field, right)));
+}
+function normalizedEntityForMerge(collection: string, value: Record<string, unknown>): Record<string, unknown> {
+  const entity = { ...value };
+  const defaults: Record<string, string[]> = {
+    projects: ['members', 'budgetDays'], people: ['tags'], worklogs: ['hours'],
+    meetings: ['relatedProjectIds', 'attendees', 'mediaFiles', 'notesHtml', 'chapters', 'candidates', 'recurrence'],
+    contracts: [...CONTRACT_COLLECTIONS],
+    files: ['linkedItems'], milestones: ['fileIds'],
+    signals: ['mentions'], notes: ['tags', 'linkedMeetingIds', 'linkedItemIds'], reportSnapshots: ['reportTags'],
+    workItems: [...WORK_ITEM_RELATIONS, 'parentId', 'contractRef', 'attributionMode', 'contractScope', 'estimatedHours', 'recurrence'],
+  };
+  for (const key of defaults[collection] ?? []) {
+    const normalized = normalizeMergeField(collection, typeof entity.id === 'string' ? entity.id : '', key, entity[key]);
+    if (normalized === undefined) delete entity[key];
+    else entity[key] = normalized;
+  }
+  return entity;
+}
+function mergeEntityEqual(collection: string, left: Record<string, unknown>, right: Record<string, unknown>): boolean {
+  if (!RELATIONAL_ENTITY_KEYS.has(collection)) return stableJson(left) === stableJson(right);
+  return isDeepStrictEqual(normalizeJsonShape(normalizedEntityForMerge(collection, left)), normalizeJsonShape(normalizedEntityForMerge(collection, right)));
+}
+function mergeSubItemEqual(collection: string, field: string, left: unknown, right: unknown, recordId = ''): boolean {
+  if (collection === 'workItems' && field === 'activities') {
+    return isDeepStrictEqual(normalizeJsonShape(normalizeActivityForMerge(left)), normalizeJsonShape(normalizeActivityForMerge(right)));
+  }
+  if (collection === 'meetings' && field === 'candidates') {
+    return isDeepStrictEqual(normalizeJsonShape(normalizeMeetingCandidateForMerge(left)), normalizeJsonShape(normalizeMeetingCandidateForMerge(right)));
+  }
+  if (collection === 'contracts' && CONTRACT_COLLECTIONS.has(field)) {
+    return isDeepStrictEqual(normalizeJsonShape(normalizeContractChildForMerge(field, left, contractIdForMerge(recordId))),
+      normalizeJsonShape(normalizeContractChildForMerge(field, right, contractIdForMerge(recordId))));
+  }
+  if (collection === 'contracts' && recordId.includes('.installments[') && INSTALLMENT_COLLECTIONS.has(field)) {
+    return isDeepStrictEqual(normalizeJsonShape(left), normalizeJsonShape(right));
+  }
+  const relationalChildren = collection === 'projects' ? new Set(['members'])
+    : collection === 'workItems' ? new Set(['assignments', 'sources', 'actions', 'recurringCompletions'])
+      : collection === 'meetings' ? new Set(['mediaFiles', 'chapters']) : null;
+  return relationalChildren?.has(field)
+    ? isDeepStrictEqual(normalizeJsonShape(left), normalizeJsonShape(right))
+    : stableJson(left) === stableJson(right);
+}
+
 const COLLECTION_PREFIX_MAP: Record<string, { prefix: string; padWidth: number }> = {
   projects: { prefix: 'P', padWidth: 3 },
   people: { prefix: 'U', padWidth: 2 },
@@ -305,6 +724,12 @@ const APPENDABLE_SUBARRAY_KEYS = new Set([
   'assignments',
   'candidates',
   'members',
+  'teams',
+  'conditions',
+  'applyMaterials',
+  'extraMaterials',
+  'invoiceFiles',
+  'receipts',
   'modules',
   'clauses',
   'installments',
@@ -326,7 +751,7 @@ export interface MergeConflict {
   desktopValue: unknown;
 }
 
-function subItemKey(field: string, item: unknown): string {
+function subItemKey(field: string, item: unknown, collection = '', recordId = ''): string {
   if (!item || typeof item !== 'object') return stableJson(item);
   const rec = item as Record<string, unknown>;
   if (field === 'activities' && typeof rec.worklogId === 'string' && rec.worklogId) {
@@ -338,6 +763,9 @@ function subItemKey(field: string, item: unknown): string {
     return `occ:${rec.occurrenceDate}`;
   }
   if (typeof rec.id === 'string' && rec.id) return `id:${rec.id}`;
+  if (field === 'candidates' && collection === 'meetings') {
+    return `candidate:${JSON.stringify(sortedJsonShape(normalizeJsonShape(normalizeMeetingCandidateForMerge(item))))}`;
+  }
   if (field === 'activities') {
     return `act:${rec.date ?? ''}|${rec.actor ?? ''}|${rec.kind ?? ''}|${rec.text ?? ''}`;
   }
@@ -353,7 +781,97 @@ function subItemKey(field: string, item: unknown): string {
   if (field === 'payments') {
     return `pay:${rec.date ?? ''}|${rec.amount ?? ''}|${rec.channel ?? ''}|${rec.note ?? ''}`;
   }
+  // Contract rows reconstructed by SQLite use a fixed property order. Legacy
+  // anonymous conditions/materials/attachments may use another order, so
+  // their identity must follow the same semantic defaults as their equality.
+  if (collection === 'contracts') {
+    const normalized = normalizeContractChildForMerge(field, item, contractIdForMerge(recordId));
+    return `contract-child:${JSON.stringify(sortedJsonShape(normalizeJsonShape(normalized)))}`;
+  }
   return stableJson(item);
+}
+
+// Legacy arrays may contain indistinguishable historical entries. A Map keyed
+// by their derived identity silently collapses those entries. Pair unchanged
+// occurrences first, then conservatively pair the remaining occurrences and
+// retain edited entries that concurrently disappear on the other side.
+function mergeSubArrayWithDuplicates(
+  collectionKey: string,
+  recordId: string,
+  field: string,
+  base: unknown[],
+  next: unknown[],
+  current: unknown[],
+  conflicts: MergeConflict[]
+): unknown[] {
+  const keys = base.map((entry) => subItemKey(field, entry, collectionKey, recordId));
+  const match = (side: unknown[]) => {
+    const sideKeys = side.map((entry) => subItemKey(field, entry, collectionKey, recordId));
+    const baseToSide = new Map<number, number>();
+    const usedSide = new Set<number>();
+    for (let s = 0; s < side.length; s += 1) {
+      const b = base.findIndex((entry, index) => !baseToSide.has(index) && keys[index] === sideKeys[s] && mergeSubItemEqual(collectionKey, field, entry, side[s], recordId));
+      if (b >= 0) { baseToSide.set(b, s); usedSide.add(s); }
+    }
+    for (let s = 0; s < side.length; s += 1) {
+      if (usedSide.has(s)) continue;
+      const b = keys.findIndex((key, index) => !baseToSide.has(index) && key === sideKeys[s]);
+      if (b >= 0) { baseToSide.set(b, s); usedSide.add(s); }
+    }
+    return { baseToSide, usedSide, sideKeys };
+  };
+  const a = match(next);
+  const b = match(current);
+  const added: unknown[] = [];
+  const pairedCurrentAdds = new Set<number>();
+  for (let ni = 0; ni < next.length; ni += 1) {
+    if (a.usedSide.has(ni)) continue;
+    const candidate = next[ni];
+    const anonymousActivity = field === 'activities' && candidate && typeof candidate === 'object' &&
+      !(candidate as Record<string, unknown>).id && !(candidate as Record<string, unknown>).worklogId;
+    let ci = -1;
+    if (!anonymousActivity) {
+      ci = current.findIndex((value, index) => !b.usedSide.has(index) && !pairedCurrentAdds.has(index) &&
+        b.sideKeys[index] === a.sideKeys[ni] && mergeSubItemEqual(collectionKey, field, candidate, value, recordId));
+      if (ci < 0) ci = current.findIndex((_value, index) => !b.usedSide.has(index) && !pairedCurrentAdds.has(index) && b.sideKeys[index] === a.sideKeys[ni]);
+    }
+    added.push(candidate);
+    if (ci >= 0) {
+      pairedCurrentAdds.add(ci);
+      if (!mergeSubItemEqual(collectionKey, field, candidate, current[ci], recordId)) {
+        conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${a.sideKeys[ni]}]`, desktopValue: candidate, cliValue: current[ci] });
+      }
+    }
+  }
+  for (let ci = 0; ci < current.length; ci += 1) if (!b.usedSide.has(ci) && !pairedCurrentAdds.has(ci)) added.push(current[ci]);
+
+  const retained: Array<{ order: number; value: unknown }> = [];
+  for (let index = 0; index < base.length; index += 1) {
+    const ni = a.baseToSide.get(index);
+    const ci = b.baseToSide.get(index);
+    const before = base[index];
+    const desktop = ni === undefined ? undefined : next[ni];
+    const external = ci === undefined ? undefined : current[ci];
+    const changedDesktop = ni !== undefined && !mergeSubItemEqual(collectionKey, field, before, desktop, recordId);
+    const changedExternal = ci !== undefined && !mergeSubItemEqual(collectionKey, field, before, external, recordId);
+    if (ni === undefined && ci === undefined) continue;
+    if (ni === undefined || ci === undefined) {
+      if (!changedDesktop && !changedExternal) continue;
+      conflicts.push({ collection: collectionKey, id: recordId, field: `${field}[${keys[index]}]`, desktopValue: desktop, cliValue: external });
+      retained.push({ order: ni ?? next.length + (ci ?? 0), value: ni === undefined ? external : desktop });
+      continue;
+    }
+    let value = changedDesktop ? desktop : external;
+    if (changedDesktop && changedExternal && before && desktop && external &&
+        typeof before === 'object' && typeof desktop === 'object' && typeof external === 'object' &&
+        !Array.isArray(before) && !Array.isArray(desktop) && !Array.isArray(external)) {
+      value = mergeRecordFields(collectionKey, `${recordId}.${field}[${keys[index]}]`,
+        before as Record<string, unknown>, desktop as Record<string, unknown>, external as Record<string, unknown>, conflicts);
+    }
+    retained.push({ order: ni, value });
+  }
+  retained.sort((left, right) => left.order - right.order);
+  return [...added, ...retained.map((entry) => entry.value)];
 }
 
 function mergeSubArray(
@@ -369,10 +887,34 @@ function mergeSubArray(
   const nextArr = Array.isArray(nextVal) ? nextVal : [];
   const currArr = Array.isArray(currVal) ? currVal : [];
 
+  const hasRepeatedKey = (entries: unknown[]) => {
+    const keys = entries.map((entry) => subItemKey(field, entry, collectionKey, recordId));
+    return new Set(keys).size !== keys.length;
+  };
+  // Two clients may independently append identical legacy activities, even
+  // when there was no duplicate in the base. Without an ID those are two
+  // distinct observations, not a shared identity to collapse.
+  const baseKeys = new Set(baseArr.map((entry) => subItemKey(field, entry, collectionKey, recordId)));
+  const anonymousKey = (entry: unknown): string | null => {
+    if (field !== 'activities' || !entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const activity = entry as Record<string, unknown>;
+    if (activity.id || activity.worklogId) return null;
+    const key = subItemKey(field, entry, collectionKey, recordId);
+    return baseKeys.has(key) ? null : key;
+  };
+  const currentAnonymousAdds = new Set(currArr.map(anonymousKey).filter((key): key is string => key !== null));
+  const concurrentAnonymousAdd = nextArr.some((entry) => {
+    const key = anonymousKey(entry);
+    return key !== null && currentAnonymousAdds.has(key);
+  });
+  if (concurrentAnonymousAdd || [baseArr, nextArr, currArr].some(hasRepeatedKey)) {
+    return mergeSubArrayWithDuplicates(collectionKey, recordId, field, baseArr, nextArr, currArr, conflicts);
+  }
+
   const baseMap = new Map<string, unknown>();
-  for (const x of baseArr) baseMap.set(subItemKey(field, x), x);
+  for (const x of baseArr) baseMap.set(subItemKey(field, x, collectionKey, recordId), x);
   const currMap = new Map<string, unknown>();
-  for (const x of currArr) currMap.set(subItemKey(field, x), x);
+  for (const x of currArr) currMap.set(subItemKey(field, x, collectionKey, recordId), x);
 
   const merged: unknown[] = [];
   const seen = new Set<string>();
@@ -380,7 +922,7 @@ function mergeSubArray(
   // 1. Newly added by desktop
   const addedByDesktop = new Map<string, unknown>();
   for (const item of nextArr) {
-    const k = subItemKey(field, item);
+    const k = subItemKey(field, item, collectionKey, recordId);
     if (!baseMap.has(k) && !seen.has(k)) {
       merged.push(item);
       seen.add(k);
@@ -389,12 +931,12 @@ function mergeSubArray(
   }
   // 2. Newly added by CLI
   for (const item of currArr) {
-    const k = subItemKey(field, item);
+    const k = subItemKey(field, item, collectionKey, recordId);
     if (!baseMap.has(k)) {
       if (!seen.has(k)) {
         merged.push(item);
         seen.add(k);
-      } else if (addedByDesktop.has(k) && stableJson(addedByDesktop.get(k)) !== stableJson(item)) {
+      } else if (addedByDesktop.has(k) && !mergeSubItemEqual(collectionKey, field, addedByDesktop.get(k), item, recordId)) {
         conflicts.push({
           collection: collectionKey,
           id: recordId,
@@ -407,13 +949,13 @@ function mergeSubArray(
   }
   // 3. Existing items from base: field-level 3-way merge when BOTH sides modified the same nested object!
   for (const item of nextArr) {
-    const k = subItemKey(field, item);
+    const k = subItemKey(field, item, collectionKey, recordId);
     if (seen.has(k)) continue;
     if (currMap.has(k)) {
       const baseItem = baseMap.get(k);
       const currItem = currMap.get(k);
-      const desktopModified = stableJson(item) !== stableJson(baseItem);
-      const cliModified = stableJson(currItem) !== stableJson(baseItem);
+      const desktopModified = !mergeSubItemEqual(collectionKey, field, item, baseItem, recordId);
+      const cliModified = !mergeSubItemEqual(collectionKey, field, currItem, baseItem, recordId);
       if (
         desktopModified &&
         cliModified &&
@@ -445,7 +987,7 @@ function mergeSubArray(
   for (const [k, baseItem] of baseMap.entries()) {
     if (seen.has(k)) continue;
     const currItem = currMap.get(k);
-    if (currItem && stableJson(currItem) !== stableJson(baseItem)) {
+    if (currItem && !mergeSubItemEqual(collectionKey, field, currItem, baseItem, recordId)) {
       merged.push(currItem);
       seen.add(k);
     }
@@ -493,8 +1035,8 @@ function mergeRecordFields(
   const derivedSet = DERIVED_CACHE_FIELDS[collectionKey];
   const keys = new Set([...Object.keys(baseObj), ...Object.keys(nextObj), ...Object.keys(currObj)]);
   for (const k of keys) {
-    const desktopChanged = stableJson(nextObj[k]) !== stableJson(baseObj[k]);
-    const cliChanged = stableJson(currObj[k]) !== stableJson(baseObj[k]);
+    const desktopChanged = !mergeFieldEqual(collectionKey, recordId, k, nextObj[k], baseObj[k]);
+    const cliChanged = !mergeFieldEqual(collectionKey, recordId, k, currObj[k], baseObj[k]);
     if (collectionKey === 'meetings' && k === 'recurrence' && desktopChanged && cliChanged &&
         baseObj[k] && nextObj[k] && currObj[k] &&
         typeof baseObj[k] === 'object' && typeof nextObj[k] === 'object' && typeof currObj[k] === 'object') {
@@ -548,10 +1090,13 @@ function mergeRecordFields(
         else mergedRule[field] = chosenRule[field];
       }
       merged[k] = mergedRule;
-    } else if (APPENDABLE_SUBARRAY_KEYS.has(k) && desktopChanged && cliChanged) {
+    } else if ((APPENDABLE_SUBARRAY_KEYS.has(k) ||
+        (collectionKey === 'files' && k === 'linkedItems') ||
+        (collectionKey === 'notes' && (k === 'linkedMeetingIds' || k === 'linkedItemIds')) ||
+        (collectionKey === 'workItems' && recordId.includes('.activities[') && (k === 'mentions' || k === 'attachmentFileIds'))) && desktopChanged && cliChanged) {
       merged[k] = mergeSubArray(collectionKey, recordId, k, baseObj[k], nextObj[k], currObj[k], conflicts);
     } else if (desktopChanged) {
-      if (cliChanged && !derivedSet?.has(k) && stableJson(nextObj[k]) !== stableJson(currObj[k])) {
+      if (cliChanged && !derivedSet?.has(k) && !mergeFieldEqual(collectionKey, recordId, k, nextObj[k], currObj[k])) {
         conflicts.push({
           collection: collectionKey,
           id: recordId,
@@ -574,6 +1119,17 @@ function remapIdValue(val: unknown, map: Map<string, string>): unknown {
 function remapIdArray(arr: unknown, map: Map<string, string>): unknown {
   if (!Array.isArray(arr)) return arr;
   return arr.map((v) => remapIdValue(v, map));
+}
+
+function remapAddedIdArray(arr: unknown, base: unknown, map: Map<string, string>): unknown {
+  if (!Array.isArray(arr)) return arr;
+  const counts = new Map<unknown, number>();
+  if (Array.isArray(base)) for (const value of base) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return arr.map((value) => {
+    const count = counts.get(value) ?? 0;
+    if (count > 0) { counts.set(value, count - 1); return value; }
+    return remapIdValue(value, map);
+  });
 }
 
 function remapMentionMarkup(value: unknown, people: Map<string, string>): unknown {
@@ -610,6 +1166,8 @@ function remapDesktopCloneReferences(
   const moduleMap = remappedByCollection.get('contractModules') ?? new Map<string, string>();
   const signalMap = remappedByCollection.get('signals') ?? new Map<string, string>();
   const noteMap = remappedByCollection.get('notes') ?? new Map<string, string>();
+  const baseNotes = new Map(((Array.isArray(baseData.notes) ? baseData.notes : []) as Array<Record<string, unknown>>)
+    .filter((note) => typeof note.id === 'string').map((note) => [note.id as string, note]));
   const worklogMap = remappedByCollection.get('worklogs') ?? new Map<string, string>();
   const milestoneMap = remappedByCollection.get('milestones') ?? new Map<string, string>();
   const riskMap = remappedByCollection.get('risks') ?? new Map<string, string>();
@@ -941,6 +1499,14 @@ function remapDesktopCloneReferences(
         if (simpleKey === 'signals' && personMap.size > 0 && isNewOrFieldChanged('signals', rec, 'mentions')) {
           rec.mentions = remapIdArray(rec.mentions, personMap);
         }
+        if (simpleKey === 'notes' && meetingMap.size > 0 && isNewOrFieldChanged('notes', rec, 'linkedMeetingIds')) {
+          const base = typeof rec.id === 'string' ? baseNotes.get(rec.id) : undefined;
+          rec.linkedMeetingIds = remapAddedIdArray(rec.linkedMeetingIds, base?.linkedMeetingIds, meetingMap);
+        }
+        if (simpleKey === 'notes' && itemMap.size > 0 && isNewOrFieldChanged('notes', rec, 'linkedItemIds')) {
+          const base = typeof rec.id === 'string' ? baseNotes.get(rec.id) : undefined;
+          rec.linkedItemIds = remapAddedIdArray(rec.linkedItemIds, base?.linkedItemIds, itemMap);
+        }
       }
     }
   }
@@ -1068,13 +1634,13 @@ function mergeEntityArray(
       continue;
     }
 
-    const desktopChanged = stableJson(next) !== stableJson(base);
+    const desktopChanged = !mergeEntityEqual(collectionKey, next, base);
     if (!curr) {
       if (desktopChanged) result.push(next);
       continue;
     }
 
-    const cliChanged = stableJson(curr) !== stableJson(base);
+    const cliChanged = !mergeEntityEqual(collectionKey, curr, base);
     if (!desktopChanged) {
       result.push(curr);
     } else if (!cliChanged) {
@@ -1089,7 +1655,7 @@ function mergeEntityArray(
     const id = typeof base?.id === 'string' ? base.id : '';
     if (!id || seen.has(id)) continue;
     const curr = currById.get(id);
-    if (curr && stableJson(curr) !== stableJson(base)) {
+    if (curr && !mergeEntityEqual(collectionKey, curr, base)) {
       result.push(curr);
       seen.add(id);
     }
@@ -1154,7 +1720,7 @@ export function mergeWorkspacesThreeWay(
       const nextSeries = seriesId ? nextList.find((row) => row.id === seriesId) : undefined;
       const sameOccurrence = Boolean(seriesId && curr && curr.seriesId === seriesId && next.occurrenceDate &&
         curr.occurrenceDate === next.occurrenceDate && (baseSeriesExists || (currSeries && nextSeries && stableJson(currSeries) === stableJson(nextSeries))));
-      if (curr && stableJson(next) !== stableJson(curr) && !sameOccurrence) {
+      if (curr && !mergeEntityEqual(key, next, curr) && !sameOccurrence) {
         const meta = COLLECTION_PREFIX_MAP[key];
         const freshId =
           meta && allocateFreshId
@@ -1331,6 +1897,25 @@ export function mergeWorkspacesThreeWay(
   const mergedProjects = Array.isArray(merged.projects) ? (merged.projects as Array<Record<string, unknown>>) : [];
   const mergedItems = Array.isArray(merged.workItems) ? (merged.workItems as Array<Record<string, unknown>>) : [];
 
+  // A concurrent note link must not reintroduce a reference to an object
+  // actually deleted by the resolved merge. Keep the note and its other links.
+  const removedIds = (key: 'meetings' | 'workItems'): Set<string> => {
+    const before = Array.isArray(baseData[key]) ? baseData[key] as Array<Record<string, unknown>> : [];
+    const after = Array.isArray(merged[key]) ? merged[key] as Array<Record<string, unknown>> : [];
+    const live = new Set(after.map((row) => row.id).filter((id): id is string => typeof id === 'string'));
+    return new Set(before.map((row) => row.id).filter((id): id is string => typeof id === 'string' && !live.has(id)));
+  };
+  const removedMeetings = removedIds('meetings');
+  const removedItems = removedIds('workItems');
+  for (const note of (Array.isArray(merged.notes) ? merged.notes : []) as Array<Record<string, unknown>>) {
+    if (removedMeetings.size && Array.isArray(note.linkedMeetingIds)) {
+      note.linkedMeetingIds = note.linkedMeetingIds.filter((id) => typeof id !== 'string' || !removedMeetings.has(id));
+    }
+    if (removedItems.size && Array.isArray(note.linkedItemIds)) {
+      note.linkedItemIds = note.linkedItemIds.filter((id) => typeof id !== 'string' || !removedItems.has(id));
+    }
+  }
+
   const hoursByProj = new Map<string, number>();
   const wlById = new Map<string, Record<string, unknown>>();
   for (const wl of mergedWorklogs) {
@@ -1487,6 +2072,103 @@ export function mergeWorkspacesThreeWay(
   return merged;
 }
 
+export interface ProtectedWorkspaceField {
+  collection: 'contracts' | 'meetings' | 'workItems' | 'milestones' | 'notes' | 'reportSnapshots';
+  id: string;
+  field: string;
+}
+
+export interface ProtectedWorkspaceConflict extends ProtectedWorkspaceField {
+  baseValue: unknown;
+  currentValue: unknown;
+  desktopValue: unknown;
+  currentRecordMissing?: boolean;
+}
+
+export class ProtectedWorkspaceConflictError extends Error {
+  constructor(public readonly protectedConflicts: ProtectedWorkspaceConflict[]) {
+    super('数据库中的合同、会议或关联资料已被其他来源修改，保存已安全中止。');
+    this.name = 'ProtectedWorkspaceConflictError';
+  }
+}
+
+const PROTECTED_WORKSPACE_FIELDS: Record<ProtectedWorkspaceField['collection'], ReadonlySet<string>> = {
+  contracts: new Set(['projectId', 'direction', 'code', 'version', 'name', 'vendor', 'totalAmount', 'signDate', 'clauses']),
+  meetings: new Set(['notesHtml', 'transcriptSnippet', 'chapters']),
+  workItems: new Set(['contractRef', 'boundFolderPath', 'expectedFolderPath']),
+  milestones: new Set(['contractId', 'contractModuleId']),
+  notes: new Set(['contentHtml', '$delete']),
+  reportSnapshots: new Set(['reportContentHtml', '$delete']),
+};
+
+function changedProtectedWorkspaceFields(base: Record<string, unknown>, next: Record<string, unknown>): ProtectedWorkspaceField[] {
+  const result: ProtectedWorkspaceField[] = [];
+  for (const [collection, fields] of Object.entries(PROTECTED_WORKSPACE_FIELDS) as Array<[ProtectedWorkspaceField['collection'], ReadonlySet<string>]>) {
+    const before = Array.isArray(base[collection]) ? base[collection] as Array<Record<string, unknown>> : [];
+    const after = Array.isArray(next[collection]) ? next[collection] as Array<Record<string, unknown>> : [];
+    const baseById = new Map(before.filter((entry) => typeof entry?.id === 'string').map((entry) => [entry.id, entry]));
+    if (fields.has('$delete')) {
+      const afterIds = new Set(after.map((record) => record?.id));
+      for (const original of before) {
+        if (typeof original?.id === 'string' && !afterIds.has(original.id)) result.push({ collection, id: original.id, field: '$delete' });
+      }
+    }
+    for (const record of after) {
+      if (typeof record?.id !== 'string') continue;
+      const original = baseById.get(record.id);
+      if (!original) continue; // New-record ID conflicts use the existing remapping path.
+      for (const field of fields) {
+        if (field === '$delete') continue;
+        if (!mergeFieldEqual(collection, record.id, field, original[field], record[field])) {
+          result.push({ collection, id: record.id, field });
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function checkProtectedWorkspaceFields(base: Record<string, unknown>, next: Record<string, unknown>,
+  current: Record<string, unknown>, fields: ProtectedWorkspaceField[]): void {
+  const conflicts: ProtectedWorkspaceConflict[] = [];
+  const getRecord = (workspace: Record<string, unknown>, collection: string, id: string) =>
+    (Array.isArray(workspace[collection]) ? workspace[collection] as Array<Record<string, unknown>> : [])
+      .find((entry) => entry && entry.id === id);
+  for (const guard of fields) {
+    if (!guard || !PROTECTED_WORKSPACE_FIELDS[guard.collection]?.has(guard.field) ||
+        typeof guard.id !== 'string' || !guard.id.trim()) {
+      throw new Error('受保护字段参数无效，拒绝写入数据库。');
+    }
+    const original = getRecord(base, guard.collection, guard.id);
+    const desired = getRecord(next, guard.collection, guard.id);
+    const latest = getRecord(current, guard.collection, guard.id);
+    if (guard.field === '$delete') {
+      if (original && !desired && latest && !mergeEntityEqual(guard.collection, original, latest)) {
+        conflicts.push({ ...guard, baseValue: original, currentValue: latest, desktopValue: null });
+      }
+      continue;
+    }
+    if (!desired) continue;
+    if (!original || !latest) {
+      if (original !== latest) conflicts.push({ ...guard, baseValue: original ?? null, currentValue: latest ?? null, desktopValue: desired, currentRecordMissing: !latest });
+      continue;
+    }
+    const baseValue = original[guard.field];
+    const currentValue = latest[guard.field];
+    const desktopValue = desired[guard.field];
+    // Report content conflicts are handled by mergeWorkspacesThreeWay: it
+    // commits the desktop version and a complete external conflict copy in
+    // the same transaction. Missing/deleted reports remain guarded above.
+    if (guard.collection === 'reportSnapshots' && guard.field === 'reportContentHtml') continue;
+    if (!mergeFieldEqual(guard.collection, guard.id, guard.field, baseValue, desktopValue) &&
+        !mergeFieldEqual(guard.collection, guard.id, guard.field, baseValue, currentValue) &&
+        !mergeFieldEqual(guard.collection, guard.id, guard.field, desktopValue, currentValue)) {
+      conflicts.push({ ...guard, baseValue, currentValue, desktopValue });
+    }
+  }
+  if (conflicts.length) throw new ProtectedWorkspaceConflictError(conflicts);
+}
+
 export function saveWorkspaceSafe(
   db: DatabaseSync,
   rawData: unknown,
@@ -1519,6 +2201,10 @@ export function saveWorkspaceSafe(
         ? String((options.baseSnapshot as Record<string, unknown>).workspaceUid).trim()
         : '';
     const payloadExpectedUid = typeof nextData.workspaceUid === 'string' ? nextData.workspaceUid.trim() : '';
+    const requestedUids = [optExpectedUid, snapExpectedUid, payloadExpectedUid].filter(Boolean);
+    if (new Set(requestedUids).size > 1) {
+      throw new Error('保存请求中的工作区实例身份不一致，已拒绝跨工作区写入。');
+    }
     const expectedUid = optExpectedUid || snapExpectedUid || payloadExpectedUid;
     if (initialized && currentDbUid && !expectedUid) {
       throw new Error('保存请求缺少工作区实例身份，已拒绝写入；请重新读取工作区后重试。');
@@ -1542,7 +2228,11 @@ export function saveWorkspaceSafe(
 
     if (hasConflict) {
       const currData = readWorkspaceFromDb(db);
+      if (!currData) throw new Error('无法读取当前工作区以校验并发修改，已阻止保存。');
       if (currData) {
+        const baseData = options!.baseSnapshot as Record<string, unknown>;
+        const protectedFields = changedProtectedWorkspaceFields(baseData, nextData);
+        if (protectedFields.length) checkProtectedWorkspaceFields(baseData, nextData, currData, protectedFields);
         finalData = mergeWorkspacesThreeWay(
           options.baseSnapshot as Record<string, unknown>,
           nextData,
@@ -1583,19 +2273,24 @@ export function saveWorkspaceSafe(
     const nextRev = currentRev + 1;
     setMeta(db, 'revision', String(nextRev));
     const authoritativeUid = (getMeta(db, 'workspace_uid') || '').trim();
-    db.exec('COMMIT');
-
+    // Read the merged result while the write transaction is still active. A
+    // post-commit read could both observe a different writer's revision and
+    // report a failed save even though our changes were already committed.
     if (merged) {
       const fresh = readWorkspaceFromDb(db);
-      return {
+      if (!fresh) throw new Error('保存后无法验证工作区快照，已回滚。');
+      const result = {
         revision: nextRev,
         workspaceUid: authoritativeUid,
         merged: true,
         conflicts,
         ...(Object.keys(idRemaps).length > 0 ? { idRemaps } : {}),
-        data: fresh ?? { ...finalData, workspaceUid: authoritativeUid, revision: nextRev },
+        data: fresh,
       };
+      db.exec('COMMIT');
+      return result;
     }
+    db.exec('COMMIT');
     return { revision: nextRev, workspaceUid: authoritativeUid, merged: false, conflicts: [] };
   } catch (error) {
     try {
@@ -1688,232 +2383,244 @@ export function writeWorkspaceToDb(db: DatabaseSync, rawData: unknown): number {
   }
 }
 
-function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown>): void {
-    const tables = [
-      'projects',
-      'people',
-      'work_items',
-      'signals',
-      'meetings',
-      'files',
-      'contracts',
-      'worklogs',
-      'report_snapshots',
-      'notifications',
-      'notes',
-      'milestones',
-      'risks',
-      'mention_todos',
-    ];
-    for (const t of tables) {
-      db.exec(`DELETE FROM ${t}`);
-    }
+function withoutUndefined(input: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+}
 
-    const insertProject = db.prepare(
-      'INSERT INTO projects(id, code, name, archived, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
-    );
+function indexRelationalRows(db: DatabaseSync, table: 'projects' | 'people' | 'worklogs' | 'work_items' | 'meetings' | 'contracts' | 'files' | 'milestones' | 'signals' | 'report_snapshots' | 'notifications' | 'notes' | 'risks' | 'mention_todos', rows: Array<{ id: string }>) {
+  const records = new Map(rows.map((row) => [row.id, row]));
+  const orders = new Map((db.prepare(`SELECT id, sort_order FROM ${table}`).all() as Array<{ id: string; sort_order: number }>)
+    .map((row) => [row.id, row.sort_order]));
+  return { records, orders };
+}
+
+function normalizedSnapshot(input: Record<string, unknown>, table: 'projects' | 'people' | 'worklogs') {
+  const result = withoutUndefined(input);
+  if (table === 'people' && result.tags === undefined) result.tags = [];
+  if (table === 'projects') {
+    if (result.budgetDays === undefined) result.budgetDays = null;
+    if (result.members === undefined) result.members = [];
+    else if (Array.isArray(result.members)) result.members = result.members.map((member) =>
+      member && typeof member === 'object' && !Array.isArray(member) ? withoutUndefined(member as Record<string, unknown>) : member);
+  }
+  if (table === 'worklogs' && result.hours === undefined) result.hours = null;
+  return result;
+}
+
+function assertWorklogChangeInTransaction(db: DatabaseSync, worklog: unknown, deletedItemIds: string[] = []): void {
+  const validator = createRequire(__filename)(
+    path.join(__dirname, '..', '..', 'packages', 'sqlite', 'src', 'worklog-validation.cjs')
+  ) as { assertWorklogChangeInTransaction(db: DatabaseSync, worklog: unknown, options: { deletedItemIds: string[] }): void };
+  validator.assertWorklogChangeInTransaction(db, worklog, { deletedItemIds });
+}
+
+function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown>,
+  options: { importedExistingWorklogs?: boolean } = {}): void {
+    const ftsChanges: Record<string, string[]> = {};
+    const markFts = (table: string, id: string) => (ftsChanges[table] ??= []).push(id);
+    const projectRepository = getProjectsRepository();
+    const oldProjects = projectRepository.readProjects(db) as Array<{ id: string }>;
+    const projectIndex = indexRelationalRows(db, 'projects', oldProjects);
+    const wantedProjects = new Set<string>();
     if (Array.isArray(data.projects)) {
       data.projects.forEach((p, idx) => {
         const obj = p as Record<string, unknown>;
-        insertProject.run(
-          String(obj.id || `P-${idx + 1}`),
-          String(obj.code || ''),
-          String(obj.name || ''),
-          obj.archived ? 1 : 0,
-          idx,
-          JSON.stringify(obj)
-        );
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('项目缺少有效 ID，无法保存。');
+        if (wantedProjects.has(obj.id)) {
+          db.prepare('INSERT INTO projects(id, name, sort_order) VALUES(?, ?, ?)').run(obj.id, String(obj.name || ''), idx);
+        }
+        wantedProjects.add(obj.id);
+        if (projectIndex.orders.get(obj.id) === idx &&
+            isDeepStrictEqual(projectIndex.records.get(obj.id), normalizedSnapshot(obj, 'projects'))) return;
+        projectRepository.upsertProject(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldProjects) {
+      if (!wantedProjects.has(previous.id)) projectRepository.deleteProject(db, previous.id);
+    }
 
-    const insertPerson = db.prepare('INSERT INTO people(id, name, sort_order, payload) VALUES(?, ?, ?, ?)');
+    // Reconcile people using the relational repository and tag table. The
+    // surrounding workspace transaction covers rows, tags and other entities.
+    const personRepository = getPeopleRepository();
+    const oldPeople = personRepository.readPeople(db) as Array<{ id: string }>;
+    const personIndex = indexRelationalRows(db, 'people', oldPeople);
+    const wantedPeople = new Set<string>();
     if (Array.isArray(data.people)) {
       data.people.forEach((p, idx) => {
         const obj = p as Record<string, unknown>;
-        insertPerson.run(String(obj.id || `U-${idx + 1}`), String(obj.name || ''), idx, JSON.stringify(obj));
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('人员缺少有效 ID，无法保存。');
+        if (wantedPeople.has(obj.id)) {
+          db.prepare('INSERT INTO people(id, name, sort_order) VALUES(?, ?, ?)').run(obj.id, String(obj.name || ''), idx);
+        }
+        wantedPeople.add(obj.id);
+        if (personIndex.orders.get(obj.id) === idx &&
+            isDeepStrictEqual(personIndex.records.get(obj.id), normalizedSnapshot(obj, 'people'))) return;
+        personRepository.upsertPerson(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldPeople) {
+      if (!wantedPeople.has(previous.id)) personRepository.deletePerson(db, previous.id);
+    }
 
-    const insertWorkItem = db.prepare(
-      'INSERT INTO work_items(id, project_id, status, owner_id, last_moved_at, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?, ?)'
-    );
+    const workItemRepository = getWorkItemsRepository();
+    const oldWorkItems = workItemRepository.readWorkItems(db) as Array<{ id: string }>;
+    const itemIndex = indexRelationalRows(db, 'work_items', oldWorkItems);
+    const wantedItems = new Set<string>();
+    const deletedItemIds: string[] = [];
     if (Array.isArray(data.workItems)) {
-      data.workItems.forEach((w, idx) => {
-        const obj = w as Record<string, unknown>;
-        insertWorkItem.run(
-          String(obj.id || `WI-${idx + 1}`),
-          String(obj.projectId || ''),
-          String(obj.status || '未开始'),
-          String(obj.ownerId || ''),
-          String(obj.lastMovedAt || ''),
-          idx,
-          JSON.stringify(obj)
-        );
+      data.workItems.forEach((item, idx) => {
+        const obj = item as Record<string, unknown>;
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('事项缺少有效 ID，无法保存。');
+        if (wantedItems.has(obj.id)) {
+          db.prepare('INSERT INTO work_items(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+        }
+        wantedItems.add(obj.id);
+        const canonical = workItemRepository.canonicalizeWorkItem(obj, idx);
+        const current = itemIndex.records.get(obj.id);
+        const unchanged = Boolean(current) && isDeepStrictEqual(workItemRepository.canonicalizeWorkItem(current!, idx), canonical);
+        if (unchanged && itemIndex.orders.get(obj.id) === idx) return;
+        if (!unchanged) markFts('work_items', obj.id);
+        workItemRepository.upsertWorkItem(db, obj, idx, { updateSortOrder: true });
       });
     }
-
-    const insertSignal = db.prepare('INSERT INTO signals(id, project_id, sort_order, payload) VALUES(?, ?, ?, ?)');
-    if (Array.isArray(data.signals)) {
-      data.signals.forEach((s, idx) => {
-        const obj = s as Record<string, unknown>;
-        insertSignal.run(String(obj.id || `SIG-${idx + 1}`), String(obj.projectId || ''), idx, JSON.stringify(obj));
-      });
+    for (const previous of oldWorkItems) {
+      if (!wantedItems.has(previous.id)) {
+        workItemRepository.deleteWorkItem(db, previous.id);
+        markFts('work_items', previous.id);
+        deletedItemIds.push(previous.id);
+      }
     }
 
-    const insertMeeting = db.prepare('INSERT INTO meetings(id, project_id, sort_order, payload) VALUES(?, ?, ?, ?)');
+    const meetingRepository = getMeetingsRepository();
+    const oldMeetings = meetingRepository.readMeetings(db) as Array<{ id: string }>;
+    const meetingIndex = indexRelationalRows(db, 'meetings', oldMeetings);
+    const wantedMeetings = new Set<string>();
     if (Array.isArray(data.meetings)) {
       data.meetings.forEach((m, idx) => {
         const obj = m as Record<string, unknown>;
-        insertMeeting.run(String(obj.id || `MTG-${idx + 1}`), String(obj.projectId || ''), idx, JSON.stringify(obj));
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('会议缺少有效 ID，无法保存。');
+        if (wantedMeetings.has(obj.id)) db.prepare('INSERT INTO meetings(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+        wantedMeetings.add(obj.id);
+        const canonical = meetingRepository.canonicalizeMeeting(obj, idx);
+        const unchanged = isDeepStrictEqual(meetingIndex.records.get(obj.id), canonical);
+        if (meetingIndex.orders.get(obj.id) === idx && unchanged) return;
+        if (!unchanged) markFts('meetings', obj.id);
+        meetingRepository.upsertMeeting(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldMeetings) {
+      if (!wantedMeetings.has(previous.id)) { meetingRepository.deleteMeeting(db, previous.id); markFts('meetings', previous.id); }
+    }
 
-    const insertFile = db.prepare(
-      'INSERT INTO files(id, project_id, folder, relative_path, status, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?, ?)'
-    );
+    const fileRepository = getFilesRepository();
+    const oldFiles = fileRepository.readFiles(db) as Array<{ id: string }>;
+    const fileIndex = indexRelationalRows(db, 'files', oldFiles);
+    const wantedFiles = new Set<string>();
     if (Array.isArray(data.files)) {
       data.files.forEach((f, idx) => {
         const obj = f as Record<string, unknown>;
-        insertFile.run(
-          String(obj.id || `F-${idx + 1}`),
-          String(obj.projectId || ''),
-          String(obj.folder || ''),
-          String(obj.relativePath || ''),
-          String(obj.status || 'ok'),
-          idx,
-          JSON.stringify(obj)
-        );
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('文件索引缺少有效 ID，无法保存。');
+        if (wantedFiles.has(obj.id)) db.prepare('INSERT INTO files(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+        wantedFiles.add(obj.id);
+        const canonical = fileRepository.canonicalizeFile(obj, idx);
+        const unchanged = isDeepStrictEqual(fileIndex.records.get(obj.id), canonical);
+        if (fileIndex.orders.get(obj.id) === idx && unchanged) return;
+        if (!unchanged) markFts('files', obj.id);
+        fileRepository.upsertFile(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldFiles) if (!wantedFiles.has(previous.id)) { fileRepository.deleteFileReference(db, previous.id); markFts('files', previous.id); }
 
-    const insertContract = db.prepare(
-      'INSERT INTO contracts(id, project_id, direction, sort_order, payload) VALUES(?, ?, ?, ?, ?)'
-    );
+    const contractRepository = getContractsRepository();
+    const oldContracts = contractRepository.readContracts(db) as Array<{ id: string }>;
+    const contractIndex = indexRelationalRows(db, 'contracts', oldContracts);
+    const wantedContracts = new Set<string>();
     if (Array.isArray(data.contracts)) {
       data.contracts.forEach((c, idx) => {
         const obj = c as Record<string, unknown>;
-        insertContract.run(
-          String(obj.id || `CT-${idx + 1}`),
-          String(obj.projectId || ''),
-          String(obj.direction || 'receivable'),
-          idx,
-          JSON.stringify(obj)
-        );
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('合同缺少有效 ID，无法保存。');
+        if (wantedContracts.has(obj.id)) db.prepare('INSERT INTO contracts(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+        wantedContracts.add(obj.id);
+        contractRepository.validateContract(obj, obj.id);
+        const canonical = contractRepository.canonicalContract(obj);
+        const unchanged = isDeepStrictEqual(contractIndex.records.get(obj.id), canonical);
+        if (contractIndex.orders.get(obj.id) === idx && unchanged) return;
+        if (!unchanged) markFts('contracts', obj.id);
+        contractRepository.upsertContract(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldContracts) {
+      if (!wantedContracts.has(previous.id)) { contractRepository.deleteContract(db, previous.id); markFts('contracts', previous.id); }
+    }
 
-    const insertWorklog = db.prepare(
-      'INSERT INTO worklogs(id, date, person_id, project_id, item_id, hours, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'
-    );
+    const worklogRepository = getWorklogsRepository();
+    const oldWorklogs = worklogRepository.readWorklogs(db) as Array<{ id: string }>;
+    const worklogIndex = indexRelationalRows(db, 'worklogs', oldWorklogs);
+    const wantedWorklogs = new Set<string>();
     if (Array.isArray(data.worklogs)) {
       data.worklogs.forEach((wl, idx) => {
         const obj = wl as Record<string, unknown>;
-        const hrs = obj.hours === null || obj.hours === undefined || obj.hours === '' ? null : Number(obj.hours);
-        insertWorklog.run(
-          String(obj.id || `WL-${idx + 1}`),
-          String(obj.date || ''),
-          String(obj.personId || 'U-ME'),
-          String(obj.projectId || ''),
-          String(obj.itemId || ''),
-          Number.isFinite(hrs) ? hrs : null,
-          idx,
-          JSON.stringify(obj)
-        );
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('工作记录缺少有效 ID，无法保存。');
+        if (wantedWorklogs.has(obj.id)) {
+          db.prepare('INSERT INTO worklogs(id,date,person_id,project_id,item_id,note,sort_order) VALUES(?,?,?,?,?,?,?)')
+            .run(obj.id, String(obj.date || ''), String(obj.personId || ''), String(obj.projectId || ''),
+              String(obj.itemId || ''), String(obj.note || ''), idx);
+        }
+        wantedWorklogs.add(obj.id);
+        const unchanged = isDeepStrictEqual(worklogIndex.records.get(obj.id), normalizedSnapshot(obj, 'worklogs'));
+        if (worklogIndex.orders.get(obj.id) === idx && unchanged) return;
+        if (!unchanged && !options.importedExistingWorklogs) assertWorklogChangeInTransaction(db, obj, deletedItemIds);
+        worklogRepository.upsertWorklog(db, obj, idx, { updateSortOrder: true });
       });
     }
-
-    const insertSnapshot = db.prepare(
-      'INSERT INTO report_snapshots(id, period, sort_order, payload) VALUES(?, ?, ?, ?)'
-    );
-    if (Array.isArray(data.reportSnapshots)) {
-      data.reportSnapshots.forEach((snap, idx) => {
-        const obj = snap as Record<string, unknown>;
-        insertSnapshot.run(String(obj.id || `SNAP-${idx + 1}`), String(obj.period || ''), idx, JSON.stringify(obj));
-      });
+    for (const previous of oldWorklogs) {
+      if (!wantedWorklogs.has(previous.id)) worklogRepository.deleteWorklog(db, previous.id);
     }
 
-    const insertNotif = db.prepare(
-      'INSERT INTO notifications(id, timestamp, read, sort_order, payload) VALUES(?, ?, ?, ?, ?)'
-    );
-    if (Array.isArray(data.notifications)) {
-      data.notifications.slice(0, 200).forEach((n, idx) => {
-        const obj = n as Record<string, unknown>;
-        insertNotif.run(
-          String(obj.id || `N-${idx + 1}`),
-          String(obj.timestamp || ''),
-          obj.read ? 1 : 0,
-          idx,
-          JSON.stringify(obj)
-        );
-      });
-    }
-
-    const insertNote = db.prepare(
-      'INSERT INTO notes(id, project_id, pinned, updated_at, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
-    );
-    if (Array.isArray(data.notes)) {
-      data.notes.forEach((nt, idx) => {
-        const obj = nt as Record<string, unknown>;
-        insertNote.run(
-          String(obj.id || `NOTE-${idx + 1}`),
-          String(obj.projectId || ''),
-          obj.pinned ? 1 : 0,
-          String(obj.updatedAt || ''),
-          idx,
-          JSON.stringify(obj)
-        );
-      });
-    }
-
-    const insertMilestone = db.prepare(
-      'INSERT INTO milestones(id, project_id, target_date, status, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
-    );
+    const milestoneRepository = getMilestonesRepository();
+    const oldMilestones = milestoneRepository.readMilestones(db) as Array<{ id: string }>;
+    const milestoneIndex = indexRelationalRows(db, 'milestones', oldMilestones);
+    const wantedMilestones = new Set<string>();
     if (Array.isArray(data.milestones)) {
       data.milestones.forEach((ms, idx) => {
         const obj = ms as Record<string, unknown>;
-        insertMilestone.run(
-          String(obj.id || `MS-${idx + 1}`),
-          String(obj.projectId || ''),
-          String(obj.targetDate || ''),
-          String(obj.status || '未开始'),
-          idx,
-          JSON.stringify(obj)
-        );
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error('里程碑缺少有效 ID，无法保存。');
+        if (wantedMilestones.has(obj.id)) db.prepare('INSERT INTO milestones(id, sort_order) VALUES(?, ?)').run(obj.id, idx);
+        wantedMilestones.add(obj.id);
+        const canonical = milestoneRepository.canonicalizeMilestone(obj, idx);
+        const unchanged = isDeepStrictEqual(milestoneIndex.records.get(obj.id), canonical);
+        if (milestoneIndex.orders.get(obj.id) === idx && unchanged) return;
+        if (!unchanged) markFts('milestones', obj.id);
+        milestoneRepository.upsertMilestone(db, obj, idx, { updateSortOrder: true });
       });
     }
+    for (const previous of oldMilestones) if (!wantedMilestones.has(previous.id)) { milestoneRepository.deleteMilestone(db, previous.id); markFts('milestones', previous.id); }
 
-    const insertRisk = db.prepare(
-      'INSERT INTO risks(id, project_id, level, status, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
-    );
-    if (Array.isArray(data.risks)) {
-      data.risks.forEach((r, idx) => {
-        const obj = r as Record<string, unknown>;
-        insertRisk.run(
-          String(obj.id || `RSK-${idx + 1}`),
-          String(obj.projectId || ''),
-          String(obj.level || '中'),
-          String(obj.status || '开放'),
-          idx,
-          JSON.stringify(obj)
-        );
+    const ancillary = getAncillaryRepository();
+    const collections = [
+      ['signals', data.signals], ['report_snapshots', data.reportSnapshots],
+      ['notifications', Array.isArray(data.notifications) ? data.notifications.slice(0, 200) : data.notifications],
+      ['notes', data.notes], ['risks', data.risks], ['mention_todos', data.mentionTodos],
+    ] as const;
+    for (const [table, input] of collections) {
+      const previous = ancillary.readAncillary(db, table) as Array<{ id: string }>;
+      const index = indexRelationalRows(db, table, previous);
+      const wanted = new Set<string>();
+      if (Array.isArray(input)) input.forEach((entry, position) => {
+        const obj = entry as Record<string, unknown>;
+        if (!obj || typeof obj.id !== 'string' || !obj.id) throw new Error(`${table} 记录缺少有效 ID，无法保存。`);
+        if (wanted.has(obj.id)) db.prepare(`INSERT INTO ${table}(id, sort_order) VALUES(?, ?)`).run(obj.id, position);
+        wanted.add(obj.id);
+        const canonical = ancillary.canonicalizeAncillary(table, obj);
+        const unchanged = isDeepStrictEqual(index.records.get(obj.id), canonical);
+        if (index.orders.get(obj.id) === position && unchanged) return;
+        if (!unchanged && (table === 'signals' || table === 'notes' || table === 'risks')) markFts(table, obj.id);
+        ancillary.upsertAncillary(db, table, obj, position, { updateSortOrder: true });
       });
-    }
-
-    const insertMentionTodo = db.prepare(
-      'INSERT INTO mention_todos(id, person_id, project_id, status, sort_order, payload) VALUES(?, ?, ?, ?, ?, ?)'
-    );
-    if (Array.isArray(data.mentionTodos)) {
-      data.mentionTodos.forEach((mt, idx) => {
-        const obj = mt as Record<string, unknown>;
-        insertMentionTodo.run(
-          String(obj.id || `MTD-${idx + 1}`),
-          String(obj.personId || ''),
-          String(obj.projectId || ''),
-          String(obj.status || 'pending'),
-          idx,
-          JSON.stringify(obj)
-        );
-      });
+      for (const entry of previous) if (!wanted.has(entry.id)) {
+        ancillary.deleteAncillary(db, table, entry.id);
+        if (table === 'signals' || table === 'notes' || table === 'risks') markFts(table, entry.id);
+      }
     }
 
     if (data.workspaceConfig && typeof data.workspaceConfig === 'object') {
@@ -1941,9 +2648,30 @@ function writeWorkspaceTablesInTx(db: DatabaseSync, data: Record<string, unknown
     setMeta(db, 'initialized', '1');
     setMeta(db, 'updated_at', new Date().toISOString());
     syncSequencesFromData(db, data);
+    if (Object.keys(ftsChanges).length) getSearchFtsRepository().syncWorkspaceFts(db, ftsChanges);
 }
 
 export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> | null {
+  // SAVEPOINT starts a deferred transaction when called on its own, and nests
+  // safely when the caller already owns a write transaction. The first read
+  // fixes the WAL snapshot for all tables, workspace metadata and revision.
+  db.exec('SAVEPOINT pmbook_read_workspace');
+  try {
+    const snapshot = readWorkspaceSnapshot(db);
+    db.exec('RELEASE SAVEPOINT pmbook_read_workspace');
+    return snapshot;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK TO SAVEPOINT pmbook_read_workspace');
+      db.exec('RELEASE SAVEPOINT pmbook_read_workspace');
+    } catch {
+      // Preserve the original read error; the caller retains its own outer transaction.
+    }
+    throw error;
+  }
+}
+
+function readWorkspaceSnapshot(db: DatabaseSync): Record<string, unknown> | null {
   if (getMeta(db, 'initialized') !== '1') {
     return null;
   }
@@ -1954,11 +2682,7 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
     return row?.name === table;
   };
   const readRows = (table: string): unknown[] =>
-    tableExists(table)
-      ? (db.prepare(`SELECT payload FROM ${table} ORDER BY sort_order ASC`).all() as Array<{ payload: string }>).map((r) =>
-          JSON.parse(r.payload)
-        )
-      : [];
+    tableExists(table) ? getAncillaryRepository().readAncillary(db, table) : [];
 
   let uiState: Record<string, unknown> = {};
   try {
@@ -1985,82 +2709,9 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
     seqMap[row.key.slice(4)] = Number(row.value) || 0;
   }
 
-  const isStrictYmd = (val: unknown): val is string =>
-    typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim().slice(0, 10));
+  const workItems = tableExists('work_items') ? getWorkItemsRepository().readWorkItems(db) : [];
 
-  const workItems = readRows('work_items').map((row) => {
-    if (!row || typeof row !== 'object') return row;
-    const item = row as Record<string, unknown>;
-    const rawType = typeof item.type === 'string' ? item.type : '';
-    let canonicalType: '需求' | '任务' = rawType === '需求' ? '需求' : '任务';
-    let legacyType = typeof item.legacyType === 'string' && item.legacyType ? item.legacyType : undefined;
-    let riskFlag = item.riskFlag;
-
-    if (rawType === '专项') {
-      canonicalType = '需求';
-      legacyType = legacyType || '专项';
-    } else if (rawType === '问题' || rawType === '风险') {
-      canonicalType = '任务';
-      legacyType = legacyType || rawType;
-      if (riskFlag === undefined) riskFlag = true;
-    } else if (rawType === '行动项') {
-      canonicalType = '任务';
-      legacyType = legacyType || '行动项';
-    } else if (rawType && rawType !== '需求' && rawType !== '任务') {
-      canonicalType = '任务';
-      legacyType = legacyType || rawType;
-    }
-
-    const dueDate =
-      item.dueDate !== undefined
-        ? item.dueDate
-        : isStrictYmd(item.endDate)
-          ? item.endDate.slice(0, 10)
-          : isStrictYmd(item.plannedAt)
-            ? item.plannedAt.slice(0, 10)
-            : '';
-
-    const contractRefObj =
-      item.contractRef && typeof item.contractRef === 'object'
-        ? (item.contractRef as Record<string, unknown>)
-        : null;
-    const contractId =
-      typeof item.contractId === 'string'
-        ? item.contractId
-        : typeof contractRefObj?.contractId === 'string'
-          ? contractRefObj.contractId
-          : '';
-    const contractModuleId = typeof item.contractModuleId === 'string' ? item.contractModuleId : '';
-    const attributionMode =
-      item.attributionMode === 'inherit' || item.attributionMode === 'unassigned' || item.attributionMode === 'custom'
-        ? item.attributionMode
-        : undefined;
-    const contractScope =
-      item.contractScope === 'in' || item.contractScope === 'out' ? item.contractScope : undefined;
-    const itemBase = { ...item };
-    delete itemBase.contractScope;
-    delete itemBase.attributionMode;
-
-    return {
-      ...itemBase,
-      type: canonicalType,
-      ...(legacyType ? { legacyType } : {}),
-      parentId: item.parentId ?? null,
-      dueDate,
-      ...(attributionMode ? { attributionMode } : {}),
-      contractId,
-      contractModuleId,
-      ...(contractScope ? { contractScope } : {}),
-      ...(riskFlag !== undefined ? { riskFlag: Boolean(riskFlag) } : {}),
-      relatedProjectIds: Array.isArray(item.relatedProjectIds) ? item.relatedProjectIds : [],
-      sources: Array.isArray(item.sources) ? item.sources : [],
-      actions: Array.isArray(item.actions) ? item.actions : [],
-      activities: Array.isArray(item.activities) ? item.activities : [],
-      fileIds: Array.isArray(item.fileIds) ? item.fileIds : [],
-    };
-  });
-
-  const contracts = readRows('contracts').map((row) => {
+  const contracts = (tableExists('contracts') ? getContractsRepository().readContracts(db) : []).map((row) => {
     if (!row || typeof row !== 'object') return row;
     const contract = row as Record<string, unknown>;
     const modules = Array.isArray(contract.modules)
@@ -2088,18 +2739,18 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
   return {
     workspaceUid: wsUid,
     workspaceUidRotated: wsUidRotated,
-    projects: readRows('projects'),
-    people: readRows('people'),
+    projects: tableExists('projects') ? getProjectsRepository().readProjects(db) : [],
+    people: tableExists('people') ? getPeopleRepository().readPeople(db) : [],
     workItems,
     signals: readRows('signals'),
-    meetings: readRows('meetings'),
-    files: readRows('files'),
+    meetings: tableExists('meetings') ? getMeetingsRepository().readMeetings(db) : [],
+    files: tableExists('files') ? getFilesRepository().readFiles(db) : [],
     contracts,
-    worklogs: readRows('worklogs'),
+    worklogs: tableExists('worklogs') ? getWorklogsRepository().readWorklogs(db) : [],
     reportSnapshots: readRows('report_snapshots'),
     notifications: readRows('notifications'),
     notes: readRows('notes'),
-    milestones: readRows('milestones'),
+    milestones: tableExists('milestones') ? getMilestonesRepository().readMilestones(db) : [],
     risks: readRows('risks'),
     mentionTodos: readRows('mention_todos'),
     workspaceConfig,
@@ -2110,6 +2761,141 @@ export function readWorkspaceFromDb(db: DatabaseSync): Record<string, unknown> |
     idSequences: seqMap,
     revision: getDbRevision(db),
   };
+}
+
+function runRecordMutationTx(
+  db: DatabaseSync,
+  expectedWorkspaceUid: string,
+  expectedRevision: number,
+  fn: () => void,
+  notification?: RecordNotification
+): RecordMutationResult {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    assertDatabaseNotRetired(db);
+    if (getMeta(db, 'initialized') !== '1') {
+      throw new Error('工作区尚未初始化，无法执行单记录更新');
+    }
+    const currentUid = (getMeta(db, 'workspace_uid') || '').trim();
+    const currentRevision = getDbRevision(db);
+    if (!currentUid || currentUid !== expectedWorkspaceUid || currentRevision !== expectedRevision) {
+      throw new Error('工作区版本已变化，无法执行单记录更新，请刷新后重试');
+    }
+    fn();
+    if (notification) {
+      if (db.prepare('SELECT 1 FROM notifications WHERE id = ?').get(notification.id)) {
+        throw new Error('通知编号已存在，记录未保存，请重试');
+      }
+      const first = db.prepare('SELECT MIN(sort_order) AS value FROM notifications').get() as { value?: unknown } | undefined;
+      const current = first?.value;
+      if (current != null && (typeof current !== 'number' || !Number.isSafeInteger(current) || current <= Number.MIN_SAFE_INTEGER)) {
+        throw new Error('通知排序范围不足，请使用工作区保存后重试');
+      }
+      const sortOrder = typeof current === 'number' ? current - 1 : 0;
+      getAncillaryRepository().upsertAncillary(db, 'notifications', notification, sortOrder, { updateSortOrder: true });
+      db.exec('DELETE FROM notifications WHERE id IN (SELECT id FROM notifications ORDER BY sort_order, rowid LIMIT -1 OFFSET 150)');
+    }
+    const nextRevision = currentRevision + 1;
+    setMeta(db, 'revision', String(nextRevision));
+    setMeta(db, 'updated_at', new Date().toISOString());
+    db.exec('COMMIT');
+    return { revision: nextRevision, workspaceUid: currentUid };
+  } catch (error) {
+    try {
+      if (db.isTransaction) db.exec('ROLLBACK');
+    } catch {
+      // Preserve original error
+    }
+    throw error;
+  }
+}
+
+function resolveRecordSortOrder(
+  db: DatabaseSync,
+  table: 'worklogs' | 'notes',
+  id: string,
+  requestedSortOrder?: number
+): { sortOrder: number; updateSortOrder: boolean } {
+  const existing = db.prepare(`SELECT sort_order FROM ${table} WHERE id = ?`).get(id) as
+    | { sort_order?: unknown }
+    | undefined;
+  if (requestedSortOrder === 0 && !existing) {
+    const first = db.prepare(`SELECT MIN(sort_order) AS value FROM ${table}`).get() as { value?: unknown } | undefined;
+    if (first?.value === null || first?.value === undefined) return { sortOrder: 0, updateSortOrder: true };
+    if (typeof first.value !== 'number' || !Number.isSafeInteger(first.value) || first.value <= Number.MIN_SAFE_INTEGER) {
+      throw new Error('记录排序范围不足，请使用工作区保存后重试');
+    }
+    return { sortOrder: first.value - 1, updateSortOrder: true };
+  }
+  if (requestedSortOrder !== undefined) {
+    return { sortOrder: requestedSortOrder, updateSortOrder: true };
+  }
+  if (existing && typeof existing.sort_order === 'number' && Number.isSafeInteger(existing.sort_order)) {
+    return { sortOrder: existing.sort_order, updateSortOrder: false };
+  }
+  return { sortOrder: 0, updateSortOrder: true };
+}
+
+export function searchWorkspaceFts(db: DatabaseSync, rawQuery: unknown): FtsSearchHit[] {
+  const { ftsQueryInputSchema } = getCoreValidation();
+  const parsed = ftsQueryInputSchema.parse(rawQuery, 'ftsQuery');
+  return getSearchFtsRepository().searchWorkspaceFts(db, parsed.query, {
+    ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
+    ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+  });
+}
+
+export function queryWorkspaceAnalyticsSummary(
+  db: DatabaseSync,
+  rawOptions: unknown = {}
+): WorkspaceAnalyticsSummary {
+  const { analyticsQueryInputSchema } = getCoreValidation();
+  const parsed = analyticsQueryInputSchema.parse(rawOptions === undefined ? {} : rawOptions, 'analyticsQuery');
+  return getAnalyticsQueriesRepository().queryWorkspaceAnalytics(db, {
+    ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
+    ...(parsed.personId ? { personId: parsed.personId } : {}),
+    ...(parsed.startDate ? { startDate: parsed.startDate } : {}),
+    ...(parsed.endDate ? { endDate: parsed.endDate } : {}),
+  });
+}
+
+export function upsertWorklogAtomic(db: DatabaseSync, rawReq: unknown): RecordMutationResult {
+  const { worklogSaveCommandSchema } = getCoreValidation();
+  const req = worklogSaveCommandSchema.parse(rawReq, 'worklogSave');
+  return runRecordMutationTx(db, req.expectedWorkspaceUid, req.expectedRevision, () => {
+    const { sortOrder, updateSortOrder } = resolveRecordSortOrder(db, 'worklogs', req.worklog.id, req.sortOrder);
+    assertWorklogChangeInTransaction(db, req.worklog);
+    getWorklogsRepository().upsertWorklog(db, req.worklog, sortOrder, { updateSortOrder });
+    syncSequencesFromData(db, { worklogs: [req.worklog] });
+  }, req.notification);
+}
+
+export function deleteWorklogAtomic(db: DatabaseSync, rawReq: unknown): RecordMutationResult {
+  const { deleteRecordCommandSchema } = getCoreValidation();
+  const req = deleteRecordCommandSchema.parse(rawReq, 'worklogDelete');
+  return runRecordMutationTx(db, req.expectedWorkspaceUid, req.expectedRevision, () => {
+    getWorklogsRepository().deleteWorklog(db, req.id);
+  }, req.notification);
+}
+
+export function upsertNoteAtomic(db: DatabaseSync, rawReq: unknown): RecordMutationResult {
+  const { noteSaveCommandSchema } = getCoreValidation();
+  const req = noteSaveCommandSchema.parse(rawReq, 'noteSave');
+  return runRecordMutationTx(db, req.expectedWorkspaceUid, req.expectedRevision, () => {
+    const { sortOrder, updateSortOrder } = resolveRecordSortOrder(db, 'notes', req.note.id, req.sortOrder);
+    getAncillaryRepository().upsertAncillary(db, 'notes', req.note, sortOrder, { updateSortOrder });
+    syncSequencesFromData(db, { notes: [req.note] });
+    getSearchFtsRepository().syncWorkspaceFts(db, { notes: [req.note.id] });
+  });
+}
+
+export function deleteNoteAtomic(db: DatabaseSync, rawReq: unknown): RecordMutationResult {
+  const { deleteRecordCommandSchema } = getCoreValidation();
+  const req = deleteRecordCommandSchema.parse(rawReq, 'noteDelete');
+  return runRecordMutationTx(db, req.expectedWorkspaceUid, req.expectedRevision, () => {
+    getAncillaryRepository().deleteAncillary(db, 'notes', req.id);
+    getSearchFtsRepository().syncWorkspaceFts(db, { notes: [req.id] });
+  }, req.notification);
 }
 
 export function getBackupDir(dataDir: string): string {
@@ -2661,7 +3447,9 @@ export function replaceDatabaseContentsInPlace(params: {
     if (!importedData.workspaceConfig) {
       targetDb.exec("DELETE FROM meta WHERE key = 'workspace_config'");
     }
-    writeWorkspaceTablesInTx(targetDb, importedData);
+    // The source database already owns these rows; its historical references
+    // may legitimately outlive a deleted person, project, item or meeting.
+    writeWorkspaceTablesInTx(targetDb, importedData, { importedExistingWorklogs: true });
     const nextWorkspaceUid = generateWorkspaceUid();
     setMeta(targetDb, 'workspace_uid', nextWorkspaceUid);
     setMeta(targetDb, 'workspace_uid_rotated', '1');

@@ -2,63 +2,20 @@
 
 // Shared by the desktop SQLite transaction and the standalone CLI. This
 // module only transforms workspace JSON: it never accesses the filesystem.
-function findContractAndModule(contracts, contractId, moduleId) {
-  let contract = contracts.find((entry) => entry.id === contractId) || null;
-  let module = contract?.modules?.find((entry) => entry.id === moduleId) || null;
-  if (moduleId && !module) {
-    for (const candidate of contracts) {
-      const hit = (candidate.modules || []).find((entry) => entry.id === moduleId);
-      if (hit) { contract = candidate; module = hit; break; }
-    }
-  }
-  return { contract, module };
-}
+// Keep deletion attribution aligned with the same rules used by reporting,
+// desktop and CLI. Missing projects normalize to an empty string before
+// freezing historical worklog attribution.
+const { resolveItemAttribution, resolveWorklogAttribution } = require('../packages/core/src/hierarchyRollup.ts');
+const { sumActualProjectHours, hoursToPersonDays } = require('../packages/core/src/worklogTotals.ts');
 
 function itemAttribution(item, itemById, contracts) {
-  const visited = new Set();
-  let current = item;
-  let contractId = '';
-  let moduleId = '';
-  let scope;
-  while (current && !visited.has(current.id)) {
-    visited.add(current.id);
-    if (current.attributionMode === 'unassigned') {
-      if (!scope && (current.contractScope === 'in' || current.contractScope === 'out')) scope = current.contractScope;
-      break;
-    }
-    if (!moduleId && current.contractModuleId) moduleId = current.contractModuleId;
-    if (!contractId && (current.contractId || current.contractRef?.contractId)) contractId = current.contractId || current.contractRef.contractId;
-    if (!scope && (current.contractScope === 'in' || current.contractScope === 'out')) scope = current.contractScope;
-    if (current.attributionBoundary === true) break;
-    current = current.parentId ? itemById.get(current.parentId) : undefined;
-  }
-  const found = findContractAndModule(contracts, contractId, moduleId);
-  contractId = found.contract?.id ?? contractId;
-  moduleId = found.module?.id ?? '';
-  return { projectId: item.projectId || '', contractId, contractModuleId: moduleId,
-    contractScope: scope ?? found.module?.scope ?? (moduleId || contractId ? 'in' : 'out') };
+  const attribution = resolveItemAttribution(item, itemById, contracts);
+  return { ...attribution, projectId: attribution.projectId || '' };
 }
 
 function worklogAttribution(log, itemById, contracts) {
-  const linked = log.itemId ? itemById.get(log.itemId) : undefined;
-  const inherited = linked ? itemAttribution(linked, itemById, contracts)
-    : { projectId: log.projectId, contractId: '', contractModuleId: '', contractScope: 'out' };
-  const projectId = log.projectId || inherited.projectId || '';
-  if (log.attributionMode === 'unassigned') return { projectId, contractId: '', contractModuleId: '', contractScope: log.contractScope === 'in' ? 'in' : 'out' };
-  if (log.attributionMode === 'custom' || (log.attributionMode === undefined && Boolean(log.contractModuleId))) {
-    const found = findContractAndModule(contracts, log.contractId || inherited.contractId, log.contractModuleId);
-    const contractId = found.contract?.id ?? log.contractId ?? '';
-    const contractModuleId = found.module?.id ?? '';
-    const inheritedScope = log.attributionMode === undefined && linked && inherited.contractModuleId === contractModuleId
-      ? inherited.contractScope : undefined;
-    return { projectId, contractId, contractModuleId,
-      contractScope: log.contractScope ?? inheritedScope ?? found.module?.scope ?? (contractModuleId || contractId ? 'in' : 'out') };
-  }
-  const found = findContractAndModule(contracts, log.contractId || inherited.contractId, inherited.contractModuleId);
-  const contractId = found.contract?.id ?? (log.contractId || inherited.contractId);
-  const contractModuleId = found.module?.id ?? '';
-  return { projectId, contractId, contractModuleId,
-    contractScope: log.contractScope ?? (linked ? inherited.contractScope : found.module?.scope ?? (contractId ? 'in' : 'out')) };
+  const attribution = resolveWorklogAttribution(log, itemById, contracts);
+  return { ...attribution, projectId: attribution.projectId || '' };
 }
 
 function workItemDeletionPreview(data, itemId) {
@@ -184,6 +141,9 @@ function deleteWorkItemFromWorkspace(original, itemId, options) {
     candidate.confirmed = false;
     candidate.mode = 'new';
   }
+  for (const note of data.notes || []) {
+    if (Array.isArray(note.linkedItemIds)) note.linkedItemIds = note.linkedItemIds.filter((id) => !deleted.has(id));
+  }
   for (const risk of data.risks || []) if (deleted.has(risk.linkedItemId)) delete risk.linkedItemId;
   data.mentionTodos = (data.mentionTodos || []).filter((todo) =>
     !(todo.sourceKind === 'item_body' && deleted.has(todo.sourceRefId)) &&
@@ -192,9 +152,7 @@ function deleteWorkItemFromWorkspace(original, itemId, options) {
   const hoursPerDay = Number(data.hoursPerDay) > 0 ? Number(data.hoursPerDay) : 8;
   for (const project of data.projects || []) {
     if (!affectedProjects.has(project.id)) continue;
-    const total = data.worklogs.filter((log) => log.projectId === project.id && log.entryType !== 'planned' && log.entryType !== 'prefill' &&
-      typeof log.hours === 'number' && Number.isFinite(log.hours)).reduce((sum, log) => sum + log.hours, 0);
-    project.usedDays = Number((total / hoursPerDay).toFixed(2));
+    project.usedDays = hoursToPersonDays(sumActualProjectHours(data.worklogs, project.id), hoursPerDay);
   }
   return { data, preview, deletedItemIds: [...deleted], deletedWorklogIds: [...removedLogIds] };
 }

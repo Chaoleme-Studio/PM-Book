@@ -45,7 +45,7 @@ const recurringOccurrenceDate = ref<string>('');
 const hoursInput = ref<string>('');
 const workCategory = ref<string>('');
 const entryType = ref<WorklogEntryType | ''>('');
-const moduleSelection = ref<string>('__UNASSIGNED__');
+const moduleSelection = ref<string>('__INHERIT__');
 const scopeSelection = ref<'__AUTO__' | ContractScope>('__AUTO__');
 const note = ref<string>('');
 
@@ -65,11 +65,12 @@ const editRecurringOccurrenceDate = ref<string>('');
 const editHoursInput = ref<string>('');
 const editWorkCategory = ref<string>('');
 const editEntryType = ref<WorklogEntryType | ''>('');
-const editModuleSelection = ref<string>('__UNASSIGNED__');
+const editModuleSelection = ref<string>('__INHERIT__');
 const editScopeSelection = ref<'__AUTO__' | ContractScope>('__AUTO__');
 const editNote = ref<string>('');
-let isInitializingEdit = false;
-let historicalEditBaseline: { id: string; projectId: string; module: string; scope: '__AUTO__' | ContractScope } | null = null;
+let editModuleTouched = false;
+let editAttributionBaseline: { id: string; itemId: string; meetingId: string; module: string;
+  scope: '__AUTO__' | ContractScope; hoursInput: string } | null = null;
 
 function entryTypeBadge(t?: WorklogEntryType): { label: string; tone: string } | null {
   if (t === 'actual') return { label: '实际', tone: 'ok' };
@@ -154,12 +155,18 @@ const targetSelection = computed({
 const editTargetSelection = computed({
   get: () => editMeetingId.value ? `meeting:${editMeetingId.value}` : editItemId.value,
   set: (value: string) => {
+    const previousTarget = editMeetingId.value ? `meeting:${editMeetingId.value}` : editItemId.value;
     editMeetingId.value = value.startsWith('meeting:') ? value.slice(8) : '';
     editItemId.value = editMeetingId.value ? '' : value;
+    if (value !== previousTarget && !editModuleTouched && editModuleSelection.value !== '__UNASSIGNED__') {
+      editModuleSelection.value = '__INHERIT__';
+    }
     editRecurringOccurrenceDate.value = '';
     editMeetingOccurrenceDate.value = '';
     const meeting = store.meetings.find((entry) => entry.id === editMeetingId.value);
     if (meeting?.projectId && !editProjectId.value) editProjectId.value = meeting.projectId;
+    const item = store.workItems.find((entry) => entry.id === editItemId.value);
+    if (item?.projectId && !editProjectId.value) editProjectId.value = item.projectId;
   },
 });
 
@@ -247,16 +254,20 @@ const editModuleGroups = computed(() =>
 const composerInheritedAttr = computed(() => {
   if (!itemId.value) return null;
   const item = workItemById.value.get(itemId.value);
-  return item ? resolveItemAttribution(item, workItemById.value, store.contracts) : null;
+  if (!item) return null;
+  const preview: Worklog = { id: '', date: '', personId: '', projectId: projectId.value,
+    itemId: item.id, hours: null, note: '', attributionMode: 'inherit' };
+  return resolveWorklogAttribution(preview, workItemById.value, store.contracts);
 });
 
 const composerInheritLabel = computed(() => {
+  if (!itemId.value) return '自动跟随关联对象（当前会议未关联功能模块）';
   const attr = composerInheritedAttr.value;
-  if (!attr || !attr.contractModuleId) return '自动继承任务归属（当前任务未关联合同模块）';
+  if (!attr || !attr.contractModuleId) return '自动跟随工作记录项目（当前未关联合同模块）';
   const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
   return module
     ? `自动继承任务归属（${module.code ? `${module.code} ` : ''}${module.name}）`
-    : '自动继承任务归属（当前任务未关联合同模块）';
+    : '自动跟随工作记录项目（当前未关联合同模块）';
 });
 
 const composerDefaultScope = computed<ContractScope>(() => {
@@ -269,18 +280,28 @@ const composerDefaultScope = computed<ContractScope>(() => {
 });
 
 const editInheritedAttr = computed(() => {
-  if (!editItemId.value) return null;
-  const item = workItemById.value.get(editItemId.value);
-  return item ? resolveItemAttribution(item, workItemById.value, store.contracts) : null;
+  const existing = store.worklogs.find((entry) => entry.id === editingId.value);
+  const preserveSelection = Boolean(existing && editAttributionBaseline?.id === editingId.value &&
+    editAttributionBaseline.module === '__INHERIT__' && editModuleSelection.value === '__INHERIT__' &&
+    editAttributionBaseline.itemId === editItemId.value && editAttributionBaseline.meetingId === editMeetingId.value);
+  const preview: Worklog = preserveSelection && existing
+    ? { ...existing, projectId: editProjectId.value, itemId: editItemId.value }
+    : { id: '', date: '', personId: '', projectId: editProjectId.value, itemId: editItemId.value,
+        hours: null, note: '', attributionMode: 'inherit' };
+  delete preview.contractScope;
+  return resolveWorklogAttribution(preview, workItemById.value, store.contracts);
 });
 
 const editInheritLabel = computed(() => {
   const attr = editInheritedAttr.value;
-  if (!attr || !attr.contractModuleId) return '自动继承任务归属（当前任务未关联合同模块）';
+  if (!attr.contractModuleId) {
+    const contract = store.contracts.find((entry) => entry.id === attr.contractId);
+    return contract ? `自动跟随（${contract.name}，未关联合同模块）` : '自动跟随工作记录项目（当前未关联合同模块）';
+  }
   const { module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
   return module
     ? `自动继承任务归属（${module.code ? `${module.code} ` : ''}${module.name}）`
-    : '自动继承任务归属（当前任务未关联合同模块）';
+    : '自动跟随工作记录项目（当前未关联合同模块）';
 });
 
 const editDefaultScope = computed<ContractScope>(() => {
@@ -311,37 +332,6 @@ watch(projectId, () => {
     itemId.value = '';
   }
   if (meetingId.value && !selectableMeetings.value.some((meeting) => meeting.id === meetingId.value)) meetingId.value = '';
-});
-
-watch(itemId, (iid, oldIid) => {
-  if (!iid) {
-    if (moduleSelection.value === '__INHERIT__') {
-      moduleSelection.value = '__UNASSIGNED__';
-    }
-    return;
-  }
-  if (!oldIid && moduleSelection.value === '__UNASSIGNED__') {
-    moduleSelection.value = '__INHERIT__';
-  }
-});
-
-watch(editItemId, (iid, oldIid) => {
-  if (isInitializingEdit) return;
-  if (!iid) {
-    if (editModuleSelection.value === '__INHERIT__') {
-      editModuleSelection.value = '__UNASSIGNED__';
-    }
-    return;
-  }
-  if (!oldIid && editModuleSelection.value === '__UNASSIGNED__') {
-    editModuleSelection.value = '__INHERIT__';
-  }
-  if (!editProjectId.value) {
-    const linked = store.workItems.find((w) => w.id === iid);
-    if (linked?.projectId) {
-      editProjectId.value = linked.projectId;
-    }
-  }
 });
 
 watch(
@@ -422,10 +412,11 @@ function parseOptionalHours(rawVal: string): { valid: boolean; value: number | n
 }
 
 function matchesPeriod(dateStr: string, period: StatPeriod, refDate: string): boolean {
+  const date = String(dateStr ?? '');
   if (period === 'all') return true;
-  if (period === 'day') return dateStr === refDate;
-  if (period === 'week') return isDateInWeek(dateStr, refDate);
-  if (period === 'month') return dateStr.slice(0, 7) === refDate.slice(0, 7);
+  if (period === 'day') return date === refDate;
+  if (period === 'week') return isDateInWeek(date, refDate);
+  if (period === 'month') return date.slice(0, 7) === refDate.slice(0, 7);
   return true;
 }
 
@@ -472,7 +463,7 @@ const visibleLogs = computed<Worklog[]>(() => {
     if (!matchesPeriod(wl.date, statPeriod.value, today.value)) return false;
     if (filterPersonId.value !== 'ALL' && wl.personId !== filterPersonId.value) return false;
     return true;
-  }).sort((a, b) => b.date.localeCompare(a.date));
+  }).sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
 });
 
 const visibleTotalHours = computed<number>(() =>
@@ -491,6 +482,7 @@ const todayMyHours = computed<number>(() => {
 });
 
 function dateBadge(dateStr: string): { label: string; tone: string } {
+  if (!dateStr) return { label: '未设置日期', tone: 'slate' };
   const cur = today.value;
   if (dateStr === cur) return { label: '今日', tone: 'ok' };
   if (dateStr > cur) return { label: '未来', tone: 'violet' };
@@ -569,7 +561,7 @@ function submitWorklog(): void {
     moduleSelection.value === '__UNASSIGNED__'
       ? 'unassigned'
       : moduleSelection.value === '__INHERIT__'
-        ? (itemId.value ? 'inherit' : 'unassigned')
+        ? 'inherit'
         : 'custom';
 
   let explicitContractId: string | undefined;
@@ -606,13 +598,13 @@ function submitWorklog(): void {
   if (!added) return;
   note.value = '';
   hoursInput.value = '';
-  moduleSelection.value = itemId.value ? '__INHERIT__' : '__UNASSIGNED__';
+  moduleSelection.value = '__INHERIT__';
   scopeSelection.value = '__AUTO__';
   // Keep last selected workCategory for effortless consecutive logging!
 }
 
 function startEdit(wl: Worklog): void {
-  isInitializingEdit = true;
+  editModuleTouched = false;
   editingId.value = wl.id;
   editDate.value = wl.date;
   editPersonId.value = wl.personId;
@@ -626,39 +618,30 @@ function startEdit(wl: Worklog): void {
   editEntryType.value = wl.entryType ?? '';
   editNote.value = wl.note;
 
-  const linkedItem = wl.itemId ? workItemById.value.get(wl.itemId) : undefined;
-  const inherited = linkedItem ? resolveItemAttribution(linkedItem, workItemById.value, store.contracts) : null;
-  if (!wl.itemId) {
-    editModuleSelection.value = wl.contractModuleId ? wl.contractModuleId : '__UNASSIGNED__';
-  } else if (wl.attributionMode === 'unassigned') {
+  if (wl.attributionMode === 'unassigned') {
     editModuleSelection.value = '__UNASSIGNED__';
-  } else if (wl.attributionMode === 'custom' && wl.contractModuleId) {
+  } else if (wl.attributionMode === 'inherit' || wl.attributionMode === null) {
+    editModuleSelection.value = '__INHERIT__';
+  } else if (wl.contractModuleId) {
     editModuleSelection.value = wl.contractModuleId;
-  } else if (wl.attributionMode === 'inherit') {
-    editModuleSelection.value = '__INHERIT__';
-  } else if (!wl.contractModuleId) {
-    editModuleSelection.value = inherited?.contractModuleId ? '__UNASSIGNED__' : '__INHERIT__';
-  } else if (inherited && wl.contractModuleId === inherited.contractModuleId) {
-    editModuleSelection.value = '__INHERIT__';
   } else {
-    editModuleSelection.value = wl.contractModuleId;
+    editModuleSelection.value = '__INHERIT__';
   }
 
-  const autoScope = editDefaultScope.value;
-  if (wl.contractScope && wl.contractScope !== autoScope) {
+  // An existing in/out value may have been explicitly selected. Preserve it
+  // even if it happens to equal today's inherited scope.
+  if (wl.contractScope === 'in' || wl.contractScope === 'out') {
     editScopeSelection.value = wl.contractScope;
   } else {
     editScopeSelection.value = '__AUTO__';
   }
-  historicalEditBaseline = wl.itemTitle && !wl.itemId && !wl.meetingId
-    ? { id: wl.id, projectId: editProjectId.value, module: editModuleSelection.value, scope: editScopeSelection.value }
-    : null;
-  isInitializingEdit = false;
+  editAttributionBaseline = { id: wl.id, itemId: editItemId.value, meetingId: editMeetingId.value,
+    module: editModuleSelection.value, scope: editScopeSelection.value, hoursInput: editHoursInput.value };
 }
 
 function cancelEdit(): void {
   editingId.value = null;
-  historicalEditBaseline = null;
+  editAttributionBaseline = null;
 }
 
 const editHoursCheck = computed(() => parseOptionalHours(editHoursInput.value));
@@ -669,7 +652,8 @@ function saveEdit(worklogId: string): void {
     store.pushToast('工作内容说明不能为空', 'warn');
     return;
   }
-  if (!editHoursCheck.value.valid) {
+  const hoursChanged = editAttributionBaseline?.hoursInput !== editHoursInput.value;
+  if (hoursChanged && !editHoursCheck.value.valid) {
     store.pushToast('工时须留空或填写 0 ~ 24 之间的正数', 'warn');
     return;
   }
@@ -693,7 +677,7 @@ function saveEdit(worklogId: string): void {
     editModuleSelection.value === '__UNASSIGNED__'
       ? 'unassigned'
       : editModuleSelection.value === '__INHERIT__'
-        ? (editItemId.value ? 'inherit' : 'unassigned')
+        ? 'inherit'
         : 'custom';
 
   let nextContractId = '';
@@ -704,18 +688,18 @@ function saveEdit(worklogId: string): void {
     nextModuleId = editModuleSelection.value;
   }
 
-  // An orphaned historical record can retain a contract without a module.
-  // The ordinary editor has no selector for that combination, so a note-only
-  // edit must not silently replace its frozen attribution with "unassigned".
+  // Keep older attribution fields untouched unless the associated object or
+  // the module selection changed. A scope-only edit must not rewrite them.
   const preserveHistoricalAttribution = Boolean(
-    existing && historicalEditBaseline?.id === worklogId && !editItemId.value && !editMeetingId.value &&
-    editProjectId.value === historicalEditBaseline.projectId &&
-    editModuleSelection.value === historicalEditBaseline.module && editScopeSelection.value === historicalEditBaseline.scope
+    existing && editAttributionBaseline?.id === worklogId &&
+    editItemId.value === editAttributionBaseline.itemId && editMeetingId.value === editAttributionBaseline.meetingId &&
+    editModuleSelection.value === editAttributionBaseline.module
   );
+  const scopeChanged = editAttributionBaseline?.scope !== editScopeSelection.value;
   const updated = store.updateWorklog(worklogId, {
-    date: editDate.value || store.currentDate,
-    personId: editPersonId.value || 'U-ME',
-    projectId: effectiveEditProjectId,
+    ...(editDate.value !== existing?.date ? { date: editDate.value || store.currentDate } : {}),
+    ...(editPersonId.value !== existing?.personId ? { personId: editPersonId.value || 'U-ME' } : {}),
+    ...(editProjectId.value !== existing?.projectId ? { projectId: effectiveEditProjectId } : {}),
     itemId: editItemId.value,
     meetingId: editMeetingId.value,
     ...(editMeetingOccurrenceDate.value !== (existing?.meetingOccurrenceDate ?? '') ? { meetingOccurrenceDate: editMeetingOccurrenceDate.value } : {}),
@@ -726,16 +710,20 @@ function saveEdit(worklogId: string): void {
       contractModuleId: nextModuleId,
       ...(editScopeSelection.value !== '__AUTO__'
         ? { contractScope: editScopeSelection.value }
-        : { contractScope: undefined }),
-    } : {}),
-    hours: editHoursCheck.value.value,
+        : { clearContractScope: true }),
+    } : scopeChanged
+      ? (editScopeSelection.value === '__AUTO__'
+          ? { clearContractScope: true }
+          : { contractScope: editScopeSelection.value })
+      : {}),
+    ...(hoursChanged ? { hours: editHoursCheck.value.value } : {}),
     workCategory: editWorkCategory.value,
     entryType: editEntryType.value,
     note: cleanNote,
   });
   if (updated) {
     editingId.value = null;
-    historicalEditBaseline = null;
+    editAttributionBaseline = null;
   }
 }
 
@@ -876,9 +864,9 @@ function removeWorklog(wl: Worklog): void {
             aria-label="所属合同功能模块"
             title="默认自动继承所选需求/任务的模块归属；可明确不关联合同模块或指定具体功能模块"
           >
-            <option v-if="itemId" value="__INHERIT__">{{ composerInheritLabel }}</option>
+            <option value="__INHERIT__">{{ composerInheritLabel }}</option>
             <option value="__UNASSIGNED__">
-              {{ itemId ? '明确不关联合同模块（单独归入未关联工作）' : '未关联合同模块' }}
+              明确不关联合同模块（单独归入未关联工作）
             </option>
             <optgroup
               v-for="grp in composerModuleGroups"
@@ -984,7 +972,7 @@ function removeWorklog(wl: Worklog): void {
             <tbody>
               <template v-for="(wl, index) in visibleLogs" :key="wl.id">
                 <tr v-if="index === 0 || visibleLogs[index - 1].date !== wl.date" class="worklog-date-heading">
-                  <th colspan="6" scope="rowgroup">{{ wl.date }} · {{ dateBadge(wl.date).label }}</th>
+                  <th colspan="6" scope="rowgroup">{{ wl.date || '未设置日期' }}<template v-if="wl.date"> · {{ dateBadge(wl.date).label }}</template></th>
                 </tr>
               <tr class="worklog-table-row" :class="{ 'worklog-editing-row': editingId === wl.id }">
                 <!-- Inline Edit Mode -->
@@ -1050,12 +1038,13 @@ function removeWorklog(wl: Worklog): void {
                       <div class="worklog-edit-subrow">
                         <select
                           v-model="editModuleSelection"
+                          @change="editModuleTouched = true"
                           class="mini-select worklog-edit-ctrl worklog-edit-module"
                           aria-label="编辑所属合同功能模块"
                         >
-                          <option v-if="editItemId" value="__INHERIT__">{{ editInheritLabel }}</option>
+                          <option value="__INHERIT__">{{ editInheritLabel }}</option>
                           <option value="__UNASSIGNED__">
-                            {{ editItemId ? '明确不关联合同模块（单独归入未关联工作）' : '未关联合同模块' }}
+                            明确不关联合同模块（单独归入未关联工作）
                           </option>
                           <optgroup
                             v-for="grp in editModuleGroups"
@@ -1152,7 +1141,7 @@ function removeWorklog(wl: Worklog): void {
                 <!-- Normal Display Mode -->
                 <template v-else>
                   <td class="mono tabular col-nowrap worklog-date-cell">
-                    <span>{{ wl.date }}</span>
+                    <span>{{ wl.date || '未设置日期' }}</span>
                     <span
                       class="pill pill-square worklog-inline-pill"
                       :class="dateBadge(wl.date).tone"

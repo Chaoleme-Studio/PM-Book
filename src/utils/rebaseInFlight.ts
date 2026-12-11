@@ -28,6 +28,20 @@ function remapStrArr(arr: unknown, map: Record<string, string> | undefined): unk
   return arr.map((v) => remapStr(v, map));
 }
 
+// A pre-existing broken reference may have the same ID as a concurrently
+// created desktop record. Only references added after the common base can
+// point at that new record; preserve the older occurrences as they were.
+function remapAddedReferences(arr: unknown, map: Record<string, string> | undefined, baseline: unknown): unknown {
+  if (!map || !Array.isArray(arr)) return arr;
+  const counts = new Map<unknown, number>();
+  if (Array.isArray(baseline)) for (const id of baseline) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return arr.map((id) => {
+    const count = counts.get(id) ?? 0;
+    if (count > 0) { counts.set(id, count - 1); return id; }
+    return remapStr(id, map);
+  });
+}
+
 function remapMentionMarkup(value: unknown, people: Record<string, string>): unknown {
   if (typeof value === 'string') {
     return value
@@ -46,7 +60,8 @@ function remapMentionMarkup(value: unknown, people: Record<string, string>): unk
 function applyRefRemapsToPayload(
   payload: Record<string, unknown>,
   remaps: IdRemapTable,
-  onlyRecordIdsByCol?: Record<string, Set<string>>
+  onlyRecordIdsByCol?: Record<string, Set<string>>,
+  baseNotes?: Map<string, Record<string, unknown>>
 ): void {
   const projMap = remaps.projects;
   const personMap = remaps.people;
@@ -256,6 +271,9 @@ function applyRefRemapsToPayload(
     for (const n of payload.notes as Array<Record<string, unknown>>) {
       if (!shouldTouch('notes', n)) continue;
       n.projectId = remapStr(n.projectId, projMap);
+      const base = typeof n.id === 'string' ? baseNotes?.get(n.id) : undefined;
+      n.linkedMeetingIds = remapAddedReferences(n.linkedMeetingIds, meetingMap, base?.linkedMeetingIds);
+      n.linkedItemIds = remapAddedReferences(n.linkedItemIds, itemMap, base?.linkedItemIds);
     }
   }
 
@@ -407,6 +425,7 @@ export function rebaseInFlightAfterMerge(
   const rebasedSent = JSON.parse(JSON.stringify(sentPayload)) as Record<string, unknown>;
   const rebasedLive = JSON.parse(JSON.stringify(livePayload)) as Record<string, unknown>;
   const serverRec = (mergedServerData ?? {}) as Record<string, unknown>;
+  const baseNotes = new Map((preSendBaseSnapshot?.notes ?? []).map((note) => [note.id, note as unknown as Record<string, unknown>]));
   const existingSnapshotIds = new Set(
     (preSendBaseSnapshot?.reportSnapshots ?? sentPayload.reportSnapshots ?? []).map((snapshot) => snapshot.id)
   );
@@ -501,7 +520,7 @@ export function rebaseInFlightAfterMerge(
 
   // Rewrite references pointing to shifted post-send records inside live payload
   if (Object.keys(postSendRemaps).length > 0) {
-    applyRefRemapsToPayload(rebasedLive, postSendRemaps);
+    applyRefRemapsToPayload(rebasedLive, postSendRemaps, undefined, baseNotes);
     remapNewReportSnapshots(rebasedLive, postSendRemaps, existingSnapshotIds);
   }
 
@@ -538,8 +557,8 @@ export function rebaseInFlightAfterMerge(
     }
   }
 
-  applyRefRemapsToPayload(rebasedSent, idRemaps);
-  applyRefRemapsToPayload(rebasedLive, idRemaps);
+  applyRefRemapsToPayload(rebasedSent, idRemaps, undefined, baseNotes);
+  applyRefRemapsToPayload(rebasedLive, idRemaps, undefined, baseNotes);
   remapNewReportSnapshots(rebasedSent, idRemaps, existingSnapshotIds);
   remapNewReportSnapshots(rebasedLive, idRemaps, existingSnapshotIds);
   rebasedLive.idSequences = mergedSeq;

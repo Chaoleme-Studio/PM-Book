@@ -1,0 +1,61 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb, saveWorkspaceSafe } = require('../build/dist-electron/db.js');
+const { readWorkItems } = require('../packages/sqlite/src/work-items.cjs');
+
+test('canonical normalized fields preserve concurrent changes and explicit clearing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-normalized-concurrency-'));
+  const file = path.join(dir, 'db.sqlite');
+  let first;
+  let second;
+  try {
+    first = openDatabase(file);
+    const item = { id: 'WI-001', title: '原事项', type: '任务', riskFlag: true, status: '未开始', contractId: 'CT-A', dueDate: '2026-12-31' };
+    writeWorkspaceToDb(first, { workspaceUid: 'ws-race', projects: [], people: [], workItems: [item], worklogs: [], signals: [], meetings: [], files: [], contracts: [], reportSnapshots: [], notifications: [], notes: [], milestones: [], risks: [], mentionTodos: [] });
+    second = openDatabase(file);
+    const snapshot = (db) => readWorkspaceFromDb(db);
+    const save = (db, base, next) => saveWorkspaceSafe(db, next, { baseRevision: base.revision, baseSnapshot: base, expectedWorkspaceUid: base.workspaceUid });
+    const base = snapshot(first);
+    assert.equal(base.workItems[0].dueDate, '2026-12-31');
+    assert.equal(base.workItems[0].contractId, 'CT-A');
+    assert.equal(base.workItems[0].type, '任务');
+    assert.equal('legacyType' in base.workItems[0], false);
+    assert.equal(base.workItems[0].riskFlag, true);
+    first.exec("CREATE TEMP TABLE audits(op TEXT);CREATE TEMP TRIGGER audit_update AFTER UPDATE ON work_items BEGIN INSERT INTO audits VALUES('update'); END");
+    save(first, base, base);
+    assert.equal(first.prepare('SELECT COUNT(*) n FROM audits').get().n, 0);
+    let raw = readWorkItems(first)[0];
+    assert.equal(raw.dueDate, '2026-12-31');
+    assert.equal(raw.contractId, 'CT-A');
+    assert.equal(raw.type, '任务');
+    const external = snapshot(second);
+    external.workItems[0].status = '进行中';
+    external.workItems[0].contractModuleId = 'MOD-EXT';
+    save(second, base, external);
+    const local = structuredClone(base);
+    local.workItems[0].title = '桌面编辑';
+    local.workItems[0].dueDate = '';
+    local.workItems[0].contractId = '';
+    local.workItems[0].riskFlag = false;
+    save(first, base, local);
+    const after = snapshot(first).workItems[0];
+    assert.equal(after.title, '桌面编辑');
+    assert.equal(after.status, '进行中');
+    assert.equal(after.contractModuleId, 'MOD-EXT');
+    assert.equal(after.dueDate, '');
+    assert.equal(after.contractId, '');
+    assert.equal(after.riskFlag, false);
+    raw = readWorkItems(first)[0];
+    assert.equal(raw.dueDate, '');
+    assert.equal(raw.contractId, '');
+    assert.equal(raw.riskFlag, false);
+  } finally {
+    first?.close();
+    second?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -170,7 +170,11 @@ onUnmounted(() => {
               <AlertTriangle :size="16" class="banner-icon" />
               <span class="save-error-text">{{ store.saveError }}</span>
             </div>
+            <button v-if="store.protectedSaveConflicts.length" type="button" class="btn-secondary save-error-retry" @click="store.showProtectedSaveConflicts()">
+              查看并处理冲突
+            </button>
             <button
+              v-else
               type="button"
               class="btn-secondary save-error-retry"
               @click="store.retrySyncOrHydrate()"

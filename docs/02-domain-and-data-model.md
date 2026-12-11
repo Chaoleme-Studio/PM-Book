@@ -123,7 +123,7 @@ export interface SourceRef {
 
 ## 7. 当前 SQLite 持久化
 
-完整 TypeScript 定义见 [`src/types/pmbook.ts`](../src/types/pmbook.ts)；数据库建表和迁移实现见 [`electron/db.ts`](../electron/db.ts)。桌面端通过 Electron 内置 `node:sqlite` 保存数据，当前未使用 Drizzle ORM。
+完整 TypeScript 定义见 [`src/types/pmbook.ts`](../src/types/pmbook.ts)；数据库建表和迁移实现见 [`electron/db.ts`](../electron/db.ts)。桌面端与 CLI 使用内置 `node:sqlite` 和共享 Drizzle 仓储访问业务表。
 
 | 表 | 内容 |
 | --- | --- |

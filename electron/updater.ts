@@ -1,7 +1,6 @@
 import path from 'node:path';
 
 export const DEFAULT_UPDATE_REPO = 'Chaoleme-Studio/PM-Book';
-export const LEGACY_UPDATE_REPOS: readonly string[] = ['NOBB2333/PM-Book'];
 
 export interface UpdateAsset {
   name: string;
@@ -122,7 +121,7 @@ const ZERO_SHA256_RE = /^0{64}$/;
 
 /**
  * Strictly validates that an external URL targets only the official repository's GitHub Releases pages/downloads.
- * Blocks path-traversal bypasses like `https://github.com/NOBB2333/PM-Book/../../other/repo`.
+ * Blocks path-traversal bypasses like `https://github.com/Chaoleme-Studio/PM-Book/../../other/repo`.
  */
 export function isAllowedReleaseUrl(rawUrl: string, repo = DEFAULT_UPDATE_REPO): boolean {
   try {
@@ -135,15 +134,12 @@ export function isAllowedReleaseUrl(rawUrl: string, repo = DEFAULT_UPDATE_REPO):
     if (u.username || u.password) return false;
     if (u.hostname.toLowerCase() !== 'github.com') return false;
     const normalizedPath = path.posix.normalize(decodeURIComponent(u.pathname));
-    const allowedRepos = repo === DEFAULT_UPDATE_REPO ? [repo, ...LEGACY_UPDATE_REPOS] : [repo];
-    return allowedRepos.some((r) => {
-      const expectedPrefix = `/${r}/releases`;
-      return (
-        normalizedPath === expectedPrefix ||
-        normalizedPath === `${expectedPrefix}/` ||
-        normalizedPath.startsWith(`${expectedPrefix}/`)
-      );
-    });
+    const expectedPrefix = `/${repo}/releases`;
+    return (
+      normalizedPath === expectedPrefix ||
+      normalizedPath === `${expectedPrefix}/` ||
+      normalizedPath.startsWith(`${expectedPrefix}/`)
+    );
   } catch {
     return false;
   }
@@ -178,18 +174,12 @@ export function validateUpdateManifest(
   if (typeof obj.prerelease !== 'boolean') {
     throw new Error('更新清单 prerelease 字段必须为布尔值。');
   }
-  const allowedRepos =
-    options?.repo && options.repo !== DEFAULT_UPDATE_REPO
-      ? [options.repo]
-      : [DEFAULT_UPDATE_REPO, ...LEGACY_UPDATE_REPOS];
+  const repo = options?.repo?.trim() || DEFAULT_UPDATE_REPO;
   const releaseUrl = typeof obj.releaseUrl === 'string' ? obj.releaseUrl.trim() : '';
-  if (!allowedRepos.some((r) => isAllowedReleaseUrl(releaseUrl, r))) {
+  if (!isAllowedReleaseUrl(releaseUrl, repo)) {
     throw new Error('更新清单 releaseUrl 不是合法的官方 GitHub Releases 链接。');
   }
   const releaseUrlPath = path.posix.normalize(decodeURIComponent(new URL(releaseUrl).pathname));
-  const repo =
-    allowedRepos.find((r) => releaseUrlPath === `/${r}/releases` || releaseUrlPath.startsWith(`/${r}/releases/`)) ||
-    allowedRepos[0];
   if (releaseUrlPath !== `/${repo}/releases/tag/${tag}`) {
     throw new Error(`更新清单 releaseUrl（${releaseUrl}）与当前发布标签（${tag}）不匹配。`);
   }
@@ -477,7 +467,7 @@ export async function checkForUpdates(options: {
   const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 12000;
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
-  const repo = options.repo || DEFAULT_UPDATE_REPO;
+  const repo = options.repo?.trim() || DEFAULT_UPDATE_REPO;
   const fetcher = options.fetchFn || fetch;
   const useCache = !options.fetchFn && !activeToken;
 

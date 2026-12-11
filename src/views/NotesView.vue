@@ -27,19 +27,24 @@ import {
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { createTemporaryMentionPerson } from '@/utils/mentions';
-import type { FreeNote, Person, ReportSnapshotEntry } from '@/types/pmbook';
+import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, loadFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
+import type { FreeNote, Meeting, Person, ReportSnapshotEntry } from '@/types/pmbook';
 import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@/utils/reports';
 import { resolveMeetingWorklog } from '@/utils/meetingSchedule';
+import MeetingMinutesEditor from '@/features/reports/MeetingMinutesEditor.vue';
+import NoteAssociations from '@/features/reports/NoteAssociations.vue';
+import { useLongContentDraft } from '@/features/reports/useLongContentDraft';
 
-const props = withDefaults(defineProps<{ reports?: boolean; selectedReportId?: string }>(), { reports: false, selectedReportId: '' });
+const props = withDefaults(defineProps<{ reports?: boolean; selectedReportId?: string; meetingId?: string; embedded?: boolean }>(), { reports: false, selectedReportId: '', meetingId: '', embedded: false });
 
 const store = usePmBookStore();
 
 const searchQuery = ref('');
-const projectFilter = ref<string>(store.activeTab.projectId ?? '');
-const activeNoteId = ref<string>(props.reports ? props.selectedReportId : store.selectedNoteId);
+const projectFilter = ref<string>(props.meetingId ? '' : (store.activeTab.projectId ?? ''));
+const noteToLink = ref('');
+const activeNoteId = ref<string>(props.reports ? props.selectedReportId : (props.embedded ? '' : store.selectedNoteId));
 watch(() => store.selectedNoteId, (noteId) => {
-  if (!props.reports && noteId && store.notes.some((note) => note.id === noteId)) activeNoteId.value = noteId;
+  if (!props.reports && !props.embedded && noteId && store.notes.some((note) => note.id === noteId)) activeNoteId.value = noteId;
 });
 watch(() => props.selectedReportId, (id) => {
   if (props.reports && id && store.reportSnapshots.some((report) => report.id === id)) activeNoteId.value = id;
@@ -90,22 +95,26 @@ function updateRichMention(): void {
   }
   const node = selection.anchorNode as Text;
   const end = selection.anchorOffset;
-  const before = node.data.slice(0, end);
+  // Mention search only needs the token immediately before the caret, not a
+  // rescan of a potentially very large text node on every keypress.
+  const offset = Math.max(0, end - 82);
+  const before = node.data.slice(offset, end);
   const found = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]*)$/.exec(before);
-  if (!found || (found.index > 0 && /[a-zA-Z0-9._%+-]/.test(before[found.index - 1]))) {
+  const start = found ? offset + found.index : -1;
+  if (!found || (start > 0 && /[a-zA-Z0-9._%+-]/.test(node.data[start - 1]))) {
     richMention.value = null;
     dismissedRichMention = null;
     return;
   }
-  if (dismissedRichMention && dismissedRichMention.node === node && dismissedRichMention.start === found.index && dismissedRichMention.end === end && dismissedRichMention.query === found[1]) return;
+  if (dismissedRichMention && dismissedRichMention.node === node && dismissedRichMention.start === start && dismissedRichMention.end === end && dismissedRichMention.query === found[1]) return;
   dismissedRichMention = null;
   const rect = selection.getRangeAt(0).getBoundingClientRect();
   const previous = richMention.value;
-  if (!previous || previous.node !== node || previous.start !== found.index || previous.end !== end || previous.query !== found[1]) {
+  if (!previous || previous.node !== node || previous.start !== start || previous.end !== end || previous.query !== found[1]) {
     richMentionIndex.value = 0;
     richMentionNavigated.value = false;
   }
-  richMention.value = { node, start: found.index, end, query: found[1], left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)), top: Math.min(rect.bottom + 5, window.innerHeight - 210) };
+  richMention.value = { node, start, end, query: found[1], left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)), top: Math.min(rect.bottom + 5, window.innerHeight - 210) };
 }
 
 function insertRichMention(person: Person, separator = ' '): void {
@@ -424,25 +433,47 @@ function htmlToPlainText(html: string, preserveMentions = false): string {
 // --------------------------------------------------------------------------
 // Filtered & Sorted Notes List (Pinned-First)
 // --------------------------------------------------------------------------
-const visibleNotes = computed<FreeNote[]>(() => props.reports ? store.reportSnapshots.map(reportAsNote) : store.notes);
+const MEETING_REPORT_PREFIX = 'meeting-minutes:';
+function meetingReportKey(id: string): string { return `${MEETING_REPORT_PREFIX}${id}`; }
+const meetingReportsByKey = computed(() => new Map(
+  props.reports ? store.meetings.map((meeting) => [meetingReportKey(meeting.id), meeting] as const) : []
+));
+function meetingForReport(key: string): Meeting | undefined { return meetingReportsByKey.value.get(key); }
+const visibleNotes = computed<FreeNote[]>(() => {
+  if (!props.reports) return props.meetingId
+    ? store.notes.filter((note) => (note.linkedMeetingIds ?? []).includes(props.meetingId))
+    : store.notes;
+  const meetings: FreeNote[] = store.meetings.map((meeting) => ({
+    id: meetingReportKey(meeting.id), title: meeting.title, projectId: meeting.projectId || '',
+    tags: [], contentHtml: '', pinned: false, createdAt: meeting.createdAt || meeting.date, updatedAt: meeting.date,
+  }));
+  return [...store.reportSnapshots.map(reportAsNote), ...meetings];
+});
 const activeReport = computed(() => props.reports ? store.reportSnapshots.find((report) => report.id === activeNoteId.value) : undefined);
+const activeMeetingReport = computed(() => props.reports ? meetingForReport(activeNoteId.value) : undefined);
 const sourceProjects = computed(() => new Map(store.reportSnapshots.map((report) => [report.id, reportProjectAssignment(report).sourceProjectId])));
 const activeSourceProject = computed(() => activeReport.value ? reportProjectAssignment(activeReport.value).sourceProjectId : '');
-const reportKindFilter = ref<ReportKind | ''>('');
+const reportKindFilter = ref<ReportKind | 'meeting' | ''>('');
 const filteredNotes = computed<FreeNote[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const pf = projectFilter.value;
 
   const list = visibleNotes.value.filter((note) => {
     if (props.reports && reportKindFilter.value) {
-      const report = store.reportSnapshots.find((entry) => entry.id === note.id);
-      if (!report || reportKind(report) !== reportKindFilter.value) return false;
+      const meeting = meetingForReport(note.id);
+      if (reportKindFilter.value === 'meeting') {
+        if (!meeting) return false;
+      } else {
+        const report = store.reportSnapshots.find((entry) => entry.id === note.id);
+        if (!report || reportKind(report) !== reportKindFilter.value) return false;
+      }
     }
     if (pf === '__NONE__') {
       // A historical source project helps discovery, but is not an explicit assignment.
       if (note.projectId && (!props.reports || !sourceProjects.value.get(note.id))) return false;
     } else if (pf) {
-      if (note.projectId !== pf) return false;
+      const relatedProjects = meetingForReport(note.id)?.relatedProjectIds ?? [];
+      if (note.projectId !== pf && !relatedProjects.includes(pf)) return false;
     }
 
     if (!q) return true;
@@ -450,7 +481,8 @@ const filteredNotes = computed<FreeNote[]>(() => {
     const tagMatch = note.tags.some((t) => t.toLowerCase().includes(q));
     const projName = store.getProject(note.projectId)?.name.toLowerCase() ?? '';
     const projMatch = projName.includes(q);
-    const bodyMatch = htmlToPlainText(note.contentHtml).toLowerCase().includes(q);
+    const meeting = meetingForReport(note.id);
+    const bodyMatch = (meeting ? (meeting.notesHtml ?? []).join('\n') : htmlToPlainText(note.contentHtml)).toLowerCase().includes(q);
     return titleMatch || tagMatch || projMatch || bodyMatch;
   });
 
@@ -464,10 +496,38 @@ const activeNote = computed<FreeNote | null>(
   () => visibleNotes.value.find((n) => n.id === activeNoteId.value) ?? null
 );
 
+const noteDraftRecoveries = ref<ItemDraftRecovery[]>([]);
+watch([() => activeNote.value?.id, () => store.activeWorkspaceNamespace], ([id]) => {
+  const drafts = id && !props.reports ? loadFormDraft<ItemDraftRecovery[]>(`note-draft-recovery:${id}`) : null;
+  noteDraftRecoveries.value = Array.isArray(drafts) ? drafts : [];
+}, { immediate: true, flush: 'sync' });
+function noteRecoverySource(entry: ItemDraftRecovery): string {
+  if (typeof entry.payload === 'string') return entry.payload;
+  if (entry.payload && typeof entry.payload === 'object' && 'text' in entry.payload) return String((entry.payload as { text?: unknown }).text ?? '');
+  return JSON.stringify(entry.payload, null, 2) ?? '';
+}
+
+const {
+  pendingCanvasDraft, canvasBaselineHtml, canvasSaveInFlight, canvasSubmittedHtml,
+  canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds, queueLongCanvas, flushPendingCanvas,
+} = useLongContentDraft({
+  store, reports: props.reports, activeNote, activeNoteId,
+  isMeeting: () => Boolean(activeMeetingReport.value),
+  sanitize: sanitizeRichHtml, plainTextLength: (html) => htmlToPlainText(html).length,
+  displayTime: displayNoteTime, textLength: plainTextLength, status: lastSavedLabel, conflict: externalConflict,
+});
+
+const notePreviewCache = new Map<string, { content: string; lines?: string[]; preview: string }>();
 function getNotePreview(note: FreeNote): string {
-  const text = htmlToPlainText(note.contentHtml).replace(/\s+/g, ' ').trim();
-  if (!text) return '暂无正文，支持直接粘贴网页 / 飞书 / Word / Notion 富文本…';
-  return text.length > 64 ? `${text.slice(0, 64)}…` : text;
+  const meeting = meetingForReport(note.id);
+  const cached = notePreviewCache.get(note.id);
+  if (cached && cached.content === note.contentHtml && cached.lines === meeting?.notesHtml) return cached.preview;
+  const text = (meeting ? (meeting.notesHtml ?? []).join('\n') : htmlToPlainText(note.contentHtml)).replace(/\s+/g, ' ').trim();
+  const preview = !text
+    ? meeting ? '暂无会议纪要' : '暂无正文，支持直接粘贴网页 / 飞书 / Word / Notion 富文本…'
+    : text.length > 64 ? `${text.slice(0, 64)}…` : text;
+  notePreviewCache.set(note.id, { content: note.contentHtml, lines: meeting?.notesHtml, preview });
+  return preview;
 }
 
 function displayNoteTime(value: string): string {
@@ -717,35 +777,88 @@ async function loadActiveNoteIntoEditor(note: FreeNote | null): Promise<void> {
   savedSelectionRange = null;
   clearSelectedImage();
   closeLightbox();
+  const namespace = getActiveDraftNamespace();
+  const noteId = note?.id ?? '';
+  resetPendingDraft();
 
   if (!note) {
     titleDraft.value = '';
     tagsDraft.value = '';
     plainTextLength.value = 0;
     await nextTick();
-    if (canvasRef.value) canvasRef.value.innerHTML = '';
+    if (activeNoteId.value === noteId && getActiveDraftNamespace() === namespace && canvasRef.value) canvasRef.value.innerHTML = '';
     return;
   }
 
   titleDraft.value = note.title;
   tagsDraft.value = note.tags.join(', ');
   const safeHtml = sanitizeRichHtml(note.contentHtml);
-  plainTextLength.value = htmlToPlainText(safeHtml).length;
+  const saved = loadFormDraft<{ text?: string; baseline?: string }>(canvasDraftKey(note.id));
+  const recovered = typeof saved?.text === 'string' ? sanitizeRichHtml(saved.text) : '';
+  const hasRecovered = typeof saved?.text === 'string' && recovered !== safeHtml;
+  const baseline = typeof saved?.baseline === 'string' ? saved.baseline : null;
+  const editorHtml = hasRecovered ? recovered : safeHtml;
+  canvasBaselineHtml.value = hasRecovered ? baseline : safeHtml;
+  if (hasRecovered) {
+    recoverDraft(note, namespace, saved!.text!, baseline);
+    externalConflict.value = baseline === null || baseline !== safeHtml;
+  }
+  plainTextLength.value = htmlToPlainText(editorHtml).length;
   lastSavedLabel.value = `更新于 ${displayNoteTime(note.updatedAt)}`;
+  if (hasRecovered) lastSavedLabel.value = externalConflict.value ? '检测到外部修改，草稿已保留' : '已恢复未保存草稿';
 
   await nextTick();
-  if (canvasRef.value) {
-    canvasRef.value.innerHTML = safeHtml;
+  if (activeNoteId.value === noteId && getActiveDraftNamespace() === namespace && canvasRef.value) {
+    canvasRef.value.innerHTML = editorHtml;
   }
 }
+
+let remappingNoteId = false;
+watch(activeNoteId, (next, previous) => {
+  if (next !== previous && !remappingNoteId) flushPendingCanvas();
+}, { flush: 'sync' });
+
+const stopNoteRemap = (store as typeof store & {
+  onBeforeNoteIdRemap?: (listener: (remaps: Record<string, string>) => void) => () => void;
+}).onBeforeNoteIdRemap?.((remaps) => {
+  if (props.reports) return;
+  remapPendingNoteIds(remaps);
+  const nextId = remaps[activeNoteId.value];
+  if (!nextId) return;
+  remappingNoteId = true;
+  try { activeNoteId.value = nextId; } finally { remappingNoteId = false; }
+});
 
 watch(
   activeNoteId,
   () => {
+    if (activeMeetingReport.value) return;
     void loadActiveNoteIntoEditor(activeNote.value);
   },
   { flush: 'post' }
 );
+
+// A different workspace may contain the same note ID. Reload its own content
+// and draft even if the selected ID happens to remain unchanged.
+watch(() => store.activeWorkspaceNamespace, (namespace, previous) => {
+  if (namespace === previous) return;
+  resetPendingDraft();
+  if (!activeMeetingReport.value) void loadActiveNoteIntoEditor(activeNote.value);
+}, { flush: 'post' });
+
+// A remapped selection can temporarily have no object while a workspace load
+// is blocked. When the record arrives, load its own recovered draft once.
+watch(() => activeNote.value?.id ?? '', (next, previous) => {
+  if (next && !previous && next === activeNoteId.value && !activeMeetingReport.value) {
+    void loadActiveNoteIntoEditor(activeNote.value);
+  }
+}, { flush: 'post' });
+
+// A blocked refresh can consume the idle timer while keeping the draft.
+// Once the workspace is readable again, retry against the restored record.
+watch(() => store.workspaceReadBlocked, (blocked, previous) => {
+  if (previous && !blocked) void nextTick(() => flushPendingCanvas());
+}, { flush: 'post' });
 
 watch(
   () =>
@@ -760,10 +873,21 @@ watch(
       : null,
   (next, prev) => {
     if (!next || !prev || next[0] !== prev[0]) return;
+    if (activeMeetingReport.value) return;
     const note = activeNote.value;
     if (!note) return;
     const safeHtml = sanitizeRichHtml(note.contentHtml);
     const joinedTags = note.tags.join(', ');
+    if (pendingCanvasDraft.value?.id === note.id && pendingCanvasDraft.value.namespace === getActiveDraftNamespace()) {
+      if ((pendingCanvasDraft.value.baseline === null || safeHtml !== pendingCanvasDraft.value.baseline) &&
+          !(canvasSaveInFlight.value && safeHtml === canvasSubmittedHtml.value)) {
+        externalConflict.value = true;
+        lastSavedLabel.value = '检测到外部修改，草稿已保留';
+      }
+      if (document.activeElement !== titleInputRef.value) titleDraft.value = note.title;
+      if (document.activeElement !== tagsInputRef.value) tagsDraft.value = joinedTags;
+      return;
+    }
     const focusedConflict = props.reports && (
       (document.activeElement === canvasRef.value && canvasRef.value && sanitizeRichHtml(canvasRef.value.innerHTML) !== safeHtml) ||
       (document.activeElement === titleInputRef.value && titleDraft.value !== note.title) ||
@@ -776,6 +900,7 @@ watch(
     }
     if (document.activeElement !== titleInputRef.value) titleDraft.value = note.title;
     if (document.activeElement !== tagsInputRef.value) tagsDraft.value = joinedTags;
+    canvasBaselineHtml.value = safeHtml;
     plainTextLength.value = htmlToPlainText(safeHtml).length;
     lastSavedLabel.value = `更新于 ${displayNoteTime(note.updatedAt)}`;
     if (canvasRef.value && document.activeElement !== canvasRef.value && sanitizeRichHtml(canvasRef.value.innerHTML) !== safeHtml) {
@@ -813,24 +938,37 @@ watch(
 watch(
   () => store.activeTab.projectId,
   (pid) => {
-    projectFilter.value = pid ?? '';
+    if (!props.meetingId) projectFilter.value = pid ?? '';
   }
 );
+
+watch(() => props.meetingId, () => {
+  flushPendingCanvas();
+  activeNoteId.value = '';
+  projectFilter.value = '';
+  searchQuery.value = '';
+  noteToLink.value = '';
+}, { flush: 'sync' });
 
 onMounted(() => {
   document.addEventListener('mousedown', handleDocumentMouseDown);
   window.addEventListener('keydown', handleWindowKeydown);
+  window.addEventListener('pagehide', flushEditorOnExit);
   if (!activeNoteId.value && filteredNotes.value[0]) {
     activeNoteId.value = filteredNotes.value[0].id;
-  } else if (activeNote.value) {
+  } else if (activeNote.value && !activeMeetingReport.value) {
     void loadActiveNoteIntoEditor(activeNote.value);
   }
 });
 
 onBeforeUnmount(() => {
+  stopNoteRemap?.();
+  flushEditorOnExit();
+  void flushPendingFormDraftSaves();
   cleanupImageDrag();
   document.removeEventListener('mousedown', handleDocumentMouseDown);
   window.removeEventListener('keydown', handleWindowKeydown);
+  window.removeEventListener('pagehide', flushEditorOnExit);
 });
 
 // --------------------------------------------------------------------------
@@ -841,9 +979,14 @@ async function handleCreateNote(): Promise<void> {
     projectFilter.value && projectFilter.value !== '__NONE__'
       ? projectFilter.value
       : (store.activeTab.projectId ?? '');
+  const selectedKind = reportKindFilter.value;
+  const kind: ReportKind = selectedKind === 'meeting' || !selectedKind ? 'weekly' : selectedKind;
+  if (reportKindFilter.value === 'meeting') reportKindFilter.value = '';
+  const meeting = props.meetingId ? store.meetings.find((entry) => entry.id === props.meetingId) : undefined;
+  const noteInput = { projectId: targetProjectId || meeting?.projectId || '', ...(props.meetingId ? { linkedMeetingIds: [props.meetingId] } : {}) };
   const created = props.reports
-    ? store.createReport({ projectId: targetProjectId, kind: reportKindFilter.value || 'weekly' })
-    : store.createNote({ projectId: targetProjectId });
+    ? store.createReport({ projectId: targetProjectId, kind })
+    : store.createNote(noteInput);
   if (!created) return;
   activeNoteId.value = created.id;
   await nextTick();
@@ -854,30 +997,75 @@ async function handleCreateNote(): Promise<void> {
 function handleSelectNote(noteId: string): void {
   if (activeNoteId.value === noteId) return;
   activeNoteId.value = noteId;
-  if (!props.reports) store.selectedNoteId = noteId;
+  if (!props.reports && !props.embedded) store.selectedNoteId = noteId;
+}
+
+const availableNotesToLink = computed(() => props.meetingId
+  ? store.notes.filter((note) => !(note.linkedMeetingIds ?? []).includes(props.meetingId))
+  : []);
+function linkExistingNote(): void {
+  if (!props.meetingId || !noteToLink.value || store.workspaceReadBlocked || store.workspaceTransitionLabel ||
+      getActiveDraftNamespace() !== store.activeWorkspaceNamespace) return;
+  const note = store.notes.find((entry) => entry.id === noteToLink.value) as FreeNote | undefined;
+  if (!note || !store.meetings.some((meeting) => meeting.id === props.meetingId)) return;
+  const patch = { linkedMeetingIds: [...new Set([...(note.linkedMeetingIds ?? []), props.meetingId])] };
+  store.updateNote(note.id, patch);
+  projectFilter.value = '';
+  searchQuery.value = '';
+  activeNoteId.value = note.id;
+  noteToLink.value = '';
 }
 
 function handleDeleteNote(noteId: string): void {
   if (props.reports) {
     const report = store.reportSnapshots.find((entry) => entry.id === noteId);
     if (!report?.isFreeReport) return;
+    const namespace = store.activeWorkspaceNamespace;
+    const snapshot = JSON.stringify(report);
     store.openConfirmDialog({
       title: '删除报告',
-      message: `确定删除「${report.reportTitle || report.period}」吗？`,
+      message: `确定删除「${report.reportTitle || report.period}」吗？工作记录及来源数据会保留。`,
       confirmText: '删除报告',
       danger: true,
       onConfirm: () => {
+        const latest = store.reportSnapshots.find((entry) => entry.id === noteId);
+        if (!latest || store.activeWorkspaceNamespace !== namespace || JSON.stringify(latest) !== snapshot) {
+          store.pushToast('报告或工作区已变化，请重新确认后删除', 'warn');
+          return;
+        }
         store.deleteReport(noteId);
         if (activeNoteId.value === noteId) activeNoteId.value = filteredNotes.value[0]?.id ?? '';
       },
     });
     return;
   }
-  const wasActive = activeNoteId.value === noteId;
-  store.deleteNote(noteId);
-  if (wasActive) {
-    activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+  const note = store.notes.find((entry) => entry.id === noteId);
+  if (!note) return;
+  const namespace = store.activeWorkspaceNamespace;
+  if (props.meetingId) {
+    const linkedMeetingIds = (note.linkedMeetingIds ?? []).filter((id) => id !== props.meetingId);
+    store.updateNote(noteId, { linkedMeetingIds });
+    return;
   }
+  const meetingIds = [...(note.linkedMeetingIds ?? [])];
+  const itemIds = [...(note.linkedItemIds ?? [])];
+  const title = note.title;
+  const snapshot = JSON.stringify(note);
+  store.openConfirmDialog({
+    title: '确认删除笔记',
+    message: `确定删除「${title || '未命名笔记'}」吗？该笔记与 ${meetingIds.length} 个会议、${itemIds.length} 个需求或任务的关联也将解除；会议及需求、任务本身会保留。`,
+    confirmText: '删除笔记', danger: true,
+    onConfirm: () => {
+      const latest = store.notes.find((entry) => entry.id === noteId);
+      if (!latest || store.activeWorkspaceNamespace !== namespace || JSON.stringify(latest) !== snapshot) {
+        store.pushToast('笔记或其关联已变化，请重新确认后删除', 'warn');
+        return;
+      }
+      const wasActive = activeNoteId.value === noteId;
+      store.deleteNote(noteId);
+      if (wasActive) activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+    },
+  });
 }
 
 function handleTogglePin(noteId: string): void {
@@ -892,6 +1080,7 @@ function handleTogglePin(noteId: string): void {
 function forkConflictingReport(): boolean {
   if (!props.reports || !externalConflict.value || !activeReport.value) return false;
   const original = activeReport.value;
+  const draft = pendingCanvasDraft.value?.id === original.id ? pendingCanvasDraft.value : null;
   const created = store.createReport({
     kind: reportKind(original),
     title: `${titleDraft.value || original.period}（本地编辑冲突副本）`,
@@ -906,6 +1095,13 @@ function forkConflictingReport(): boolean {
   externalConflict.value = false;
   activeNoteId.value = created.id;
   store.pushToast('外部修改已保留，当前编辑已保存为冲突副本', 'warn');
+  if (draft) {
+    void store.flushPendingPersistence().then((ok) => {
+      if (!ok || getActiveDraftNamespace() !== draft.namespace) return;
+      const saved = loadFormDraft<{ text?: string }>(canvasDraftKey(draft.id, draft.reports));
+      if (saved?.text === draft.html) clearFormDraft(canvasDraftKey(draft.id, draft.reports));
+    });
+  }
   return true;
 }
 
@@ -949,14 +1145,25 @@ function handleTagsCommit(): void {
   lastSavedLabel.value = '已自动保存';
 }
 
+function flushEditorOnExit(): void {
+  flushPendingCanvas();
+  void flushPendingFormDraftSaves();
+}
+
 function saveCanvasContent(): void {
   if (!activeNote.value || !canvasRef.value) return;
+  const html = canvasRef.value.innerHTML;
+  if (externalConflict.value && props.reports && (pendingCanvasDraft.value || html.length >= 8192)) queueLongCanvas(html);
   if (forkConflictingReport()) return;
-  const cleanHtml = sanitizeRichHtml(canvasRef.value.innerHTML);
-  plainTextLength.value = htmlToPlainText(cleanHtml).length;
-  if (props.reports) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
-  else store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
-  lastSavedLabel.value = `已保存 · ${displayNoteTime(activeNote.value.updatedAt)}`;
+  // Stage short edits as drafts too, but keep their immediate in-memory behavior.
+  queueLongCanvas(html);
+  if (html.length < 8192) {
+    const cleanHtml = sanitizeRichHtml(html);
+    plainTextLength.value = htmlToPlainText(cleanHtml).length;
+    if (props.reports) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
+    else store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
+  }
+  flushPendingCanvas();
 }
 
 function handleCanvasInput(): void {
@@ -965,9 +1172,55 @@ function handleCanvasInput(): void {
   } else if (selectedImgEl.value) {
     syncSelectedImgState();
   }
-  saveCanvasContent();
+  const html = canvasRef.value?.innerHTML ?? '';
+  if (canvasRef.value && (html.length >= 8192 || (pendingCanvasDraft.value?.html.length ?? 0) >= 8192)) {
+    if (externalConflict.value && props.reports) {
+      queueLongCanvas(html);
+      if (forkConflictingReport()) return;
+    }
+    queueLongCanvas(html);
+  } else {
+    saveCanvasContent();
+  }
   updateSelectionExcerpt();
   updateRichMention();
+}
+
+function handleCanvasBlur(): void {
+  richMention.value = null;
+  flushEditorOnExit();
+}
+
+function discardCanvasDraft(): void {
+  const note = activeNote.value;
+  if (!note) return;
+  clearFormDraft(canvasDraftKey(note.id));
+  resetPendingDraft();
+  void loadActiveNoteIntoEditor(note);
+}
+
+function confirmOverwriteCanvasDraft(): void {
+  const draft = pendingCanvasDraft.value;
+  if (!draft || draft.reports || draft.id !== activeNoteId.value) return;
+  const note = store.notes.find((entry) => entry.id === draft.id);
+  if (!note) return;
+  const latest = sanitizeRichHtml(note.contentHtml);
+  store.openConfirmDialog({
+    title: '覆盖外部更新的笔记？',
+    message: '笔记正文已发生变化。确认后将使用本地草稿覆盖最新正文；取消可继续检查两份内容。',
+    confirmText: '使用草稿覆盖',
+    onConfirm: () => {
+      const current = store.notes.find((entry) => entry.id === draft.id);
+      if (!current || getActiveDraftNamespace() !== draft.namespace || store.activeWorkspaceNamespace !== draft.namespace ||
+          pendingCanvasDraft.value?.version !== draft.version || sanitizeRichHtml(current.contentHtml) !== latest) {
+        store.pushToast('笔记、工作区或草稿已变化，请重新确认', 'warn');
+        return;
+      }
+      draft.baseline = latest;
+      externalConflict.value = false;
+      flushPendingCanvas();
+    },
+  });
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -1000,6 +1253,9 @@ function insertRichFragmentAtCaret(html: string, preferredRange: Range | null = 
 
 async function pasteImageFiles(files: File[], originNoteId: string | undefined, preferredRange: Range | null): Promise<void> {
   if (!canvasRef.value || files.length === 0) return;
+  const originNamespace = getActiveDraftNamespace();
+  const stillInOrigin = () => originNamespace === getActiveDraftNamespace() &&
+    originNamespace === store.activeWorkspaceNamespace && (!originNoteId || activeNote.value?.id === originNoteId);
   const proj = activeNote.value?.projectId ? store.getProject(activeNote.value.projectId) : undefined;
   const rootPath = proj?.rootPath?.trim() || '';
   const savePastedImageFn = typeof window.desktop?.savePastedImage === 'function' ? window.desktop.savePastedImage : null;
@@ -1008,7 +1264,7 @@ async function pasteImageFiles(files: File[], originNoteId: string | undefined, 
   for (const file of files) {
     const dataUrl = await readFileAsDataUrl(file).catch(() => '');
     if (!dataUrl) continue;
-    if (originNoteId && activeNote.value?.id !== originNoteId) return;
+    if (!stillInOrigin()) return;
 
     let src = dataUrl;
     let alt = '粘贴图片';
@@ -1030,14 +1286,15 @@ async function pasteImageFiles(files: File[], originNoteId: string | undefined, 
       }
     }
 
-    if (originNoteId && activeNote.value?.id !== originNoteId) return;
+    if (!stillInOrigin()) return;
     if (!isSafeImgSrc(src)) continue;
     imgTags.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" />`);
   }
 
-  if (imgTags.length === 0 || !canvasRef.value) return;
+  if (imgTags.length === 0 || !canvasRef.value || !stillInOrigin()) return;
   insertRichFragmentAtCaret(imgTags.join(''), preferredRange);
   handleCanvasInput();
+  flushEditorOnExit();
 }
 
 function handlePaste(e: ClipboardEvent): void {
@@ -1071,6 +1328,7 @@ function handlePaste(e: ClipboardEvent): void {
     if (cleanHtml) {
       insertRichFragmentAtCaret(cleanHtml);
       saveCanvasContent();
+      void flushPendingFormDraftSaves();
       updateSelectionExcerpt();
     }
     return;
@@ -1084,6 +1342,7 @@ function handlePaste(e: ClipboardEvent): void {
       insertHtmlAtSelectionFallback(escapeHtml(plain).replace(/\n/g, '<br>'));
     }
     saveCanvasContent();
+    void flushPendingFormDraftSaves();
     updateSelectionExcerpt();
   }
 }
@@ -1311,7 +1570,7 @@ function handleSendToAi(): void {
 <template>
   <div>
     <!-- View Header -->
-    <div class="view-header">
+    <div v-if="!props.embedded" class="view-header">
       <div>
         <div class="view-title-row">
           <h1 class="view-title">{{ props.reports ? '工作报告' : '自由笔记' }}</h1>
@@ -1376,8 +1635,16 @@ function handleSendToAi(): void {
               <span>新建</span>
             </button>
           </div>
+          <div v-if="props.meetingId" class="notes-filter-row">
+            <select v-model="noteToLink" class="mini-select notes-project-filter" aria-label="选择关联已有笔记">
+              <option value="">选择已有笔记</option>
+              <option v-for="note in availableNotesToLink" :key="note.id" :value="note.id">{{ note.title || '未命名笔记' }}</option>
+            </select>
+            <button type="button" class="btn-secondary" :disabled="!noteToLink" @click="linkExistingNote">关联已有</button>
+          </div>
           <select v-if="props.reports" v-model="reportKindFilter" class="mini-select" aria-label="按类型筛选报告">
             <option value="">全部类型</option>
+            <option value="meeting">会议纪要</option>
             <option v-for="(label, kind) in reportKindLabels" :key="kind" :value="kind">{{ label }}</option>
           </select>
         </div>
@@ -1404,9 +1671,10 @@ function handleSendToAi(): void {
                   <span class="note-item-title">
                     {{ note.title || (props.reports ? '未命名报告' : '未命名笔记') }}
                   </span>
+                  <span v-if="meetingForReport(note.id)" class="pill slate">会议纪要</span>
                 </div>
 
-                <div class="row-icon-actions" @click.stop>
+                <div v-if="!meetingForReport(note.id)" class="row-icon-actions" @click.stop>
                   <button
                     type="button"
                     class="row-icon-btn"
@@ -1421,11 +1689,12 @@ function handleSendToAi(): void {
                     v-if="!props.reports || store.reportSnapshots.find((report) => report.id === note.id)?.isFreeReport"
                     type="button"
                     class="row-icon-btn danger"
-                    :title="props.reports ? '删除报告' : '删除笔记'"
-                    :aria-label="props.reports ? '删除报告' : '删除笔记'"
+                    :title="props.meetingId ? '解除本会议关联，保留笔记' : (props.reports ? '删除报告' : '删除笔记')"
+                    :aria-label="props.meetingId ? '解除本会议关联' : (props.reports ? '删除报告' : '删除笔记')"
                     @click="handleDeleteNote(note.id)"
                   >
-                    <Trash2 :size="12" />
+                    <X v-if="props.meetingId" :size="12" />
+                    <Trash2 v-else :size="12" />
                   </button>
                 </div>
               </div>
@@ -1476,7 +1745,8 @@ function handleSendToAi(): void {
 
       <!-- Right Editor Pane -->
       <section class="notes-editor-pane" :aria-label="props.reports ? '报告编辑器' : '笔记编辑器'">
-        <template v-if="activeNote">
+        <MeetingMinutesEditor v-if="activeMeetingReport" :meeting="activeMeetingReport" />
+        <template v-else-if="activeNote">
           <!-- Title & Action Header -->
           <div class="note-editor-header">
             <div class="note-title-row">
@@ -1531,11 +1801,12 @@ function handleSendToAi(): void {
                   v-if="!props.reports || activeReport?.isFreeReport"
                   type="button"
                   class="row-icon-btn danger"
-                  :title="props.reports ? '删除当前报告' : '删除当前笔记'"
-                  :aria-label="props.reports ? '删除当前报告' : '删除当前笔记'"
+                  :title="props.meetingId ? '解除本会议关联，保留笔记' : (props.reports ? '删除当前报告' : '删除当前笔记')"
+                  :aria-label="props.meetingId ? '解除本会议关联' : (props.reports ? '删除当前报告' : '删除当前笔记')"
                   @click="handleDeleteNote(activeNote.id)"
                 >
-                  <Trash2 :size="14" />
+                  <X v-if="props.meetingId" :size="14" />
+                  <Trash2 v-else :size="14" />
                 </button>
               </div>
             </div>
@@ -1583,9 +1854,20 @@ function handleSendToAi(): void {
             </div>
           </div>
 
+          <NoteAssociations v-if="!props.reports" :note="activeNote" :meeting-id="props.meetingId" />
+          <details v-if="!props.reports && noteDraftRecoveries.length" class="note-recoveries" aria-label="保留的笔记冲突草稿">
+            <summary>已保留 {{ noteDraftRecoveries.length }} 份编号冲突前的笔记草稿</summary>
+            <p>草稿与当前正文分开保存，可复制内容后自行整理。</p>
+            <div v-for="entry in noteDraftRecoveries" :key="entry.id" class="note-recovery-entry">
+              <strong>原笔记编号 {{ entry.originalItemId }}</strong>
+              <textarea readonly class="field-textarea" aria-label="保留的笔记草稿正文" :value="htmlToPlainText(noteRecoverySource(entry))" />
+              <details><summary>查看富文本源码</summary><pre>{{ noteRecoverySource(entry) }}</pre></details>
+            </div>
+          </details>
           <div v-if="externalConflict" role="alert" class="note-conflict-banner">
-            此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。
-            <button type="button" class="btn-secondary" @click="loadActiveNoteIntoEditor(activeNote)">加载外部版本</button>
+            {{ props.reports ? '此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。' : '此笔记已被外部修改，本地草稿已保留。' }}
+            <button type="button" class="btn-secondary" @click="discardCanvasDraft">放弃草稿并加载外部版本</button>
+            <button v-if="!props.reports && pendingCanvasDraft" type="button" class="btn-secondary" @click="confirmOverwriteCanvasDraft">使用本地草稿</button>
           </div>
           <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" class="report-snapshot-details">
             <summary>查看原始快照与来源（不会随正文编辑改变）</summary>
@@ -1773,7 +2055,7 @@ function handleSendToAi(): void {
               @keydown="handleRichMentionKeydown"
               @compositionstart="richMentionComposing = true"
               @compositionend="richMentionComposing = false; updateRichMention()"
-              @blur="richMention = null"
+              @blur="handleCanvasBlur"
               @mouseup="updateSelectionExcerpt"
               @keyup="updateSelectionExcerpt(); updateRichMention()"
             />
@@ -2178,6 +2460,12 @@ function handleSendToAi(): void {
   gap: 8px;
   white-space: nowrap;
 }
+
+.note-recoveries { padding: 8px 16px; font-size: 12px; color: var(--text-muted); }
+.note-recoveries summary { cursor: pointer; }
+.note-recovery-entry { display: grid; gap: 6px; padding-top: 8px; }
+.note-recovery-entry textarea { min-height: 72px; }
+.note-recovery-entry pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .note-conflict-banner {
   padding: 8px 16px;

@@ -142,6 +142,8 @@ test('reports, analytics and search distinguish recurring series and retain thei
     // actual options passed to the project's chart component.
     const chart = (await server.ssrLoadModule('/src/components/charts/PmChart.vue')).default;
     chart.render = (ctx) => vue.h('div', { class: 'chart-fixture', 'data-chart': JSON.stringify(ctx.$props.options.series ?? []) });
+    await load('/src/features/analytics/AnalyticsBudgetTab.vue');
+    await load('/src/features/analytics/AnalyticsDeliveryTab.vue');
     const analytics = await load('/src/views/ProjectAnalyticsView.vue');
     await mount(analytics);
     const chartCard = [...target.querySelectorAll('.panel-card')].find((element) => element.textContent.includes('事项状态分布'));

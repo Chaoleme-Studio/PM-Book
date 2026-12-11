@@ -12,15 +12,15 @@ function fixture() {
     raisedPrecision: 'day', lastMovedAt: '2028-01-01', summary: '', sources: [], actions: [], activities: [], fileIds: [], ...extra });
   return {
     workspaceUid: 'ws-delete-test', hoursPerDay: 8, theme: 'light', tabs: [], activeTabId: 'T-1',
-    projects: [{ id: 'P-001', name: '测试项目', code: 'T', usedDays: 1.5 }], people: [],
+    projects: [{ id: 'P-001', name: '测试项目', code: 'T', usedDays: 1.5 }], people: [{ id: 'U-ME', name: '我', tags: [] }],
     workItems: [
       item('WI-001', '父需求', null, { contractId: 'CT-001', contractScope: 'in', activities: [{ id: 'ACT-1', worklogId: 'WL-1' }] }),
       item('WI-002', '子任务', 'WI-001'),
       item('WI-003', '其他事项', null, { linkedItemIds: ['WI-001'] }),
     ],
     worklogs: [
-      { id: 'WL-1', projectId: 'P-001', itemId: 'WI-001', date: '2028-01-01', hours: 8, note: '父级工时' },
-      { id: 'WL-2', projectId: 'P-001', itemId: 'WI-002', date: '2028-01-02', hours: 4, note: '继承父级合同' },
+      { id: 'WL-1', personId: 'U-ME', projectId: 'P-001', itemId: 'WI-001', date: '2028-01-01', hours: 8, note: '父级工时' },
+      { id: 'WL-2', personId: 'U-ME', projectId: 'P-001', itemId: 'WI-002', date: '2028-01-02', hours: 4, note: '继承父级合同' },
     ],
     contracts: [{ id: 'CT-001', projectId: 'P-001', name: '合同', modules: [], clauses: [{ no: '1', linkedItemIds: ['WI-001'] }] }],
     files: [{ id: 'F-1', projectId: 'P-001', name: '原文件.txt', linkedItems: ['WI-001'], activityId: 'ACT-1' }],
@@ -196,8 +196,19 @@ test('deletion helper is available from the packaged app directory layout', () =
     const app = path.join(dir, 'resources', 'app');
     fs.mkdirSync(path.join(app, 'build', 'dist-electron'), { recursive: true });
     fs.mkdirSync(path.join(app, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(app, 'packages'), { recursive: true });
+    fs.mkdirSync(path.join(app, 'node_modules'), { recursive: true });
     fs.copyFileSync(path.resolve('build/dist-electron/db.js'), path.join(app, 'build', 'dist-electron', 'db.js'));
     fs.copyFileSync(path.resolve('scripts/work-item-deletion.cjs'), path.join(app, 'scripts', 'work-item-deletion.cjs'));
+    fs.cpSync(path.resolve('packages/core'), path.join(app, 'packages', 'core'), {
+      recursive: true,
+      filter: (source) => path.basename(source) !== 'node_modules',
+    });
+    fs.cpSync(path.resolve('packages/sqlite'), path.join(app, 'packages', 'sqlite'), {
+      recursive: true,
+      filter: (source) => path.basename(source) !== 'node_modules',
+    });
+    fs.cpSync(path.dirname(require.resolve('drizzle-orm')), path.join(app, 'node_modules', 'drizzle-orm'), { recursive: true });
     const packagedDb = require(path.join(app, 'build', 'dist-electron', 'db.js'));
     const db = packagedDb.openDatabase(path.join(dir, 'packaged.db'));
     try {

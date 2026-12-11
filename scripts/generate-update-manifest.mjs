@@ -5,7 +5,7 @@
  * Usage:
  *   node scripts/generate-update-manifest.mjs \
  *     --tag v0.1.0 \
- *     --repo NOBB2333/PM-Book \
+ *     --repo Chaoleme-Studio/PM-Book \
  *     --dir build/release \
  *     --out build/release/update.json \
  *     [--notes "Release notes..."] \
@@ -54,7 +54,7 @@ function inferPlatformArch(filename) {
 
 export function buildUpdateManifestFromDir({ tag, repo, dir, notes = '', prerelease, publishedAt }) {
   if (!tag || typeof tag !== 'string') throw new Error('Missing --tag (e.g. v0.1.0)');
-  if (!repo || typeof repo !== 'string') throw new Error('Missing --repo (e.g. NOBB2333/PM-Book)');
+  if (!repo || typeof repo !== 'string') throw new Error('Missing --repo (e.g. Chaoleme-Studio/PM-Book)');
   const version = tag.trim().replace(/^[vV]/, '');
   if (!STRICT_SEMVER_RE.test(version)) {
     throw new Error(`Invalid SemVer tag: ${tag}`);

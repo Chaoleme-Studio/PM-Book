@@ -52,15 +52,21 @@ const crashWorker = `
 test('directory migration fences both workspaces across hard crashes and recovers without losing old writes', () => {
   for (const crashPoint of ['before-prod-commit', 'before-settings']) {
     const fixture = setupMigration();
+    // Open both connections before the migration to test the already-open
+    // clients' write fence as well as the new-connection guard.
+    const prod = openDatabase(path.join(fixture.oldDir, 'pmbook.db'));
+    const sample = openDatabase(path.join(fixture.oldDir, 'pmbook-sample.db'));
     try {
       const child = spawnSync(process.execPath, ['-e', crashWorker], {
         env: { ...process.env, PMBOOK_HOME: fixture.home, OLD_DIR: fixture.oldDir, NEW_DIR: fixture.newDir, CRASH_POINT: crashPoint },
         encoding: 'utf8',
       });
       assert.equal(child.status, crashPoint === 'before-prod-commit' ? 71 : 72, child.stderr);
-      const prod = openDatabase(path.join(fixture.oldDir, 'pmbook.db'));
-      const sample = openDatabase(path.join(fixture.oldDir, 'pmbook-sample.db'));
       try {
+        assert.throws(() => openDatabase(path.join(fixture.oldDir, 'pmbook-sample.db')), /已迁移/);
+        if (crashPoint === 'before-settings') {
+          assert.throws(() => openDatabase(path.join(fixture.oldDir, 'pmbook.db')), /已迁移/);
+        }
         const sampleBase = readWorkspaceFromDb(sample);
         assert.throws(() => saveWorkspaceSafe(sample, sampleBase, { baseRevision: sampleBase.revision, baseSnapshot: sampleBase }), /已迁移/);
         const prodBase = readWorkspaceFromDb(prod);
@@ -70,7 +76,11 @@ test('directory migration fences both workspaces across hard crashes and recover
           saveWorkspaceSafe(prod, edit, { baseRevision: prodBase.revision, baseSnapshot: prodBase });
         } else {
           assert.throws(() => saveWorkspaceSafe(prod, prodBase, { baseRevision: prodBase.revision, baseSnapshot: prodBase }), /已迁移/);
-          const pendingTarget = openDatabase(path.join(fixture.newDir, 'pmbook.db'));
+          const targetPath = path.join(fixture.newDir, 'pmbook.db');
+          assert.throws(() => openDatabase(targetPath), /迁移尚未完成/);
+          // Raw connection simulates a client that opened the target before the
+          // fence was installed; the transactional write must reject it too.
+          const pendingTarget = new (require('node:sqlite').DatabaseSync)(targetPath);
           try {
             const targetBase = readWorkspaceFromDb(pendingTarget);
             assert.throws(() => saveWorkspaceSafe(pendingTarget, targetBase, { baseRevision: targetBase.revision, baseSnapshot: targetBase }), /迁移尚未完成/);
@@ -302,7 +312,7 @@ test('mention picker disambiguates identical names and milestone links survive S
   globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) };
   globalThis.document = { documentElement: { setAttribute() {} } };
   globalThis.window = { desktop: {}, localStorage: globalThis.localStorage };
-  const server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+  const server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
   try {
     const { mentionToken, splitMentionText, decodeMentionEditorText, encodeMentionEditorText, applyMentionEditorEdit } = await server.ssrLoadModule('/src/utils/mentions.ts');
     const { extractMentionedPersonIds } = await server.ssrLoadModule('/src/utils/v2Migration.ts');
@@ -521,7 +531,7 @@ test('legacy mentions backfill once through the identity-checked SQLite save and
       loadWorkspace: async () => ({ data: readWorkspaceFromDb(db), storagePath: dbPath, sampleMode: false, backups: [] }),
       saveWorkspace: async (payload, options) => ({ ok: true, ...saveWorkspaceSafe(db, payload, options) }),
     } };
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     setActivePinia(createPinia());
     const store = usePmBookStore();

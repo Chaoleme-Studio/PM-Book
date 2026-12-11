@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Search } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { workItemStatusLabel } from '@/utils/workItemDisplay';
 import type { RouteKey } from '@/types/pmbook';
+import type { FtsSearchHit } from '../../electron/db';
 
 const store = usePmBookStore();
 const query = ref('');
 const selectedIndex = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
 const resultsWrapRef = ref<HTMLDivElement | null>(null);
+const ftsHits = ref<FtsSearchHit[]>([]);
+const ftsLoading = ref(false);
+let ftsRequestSeq = 0;
+let ftsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 type PillTone = 'accent' | 'ok' | 'warn' | 'danger' | 'violet' | 'slate';
 
@@ -324,8 +329,7 @@ const results = computed<CmdRowEntry[]>(() => {
       ],
       q
     );
-    if (!snippet) return;
-    rows.push({
+    if (snippet) rows.push({
       key: `ct-${c.id}`,
       group: '合同与付款',
       badge: '合同',
@@ -493,8 +497,93 @@ const results = computed<CmdRowEntry[]>(() => {
     }
   });
 
+  if (rawQ.length >= 2) {
+    const existing = new Set(rows.map((row) => row.key));
+    const localPrefix: Record<string, string> = {
+      work_item: 'item', note: 'note', meeting: 'mtg', milestone: 'ms',
+      risk: 'risk', contract: 'ct', file: 'file',
+    };
+    for (const hit of ftsHits.value) {
+      const prefix = localPrefix[hit.entityType];
+      if (prefix && existing.has(`${prefix}-${hit.entityId}`)) continue;
+      rows.push(ftsEntryFromHit(hit));
+    }
+  }
+
   return rows;
 });
+
+function ftsEntryFromHit(hit: FtsSearchHit): CmdRowEntry {
+  const projName = hit.projectId ? store.getProject(hit.projectId)?.name : '';
+  const meta = [projName, hit.entityId].filter(Boolean).join(' · ');
+
+  let badge = hit.entityType;
+  let tone: PillTone = 'slate';
+  let action = () => navigateSafely('cockpit', hit.projectId);
+
+  switch (hit.entityType) {
+    case 'work_item':
+      badge = '事项';
+      tone = 'accent';
+      action = () => store.openInspector('item', hit.entityId);
+      break;
+    case 'meeting':
+      badge = '会议';
+      tone = 'violet';
+      action = () => {
+        store.selectedMeetingId = hit.entityId;
+        navigateSafely('meetings', hit.projectId);
+      };
+      break;
+    case 'note':
+      badge = '笔记';
+      tone = 'violet';
+      action = () => {
+        store.selectedNoteId = hit.entityId;
+        navigateSafely('notes', hit.projectId);
+      };
+      break;
+    case 'signal':
+      badge = '速记';
+      tone = 'warn';
+      action = () => navigateSafely('inbox', hit.projectId);
+      break;
+    case 'contract':
+      badge = '合同';
+      tone = 'ok';
+      action = () => {
+        store.selectedContractId = hit.entityId;
+        navigateSafely('contracts', hit.projectId);
+      };
+      break;
+    case 'file':
+      badge = '资料';
+      tone = 'slate';
+      action = () => store.openInspector('file', hit.entityId);
+      break;
+    case 'milestone':
+      badge = '里程碑';
+      tone = 'accent';
+      action = () => navigateSafely('milestones', hit.projectId);
+      break;
+    case 'risk':
+      badge = '风险';
+      tone = 'danger';
+      action = () => navigateSafely('risks', hit.projectId);
+      break;
+  }
+
+  return {
+    key: `fts-${hit.entityType}-${hit.entityId}`,
+    group: '其他匹配',
+    badge,
+    tone,
+    title: hit.title || hit.entityId,
+    snippet: hit.snippet || undefined,
+    meta,
+    action,
+  };
+}
 
 const groupedResults = computed<CmdGroup[]>(() => {
   const groups: CmdGroup[] = [];
@@ -511,8 +600,55 @@ const groupedResults = computed<CmdGroup[]>(() => {
   return groups;
 });
 
-watch(results, () => {
+watch(query, () => {
   selectedIndex.value = 0;
+});
+
+watch(results, (next) => {
+  if (selectedIndex.value >= next.length) {
+    selectedIndex.value = 0;
+  }
+});
+
+watch(
+  [query, () => store.cmdPaletteOpen],
+  ([rawQuery, open]) => {
+    if (ftsDebounceTimer) {
+      clearTimeout(ftsDebounceTimer);
+      ftsDebounceTimer = null;
+    }
+    const seq = ++ftsRequestSeq;
+    const trimmed = rawQuery.trim();
+    if (!open || trimmed.length < 2 || !window.desktop?.searchWorkspaceFts) {
+      ftsHits.value = [];
+      ftsLoading.value = false;
+      return;
+    }
+    ftsLoading.value = true;
+    ftsDebounceTimer = setTimeout(async () => {
+      ftsDebounceTimer = null;
+      try {
+        const hits = await store.searchFts(trimmed, undefined, 30);
+        if (seq !== ftsRequestSeq) return;
+        ftsHits.value = Array.isArray(hits) ? hits : [];
+      } catch {
+        if (seq !== ftsRequestSeq) return;
+        ftsHits.value = [];
+      } finally {
+        if (seq === ftsRequestSeq) {
+          ftsLoading.value = false;
+        }
+      }
+    }, 80);
+  }
+);
+
+onBeforeUnmount(() => {
+  if (ftsDebounceTimer) {
+    clearTimeout(ftsDebounceTimer);
+    ftsDebounceTimer = null;
+  }
+  ftsRequestSeq += 1;
 });
 
 watch(selectedIndex, async () => {
@@ -577,7 +713,7 @@ function moveSelection(delta: number): void {
           v-if="query.trim()"
           class="mono tabular cmd-hit-count"
         >
-          {{ results.length }} 条命中
+          {{ results.length }} 条命中{{ ftsLoading ? ' · FTS5 检索中…' : '' }}
         </span>
         <kbd>ESC</kbd>
       </div>

@@ -42,6 +42,7 @@ export interface MentionSegment {
 
 /** Segment text without injecting HTML. Historical plain-text mentions remain readable. */
 export function splitMentionText(text: string, people: Person[]): MentionSegment[] {
+  if (!text.includes('@')) return [{ text, mentioned: false }];
   const result: MentionSegment[] = [];
   const candidates = people.map(mentionName).filter(Boolean).sort((a, b) => b.length - a.length);
   const pattern = /@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]+)(?:\(([^()\s]+)\))?/g;
@@ -105,14 +106,12 @@ export function applyMentionEditorEdit(
 ): MentionEditorState {
   const old = state.text;
   if (old === text) return state;
+  // There are no stored identities to relocate. Avoid walking a long
+  // transcript character by character on every input event.
+  if (state.mentions.length === 0) return { text, mentions: [] };
   let start = 0;
-  while (start < old.length && start < text.length && old[start] === text[start]) start += 1;
   let end = old.length;
-  let nextEnd = text.length;
-  while (end > start && nextEnd > start && old[end - 1] === text[nextEnd - 1]) {
-    end -= 1;
-    nextEnd -= 1;
-  }
+  let usedSelection = false;
   if (before && !before.inputType.startsWith('history')) {
     let from = before.start;
     let to = before.end;
@@ -127,6 +126,15 @@ export function applyMentionEditorEdit(
       old.slice(to) === text.slice(text.length - suffixLength)) {
       start = from;
       end = to;
+      usedSelection = true;
+    }
+  }
+  if (!usedSelection) {
+    while (start < old.length && start < text.length && old[start] === text[start]) start += 1;
+    let nextEnd = text.length;
+    while (end > start && nextEnd > start && old[end - 1] === text[nextEnd - 1]) {
+      end -= 1;
+      nextEnd -= 1;
     }
   }
   const delta = text.length - old.length;

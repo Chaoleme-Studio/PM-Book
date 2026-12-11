@@ -44,7 +44,7 @@ export default [
     },
   },
   {
-    files: ['scripts/**/*.{mjs,cjs,js}', 'tests/**/*.{cjs,mjs,js}'],
+    files: ['scripts/**/*.{mjs,cjs,js}', 'tests/**/*.{cjs,mjs,js}', 'packages/**/*.cjs'],
     languageOptions: {
       globals: {
         ...globals.node,

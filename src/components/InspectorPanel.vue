@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch, type Ref } from 'vue';
+import { useInspectorFieldDrafts } from '@/composables/useInspectorFieldDrafts';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
+import RecurringItemEditor from '@/features/inspector/RecurringItemEditor.vue';
+import { usePersonInspector } from '@/composables/usePersonInspector';
 import { FolderOpen, Paperclip, Pencil, Plus } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
-import { clearFormDraft, loadFormDraft, saveFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
+import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft, scheduleFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
 import { isPlannedWorklog } from '@/utils/itemActivity';
-import { getRecurringTaskOccurrences, isRecurringTaskEnded } from '@/utils/recurringTasks';
-import { formatRecurringCompletion, recurringCompletionParts, recurringCompletionTimestamp } from '@/utils/recurringCompletion';
 import {
-  canSetWorkItemParent,
+  createParentValidator,
   computeExpectedWorkItemRelativeDir,
   flattenHierarchyTree,
   getDirectChildItems,
@@ -20,7 +21,6 @@ import {
   resolveItemAttribution,
   type RollupBucket,
 } from '@/utils/hierarchyRollup';
-import { formatLocalDate, isDateInWeek, parseLocalDate } from '@/utils/week';
 import type {
   ActivityEntry,
   AssignmentStatus,
@@ -53,20 +53,6 @@ interface ProgressComposerDraft {
   recurringOccurrenceDate?: string;
 }
 
-interface RecurringCompletionEdit {
-  completedAt: string;
-  completedTime: string;
-  note: string;
-}
-
-interface RecurringEditorDraft {
-  rule?: { frequency: 'weekly' | 'monthly'; startDate: string; until: string; showOnCalendar: boolean };
-  selectedCompletionDate?: string;
-  completions?: Record<string, RecurringCompletionEdit>;
-  // A single completion was used by an earlier local draft format.
-  completion?: { occurrenceDate: string; completedAt: string; completedTime: string; note: string };
-}
-
 const store = usePmBookStore();
 const progressDraft = ref('');
 const hoursInput = ref<string>('');
@@ -84,15 +70,6 @@ const dismissedDirMigrationKey = ref<string | null>(null);
 const editingManualDir = ref(false);
 const manualDirDraft = ref('');
 const migratingDir = ref(false);
-const recurringFrequencyDraft = ref<'weekly' | 'monthly'>('weekly');
-const recurringStartDraft = ref('');
-const recurringUntilDraft = ref('');
-const recurringShowOnCalendarDraft = ref(false);
-const recurringCompletionDate = ref('');
-const recurringCompletedAt = ref('');
-const recurringCompletedTime = ref('');
-const recurringCompletionNote = ref('');
-const recurringCompletionDrafts = ref<Record<string, RecurringCompletionEdit>>({});
 const progressOccurrenceDate = ref('');
 type WorkItemDeletePreview = NonNullable<Awaited<ReturnType<typeof store.prepareWorkItemDeletion>>>;
 const deleteItemPreview = ref<WorkItemDeletePreview | null>(null);
@@ -141,6 +118,14 @@ const itemToLinkForFile = ref('');
 const participantToAdd = ref('');
 const relatedProjectToAdd = ref('');
 const asgPersonId = ref('U-ME');
+let assignmentPersonManuallySelected = false;
+const assignmentPersonNeedsConfirmation = ref(false);
+const assignmentPreviousPersonName = ref('');
+const assignmentDraftWriteFailed = ref(false);
+const rememberedAssignmentPeople = new Map<string, string>();
+let assignmentScope = '';
+let restoringAssignmentDraft = false;
+let assignmentDraftWriteSequence = 0;
 const asgTaskDraft = ref('');
 const asgDueDateDraft = ref('');
 const devStageDraft = ref('');
@@ -170,11 +155,11 @@ const activeItem = computed<WorkItem | null>(() => {
   if (store.inspector?.type !== 'item') return null;
   return store.workItems.find((w) => w.id === store.inspector?.id) ?? null;
 });
-watch([() => activeItem.value?.id, () => store.isSampleMode], () => {
+watch([() => activeItem.value?.id, () => store.activeWorkspaceNamespace], () => {
   deleteItemPreview.value = null;
 });
 const itemDraftRecoveries = ref<ItemDraftRecovery[]>([]);
-watch([() => activeItem.value, () => store.isSampleMode], () => {
+watch([() => activeItem.value, () => store.activeWorkspaceNamespace, () => store.isSampleMode], () => {
   const id = activeItem.value?.id;
   const saved = id ? loadFormDraft<ItemDraftRecovery[]>(`item-draft-recovery:${id}`) : null;
   itemDraftRecoveries.value = Array.isArray(saved) ? saved : [];
@@ -207,188 +192,24 @@ function describeRecoveredItemDraft(entry: ItemDraftRecovery): string {
     }
     return lines.join('\n') || '（空草稿）';
   }
+  if (entry.kind === 'assignment') {
+    return [`分工内容：${String(value.task ?? '')}`, `目标日期：${String(value.dueDate ?? '')}`].join('\n');
+  }
   return JSON.stringify(entry.payload, null, 2);
 }
 
-let isRestoringRecurringDraft = false;
-function recurringDraftKey(itemId: string): string { return `item-recurring-editor:${itemId}`; }
-function completionEdit(): RecurringCompletionEdit {
-  return { completedAt: recurringCompletedAt.value, completedTime: recurringCompletedTime.value, note: recurringCompletionNote.value };
-}
-function defaultCompletionEdit(date: string): RecurringCompletionEdit {
-  const existing = date ? activeItem.value?.recurringCompletions?.find((entry) => entry.occurrenceDate === date) : undefined;
-  const parts = existing ? recurringCompletionParts(existing.completedAt) : { date: store.currentDate, time: '' };
-  return { completedAt: parts.date, completedTime: parts.time, note: existing?.note ?? '' };
-}
-function captureCompletionEdit(date: string): void {
-  const current = completionEdit();
-  const baseline = defaultCompletionEdit(date);
-  const next = { ...recurringCompletionDrafts.value };
-  if (current.completedAt === baseline.completedAt && current.completedTime === baseline.completedTime && current.note === baseline.note) {
-    delete next[date];
-  } else {
-    next[date] = current;
-  }
-  recurringCompletionDrafts.value = next;
-}
-const recurringCompletionDraftDates = computed(() => Object.keys(recurringCompletionDrafts.value).sort((a, b) => b.localeCompare(a)));
-
-function persistRecurringEditorDraft(): void {
-  if (isRestoringRecurringDraft) return;
-  const item = activeItem.value;
-  if (!item?.recurrence) return;
-  const rule = item.recurrence;
-  const draft: RecurringEditorDraft = {};
-  if (recurringFrequencyDraft.value !== rule.frequency || recurringStartDraft.value !== rule.startDate ||
-      recurringUntilDraft.value !== (rule.until ?? '') || recurringShowOnCalendarDraft.value !== Boolean(rule.showOnCalendar)) {
-    draft.rule = { frequency: recurringFrequencyDraft.value, startDate: recurringStartDraft.value,
-      until: recurringUntilDraft.value, showOnCalendar: recurringShowOnCalendarDraft.value };
-  }
-  if (recurringCompletionDraftDates.value.length) {
-    draft.completions = { ...recurringCompletionDrafts.value };
-    draft.selectedCompletionDate = recurringCompletionDate.value;
-  }
-  const key = recurringDraftKey(item.id);
-  if (draft.rule || draft.completions) saveFormDraft(key, draft);
-  else if (loadFormDraft(key)) clearFormDraft(key);
-}
-
-watch([() => activeItem.value, () => store.isSampleMode], () => {
-  isRestoringRecurringDraft = true;
-  try {
-    const item = activeItem.value;
-    const rule = item?.recurrence;
-    const draft = item && rule ? loadFormDraft<RecurringEditorDraft>(recurringDraftKey(item.id)) : null;
-    recurringFrequencyDraft.value = draft?.rule?.frequency ?? rule?.frequency ?? 'weekly';
-    recurringStartDraft.value = draft?.rule?.startDate ?? rule?.startDate ?? '';
-    recurringUntilDraft.value = draft?.rule?.until ?? rule?.until ?? '';
-    recurringShowOnCalendarDraft.value = draft?.rule?.showOnCalendar ?? Boolean(rule?.showOnCalendar);
-    const completions: Record<string, RecurringCompletionEdit> = {};
-    for (const [date, value] of Object.entries(draft?.completions ?? {})) {
-      if ((date === '' || /^\d{4}-\d{2}-\d{2}$/.test(date)) && value && typeof value.completedAt === 'string' &&
-          typeof value.completedTime === 'string' && typeof value.note === 'string') completions[date] = value;
-    }
-    if (draft?.completion && !completions[draft.completion.occurrenceDate]) {
-      completions[draft.completion.occurrenceDate] = { completedAt: draft.completion.completedAt,
-        completedTime: draft.completion.completedTime, note: draft.completion.note };
-    }
-    recurringCompletionDrafts.value = completions;
-    recurringCompletionDate.value = draft?.selectedCompletionDate ?? draft?.completion?.occurrenceDate ?? '';
-    const completion = completions[recurringCompletionDate.value] ?? defaultCompletionEdit(recurringCompletionDate.value);
-    recurringCompletedAt.value = completion.completedAt;
-    recurringCompletedTime.value = completion.completedTime;
-    recurringCompletionNote.value = completion.note;
-  } finally {
-    isRestoringRecurringDraft = false;
-  }
-}, { immediate: true, flush: 'sync' });
-
-// A refresh may replace the same rule while its editor is open. Only update
-// fields that have no local draft; never overwrite a user's in-progress edits.
-watch(() => activeItem.value?.recurrence, (rule) => {
-  const item = activeItem.value;
-  if (isRestoringRecurringDraft || !item || !rule || loadFormDraft<RecurringEditorDraft>(recurringDraftKey(item.id))?.rule) return;
-  isRestoringRecurringDraft = true;
-  try {
-    recurringFrequencyDraft.value = rule.frequency;
-    recurringStartDraft.value = rule.startDate;
-    recurringUntilDraft.value = rule.until ?? '';
-    recurringShowOnCalendarDraft.value = Boolean(rule.showOnCalendar);
-  } finally { isRestoringRecurringDraft = false; }
-}, { deep: true, flush: 'sync' });
-
-watch([recurringFrequencyDraft, recurringStartDraft, recurringUntilDraft, recurringShowOnCalendarDraft],
-  persistRecurringEditorDraft, { flush: 'sync' });
-
-watch([recurringCompletedAt, recurringCompletedTime, recurringCompletionNote], () => {
-  if (isRestoringRecurringDraft || !activeItem.value?.recurrence) return;
-  captureCompletionEdit(recurringCompletionDate.value);
-  persistRecurringEditorDraft();
-}, { flush: 'sync' });
-
-const recurringRecentOccurrences = computed(() => {
-  const item = activeItem.value;
-  const rule = item?.recurrence;
-  if (!item || !rule) return [];
-  const anchor = rule.until && rule.until < store.currentDate ? rule.until : store.currentDate;
-  const dt = parseLocalDate(anchor);
-  const from = dt ? formatLocalDate(new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - 120)) : anchor;
-  const dates = new Set(getRecurringTaskOccurrences(rule, from, anchor));
-  for (const completion of item.recurringCompletions ?? []) dates.add(completion.occurrenceDate);
-  for (const log of store.worklogs) if (log.itemId === item.id && log.recurringOccurrenceDate) dates.add(log.recurringOccurrenceDate);
-  return [...dates].sort((a, b) => b.localeCompare(a)).slice(0, 8).map((date) => ({
-    date, completion: (item.recurringCompletions ?? []).find((entry) => entry.occurrenceDate === date),
-  }));
-});
-const recurringLastCompletion = computed(() => [...(activeItem.value?.recurringCompletions ?? [])]
-  .sort((a, b) => recurringCompletionTimestamp(b.completedAt) - recurringCompletionTimestamp(a.completedAt))[0]);
-
-watch(recurringCompletionDate, (date, previousDate) => {
-  if (isRestoringRecurringDraft) return;
-  captureCompletionEdit(previousDate);
-  const next = { ...recurringCompletionDrafts.value };
-  // If the user typed before choosing a period, carry that work into the
-  // selected period unless it already has a separate draft of its own.
-  if (previousDate === '' && date && next[''] && !next[date]) {
-    const unselected = next[''];
-    const emptyBaseline = defaultCompletionEdit('');
-    const selectedBaseline = defaultCompletionEdit(date);
-    next[date] = {
-      completedAt: unselected.completedAt !== emptyBaseline.completedAt ? unselected.completedAt : selectedBaseline.completedAt,
-      completedTime: unselected.completedTime !== emptyBaseline.completedTime ? unselected.completedTime : selectedBaseline.completedTime,
-      note: unselected.note !== emptyBaseline.note ? unselected.note : selectedBaseline.note,
-    };
-    delete next[''];
-    recurringCompletionDrafts.value = next;
-  }
-  const completion = next[date] ?? defaultCompletionEdit(date);
-  isRestoringRecurringDraft = true;
-  try {
-    recurringCompletedAt.value = completion.completedAt;
-    recurringCompletedTime.value = completion.completedTime;
-    recurringCompletionNote.value = completion.note;
-  } finally { isRestoringRecurringDraft = false; }
-  persistRecurringEditorDraft();
-}, { flush: 'sync' });
-
-function saveRecurringRule(): void {
-  const item = activeItem.value;
-  if (!item?.recurrence) return;
-  const saved = store.updateRecurringTask(item.id, {
-    frequency: recurringFrequencyDraft.value, startDate: recurringStartDraft.value,
-    until: recurringUntilDraft.value || undefined, showOnCalendar: recurringShowOnCalendarDraft.value,
-  });
-  if (saved) persistRecurringEditorDraft();
-}
-
-function saveRecurringCompletion(): void {
-  const item = activeItem.value;
-  if (!item?.recurrence || !recurringCompletionDate.value) {
-    store.pushToast('请选择要记录的任务期次', 'warn');
-    return;
-  }
-  if (!recurringCompletedAt.value) {
-    store.pushToast('请填写实际完成日期', 'warn');
-    return;
-  }
-  const existing = item.recurringCompletions?.find((entry) => entry.occurrenceDate === recurringCompletionDate.value);
-  const existingParts = existing ? recurringCompletionParts(existing.completedAt) : null;
-  const actual = existing && existingParts?.date === recurringCompletedAt.value && existingParts.time === recurringCompletedTime.value
-    ? existing.completedAt
-    : `${recurringCompletedAt.value}${recurringCompletedTime.value ? `T${recurringCompletedTime.value}` : ''}`;
-  if (store.recordRecurringCompletion(item.id, recurringCompletionDate.value, actual, recurringCompletionNote.value)) {
-    const remaining = { ...recurringCompletionDrafts.value };
-    delete remaining[recurringCompletionDate.value];
-    recurringCompletionDrafts.value = remaining;
-    persistRecurringEditorDraft();
-    store.pushToast('已保存周期任务完成记录', 'success');
-  }
-}
-
-const activePerson = computed<Person | null>(() => {
-  if (store.inspector?.type !== 'person') return null;
-  return store.people.find((p) => p.id === store.inspector?.id) ?? null;
-});
+const {
+  activePerson,
+  personMentionTodos,
+  personMemberships,
+  personOwnedItems,
+  personActiveItemCount,
+  personWorklogs,
+  personTotalHours,
+  personWeekHours,
+  personWeekPlannedHours,
+  isCurrentWeekWorklog,
+} = usePersonInspector(store);
 
 const activeFile = computed<LocalFileRef | null>(() => {
   if (store.inspector?.type !== 'file') return null;
@@ -472,12 +293,6 @@ const itemMentionTodos = computed<MentionTodo[]>(() => {
   return store.mentionTodos.filter((t) => t.targetItemId === item.id);
 });
 
-const personMentionTodos = computed<MentionTodo[]>(() => {
-  const person = activePerson.value;
-  if (!person) return [];
-  return store.mentionTodos.filter((t) => t.personId === person.id);
-});
-
 const stagedAttachments = computed<LocalFileRef[]>(() =>
   stagedAttachmentIds.value
     .map((id) => store.files.find((f) => f.id === id))
@@ -500,9 +315,14 @@ const parentRequirementOptions = computed<Array<{ id: string; label: string }>>(
   const item = activeItem.value;
   if (!item) return [];
   const relatedSet = new Set(item.relatedProjectIds ?? []);
+  const validParent = createParentValidator(store.workItems, item.id);
+  const firstById = new Map<string, WorkItem>();
+  for (const candidate of store.workItems) {
+    if (!firstById.has(candidate.id)) firstById.set(candidate.id, candidate);
+  }
   const eligible = store.workItems.filter((cand) => {
     if (cand.type !== '需求') return false;
-    if (!canSetWorkItemParent(store.workItems, item.id, cand.id).ok) return false;
+    if (firstById.get(cand.id)?.type !== '需求' || !validParent(cand.id)) return false;
     if (cand.id === item.parentId) return true;
     if (!item.projectId) return true;
     return cand.projectId === item.projectId || relatedSet.has(cand.projectId) || !cand.projectId;
@@ -626,93 +446,143 @@ const availableFilesToLinkForItem = computed<LocalFileRef[]>(() => {
     });
 });
 
-watch(
-  () => [
-    activeItem.value?.id,
-    activeItem.value?.title,
-    activeItem.value?.titleMentionText,
-    activeItem.value?.summary,
-    activeItem.value?.plannedAt,
-    activeItem.value?.nextFollowUpAt,
-  ],
-  () => {
-    titleDraft.value = activeItem.value?.titleMentionText ?? activeItem.value?.title ?? '';
-    summaryDraft.value = activeItem.value?.summary ?? '';
-    plannedAtDraft.value = activeItem.value?.plannedAt ?? '';
-    nextFollowUpAtDraft.value = activeItem.value?.nextFollowUpAt ?? '';
-  },
-  { immediate: true }
-);
+// Editor drafts are kept separately from the current database values. A
+// refresh can update clean fields without touching an in-progress input.
+const inspectorInputs = {
+  title: titleDraft, summary: summaryDraft, plannedAt: plannedAtDraft, nextFollowUpAt: nextFollowUpAtDraft,
+  devStage: devStageDraft, raisedPrecision: raisedPrecisionDraft as Ref<string>, raisedAt: raisedAtDraft,
+  startDate: scheduleStartDraft, endDate: scheduleEndDraft, waitingOn: waitingOnDraft,
+  nextAction: nextActionDraft, reviewAt: reviewAtDraft, estimatedHours: estimatedHoursDraft,
+  dueDate: dueDateDraft, riskNote: riskNoteDraft,
+};
+type InspectorField = keyof typeof inspectorInputs;
+const inspectorFieldLabels: Record<InspectorField, string> = {
+  title: '事项标题', summary: '摘要与背景说明', plannedAt: '计划完成时间', nextFollowUpAt: '下次跟进日期',
+  devStage: '开发阶段', raisedPrecision: '提出时间精度', raisedAt: '提出时间', startDate: '排期开始', endDate: '排期结束',
+  waitingOn: '等待事项', nextAction: '下一步', reviewAt: '回顾日期', estimatedHours: '预计工时', dueDate: '截止日期', riskNote: '风险说明',
+};
+const inspectorDatabaseItem = activeItem;
+function inspectorValuesForItem(item: WorkItem | null): Record<InspectorField, string> {
+  const precision = item?.raisedPrecision ?? 'day';
+  const raw = item?.raisedAt ?? '';
+  return {
+    title: item?.titleMentionText ?? item?.title ?? '', summary: item?.summary ?? '',
+    plannedAt: item?.plannedAt ?? '', nextFollowUpAt: item?.nextFollowUpAt ?? '', devStage: item?.devStage ?? '',
+    raisedPrecision: precision, raisedAt: precision === 'month' ? raw.match(/^(\d{4}-\d{2})/)?.[1] ?? '' : raw,
+    startDate: item?.startDate ?? '', endDate: item?.endDate ?? '', waitingOn: item?.waitingOn ?? '',
+    nextAction: item?.nextAction ?? '', reviewAt: item?.reviewAt ?? '',
+    estimatedHours: item?.estimatedHours !== null && item?.estimatedHours !== undefined ? String(item.estimatedHours) : '',
+    dueDate: item?.dueDate ?? item?.plannedAt ?? '', riskNote: item?.riskNote ?? '',
+  };
+}
+const inspectorFieldValues = computed(() => inspectorValuesForItem(inspectorDatabaseItem.value));
+const inspectorDraft = useInspectorFieldDrafts(inspectorDatabaseItem, inspectorFieldValues, inspectorInputs, inspectorValuesForItem);
+const inspectorConflicts = computed(() => inspectorDraft.conflicts.value.map((field) => ({
+  field, label: inspectorFieldLabels[field], local: inspectorInputs[field].value,
+  remote: inspectorFieldValues.value[field], submitted: inspectorDraft.entries.value[field]?.submitted !== undefined,
+})));
+const unconfirmedMentionFields = computed(() => inspectorDraft.unconfirmedMentions.value.map((field) => inspectorFieldLabels[field]));
+const defaultAssignmentPersonId = computed(() => {
+  const owner = activeItem.value?.ownerId ? store.getPerson(activeItem.value.ownerId) : null;
+  return owner && !owner.archived ? owner.id : store.internalActivePeople[0]?.id || store.activePeople[0]?.id || 'U-ME';
+});
+function persistAssignmentDraft(): void {
+  const item = activeItem.value;
+  if (restoringAssignmentDraft || !item || !assignmentScope) return;
+  const key = `item-assignment:${item.id}`;
+  const sequence = ++assignmentDraftWriteSequence;
+  const scope = assignmentScope;
+  if (!asgTaskDraft.value && !asgDueDateDraft.value) {
+    if (loadFormDraft(key)) clearFormDraft(key);
+    assignmentDraftWriteFailed.value = false;
+    return;
+  }
+  void scheduleFormDraftWithStatus(key, {
+    task: asgTaskDraft.value, dueDate: asgDueDateDraft.value,
+    personWasManuallySelected: assignmentPersonManuallySelected || assignmentPersonNeedsConfirmation.value,
+    personName: assignmentPersonManuallySelected ? store.getPerson(asgPersonId.value).name : assignmentPreviousPersonName.value,
+  }).then((saved) => {
+    if (scope === assignmentScope && sequence === assignmentDraftWriteSequence) assignmentDraftWriteFailed.value = !saved;
+  });
+}
+function confirmAssignmentPerson(): void {
+  if (!store.activePeople.some((person) => person.id === asgPersonId.value)) {
+    store.pushToast('请选择有效的分工执行人。', 'warn');
+    return;
+  }
+  assignmentPersonManuallySelected = true;
+  assignmentPersonNeedsConfirmation.value = false;
+  assignmentPreviousPersonName.value = store.getPerson(asgPersonId.value).name;
+  rememberedAssignmentPeople.set(assignmentScope, asgPersonId.value);
+  persistAssignmentDraft();
+}
+watch([() => activeItem.value?.id, () => store.activeWorkspaceNamespace], () => {
+  if (assignmentScope && assignmentPersonManuallySelected) rememberedAssignmentPeople.set(assignmentScope, asgPersonId.value);
+  const id = activeItem.value?.id;
+  assignmentScope = id ? `${store.activeWorkspaceNamespace}::${id}` : '';
+  const draft = id ? loadFormDraft<{ task?: string; dueDate?: string; personWasManuallySelected?: boolean; personName?: string }>(`item-assignment:${id}`) : null;
+  const remembered = rememberedAssignmentPeople.get(assignmentScope);
+  const canRestorePerson = Boolean(remembered && store.activePeople.some((person) => person.id === remembered));
+  restoringAssignmentDraft = true;
+  try {
+    assignmentPersonManuallySelected = canRestorePerson;
+    assignmentPersonNeedsConfirmation.value = Boolean(draft?.personWasManuallySelected && !canRestorePerson);
+    assignmentPreviousPersonName.value = typeof draft?.personName === 'string' ? draft.personName : '';
+    asgPersonId.value = canRestorePerson ? remembered! : defaultAssignmentPersonId.value;
+    asgTaskDraft.value = typeof draft?.task === 'string' ? draft.task : '';
+    asgDueDateDraft.value = typeof draft?.dueDate === 'string' ? draft.dueDate : '';
+    assignmentDraftWriteFailed.value = false;
+    assignmentDraftWriteSequence += 1;
+  } finally { restoringAssignmentDraft = false; }
+  participantToAdd.value = '';
+  relatedProjectToAdd.value = '';
+  fileToLink.value = '';
+  linkedItemToAdd.value = '';
+}, { immediate: true, flush: 'sync' });
+watch(defaultAssignmentPersonId, (personId) => {
+  if (!assignmentPersonManuallySelected) asgPersonId.value = personId;
+});
+watch([asgTaskDraft, asgDueDateDraft], persistAssignmentDraft, { flush: 'sync' });
+watch(() => store.inspectorDraftFlushEpoch, () => {
+  if (window.desktop?.saveDraftFile) assignmentDraftWriteFailed.value = false;
+}, { flush: 'sync' });
 
-watch(
-  () => [activeItem.value?.id, activeItem.value?.devStage, activeItem.value?.ownerId],
-  () => {
-    devStageDraft.value = activeItem.value?.devStage ?? '';
-    const owner = activeItem.value?.ownerId ? store.getPerson(activeItem.value.ownerId) : null;
-    asgPersonId.value =
-      owner && !owner.archived
-        ? owner.id
-        : store.internalActivePeople[0]?.id || store.activePeople[0]?.id || 'U-ME';
-    participantToAdd.value = '';
-    relatedProjectToAdd.value = '';
-    fileToLink.value = '';
-  },
-  { immediate: true }
-);
+type InspectorPatch = Parameters<typeof store.updateWorkItem>[1];
+function commitInspectorFields(fields: InspectorField[], apply: () => void): void {
+  const item = activeItem.value;
+  if (!item || store.workspaceReadBlocked || store.workspaceTransitionLabel) return;
+  if (fields.some((field) => inspectorDraft.conflicts.value.includes(field))) {
+    store.pushToast('存在字段冲突，请先检查数据库内容与草稿。', 'warn');
+    return;
+  }
+  if (fields.some((field) => inspectorDraft.unconfirmedMentions.value.includes(field))) {
+    store.pushToast('人员数据可能已变化，请删除该字段里的 @ 并重新选择人员。', 'warn');
+    return;
+  }
+  const submitted = inspectorDraft.markSubmitted(fields);
+  if (!submitted.size) return;
+  const id = item.id;
+  const namespace = getActiveDraftNamespace();
+  apply();
+  setTimeout(() => {
+    void store.flushPendingPersistence().then((saved) => {
+      if (!saved || getActiveDraftNamespace() !== namespace) return;
+      if (activeItem.value?.id !== id) inspectorDraft.clearDetached(id, submitted);
+      else for (const [field, value] of submitted) inspectorDraft.clearCommitted(field, value);
+    });
+  }, 150);
+}
 
-watch(
-  () => [activeItem.value?.id, activeItem.value?.raisedAt, activeItem.value?.raisedPrecision],
-  () => {
-    const prec = activeItem.value?.raisedPrecision ?? 'day';
-    const raw = activeItem.value?.raisedAt ?? '';
-    raisedPrecisionDraft.value = prec;
-    if (prec === 'month') {
-      const m = raw.match(/^(\d{4}-\d{2})/);
-      raisedAtDraft.value = m ? m[1] : '';
-    } else {
-      raisedAtDraft.value = raw;
-    }
-  },
-  { immediate: true }
-);
-
-watch(
-  () => [
-    activeItem.value?.id,
-    activeItem.value?.startDate,
-    activeItem.value?.endDate,
-    activeItem.value?.waitingOn,
-    activeItem.value?.nextAction,
-    activeItem.value?.reviewAt,
-    activeItem.value?.estimatedHours,
-  ],
-  () => {
-    scheduleStartDraft.value = activeItem.value?.startDate ?? '';
-    scheduleEndDraft.value = activeItem.value?.endDate ?? '';
-    waitingOnDraft.value = activeItem.value?.waitingOn ?? '';
-    nextActionDraft.value = activeItem.value?.nextAction ?? '';
-    reviewAtDraft.value = activeItem.value?.reviewAt ?? '';
-    estimatedHoursDraft.value =
-      activeItem.value?.estimatedHours !== null && activeItem.value?.estimatedHours !== undefined
-        ? String(activeItem.value.estimatedHours)
-        : '';
-    linkedItemToAdd.value = '';
-  },
-  { immediate: true }
-);
-
-watch(
-  () => [activeItem.value?.id, activeItem.value?.dueDate, activeItem.value?.plannedAt, activeItem.value?.riskNote],
-  () => {
-    dueDateDraft.value = activeItem.value?.dueDate ?? activeItem.value?.plannedAt ?? '';
-    riskNoteDraft.value = activeItem.value?.riskNote ?? '';
-  },
-  { immediate: true }
-);
+function chooseInspectorDatabase(field: InspectorField): void {
+  if (!inspectorDraft.acceptDatabase(field)) {
+    store.pushToast('该字段已有尚未成功保存的修改，请先处理保存错误。', 'warn');
+  }
+}
 
 let isRestoringProgressDraft = false;
 
 function persistProgressDraftForItem(itemId: string): void {
+  if (getActiveDraftNamespace() !== store.activeWorkspaceNamespace) return;
   const text = progressDraft.value;
   const hrs = String(hoursInput.value ?? '');
   const attachmentIds = [...stagedAttachmentIds.value];
@@ -730,7 +600,7 @@ function persistProgressDraftForItem(itemId: string): void {
 }
 
 watch(
-  [() => activeItem.value?.id, () => store.isSampleMode],
+  [() => activeItem.value?.id, () => store.activeWorkspaceNamespace],
   ([newId]) => {
     isRestoringProgressDraft = true;
     try {
@@ -822,71 +692,6 @@ watch(
   { deep: true, flush: 'sync' }
 );
 
-const personMemberships = computed(() => {
-  const person = activePerson.value;
-  if (!person) return [];
-  return store.projects
-    .map((proj) => {
-      const member = proj.members.find((m) => m.personId === person.id);
-      return member ? { project: proj, role: member.role, since: member.since } : null;
-    })
-    .filter((entry): entry is { project: Project; role: string; since: string } => entry !== null);
-});
-
-const personOwnedItems = computed<WorkItem[]>(() => {
-  const person = activePerson.value;
-  if (!person) return [];
-  return store.workItems.filter(
-    (w) =>
-      w.ownerId === person.id ||
-      Boolean(w.participantIds?.includes(person.id)) ||
-      Boolean(w.assignments?.some((a) => a.personId === person.id)) ||
-      w.actions.some((a) => a.ownerId === person.id)
-  );
-});
-
-function isPersonActivelyInvolved(w: WorkItem, personId: string): boolean {
-  if (w.recurrence ? isRecurringTaskEnded(w.recurrence, store.currentDate) : (w.status === '已完成' || w.status === '已终止')) return false;
-  return (
-    w.ownerId === personId ||
-    Boolean(w.participantIds?.includes(personId)) ||
-    Boolean(w.assignments?.some((a) => a.personId === personId)) ||
-    w.actions.some((a) => a.ownerId === personId && !a.done)
-  );
-}
-
-const personActiveItemCount = computed<number>(() => {
-  const person = activePerson.value;
-  if (!person) return 0;
-  return personOwnedItems.value.filter((w) => isPersonActivelyInvolved(w, person.id)).length;
-});
-
-const personWorklogs = computed<Worklog[]>(() => {
-  const person = activePerson.value;
-  if (!person) return [];
-  return store.worklogs.filter((l) => l.personId === person.id);
-});
-
-const personTotalHours = computed<number>(() =>
-  personWorklogs.value.filter((l) => !isPlannedWorklog(l)).reduce((sum, l) => sum + (l.hours ?? 0), 0)
-);
-
-const personWeekHours = computed<number>(() => {
-  const today = store.currentDate;
-  return personWorklogs.value
-    .filter((l) => isDateInWeek(l.date, today) && !isPlannedWorklog(l))
-    .reduce((sum, l) => sum + (l.hours ?? 0), 0);
-});
-
-const personWeekPlannedHours = computed<number>(() =>
-  personWorklogs.value.filter((l) => isDateInWeek(l.date, store.currentDate) && isPlannedWorklog(l))
-    .reduce((sum, l) => sum + (l.hours ?? 0), 0)
-);
-
-function isCurrentWeekWorklog(dateStr: string): boolean {
-  return isDateInWeek(dateStr, store.currentDate);
-}
-
 const fileLinkedWorkItems = computed<WorkItem[]>(() => {
   const file = activeFile.value;
   if (!file) return [];
@@ -947,6 +752,23 @@ function submitAssignment(): void {
   const item = activeItem.value;
   const task = asgTaskDraft.value.trim();
   if (!item || !task) return;
+  if (getActiveDraftNamespace() !== store.activeWorkspaceNamespace || store.workspaceTransitionLabel || store.workspaceReadBlocked) {
+    store.pushToast('工作区正在切换，请等待完成后再提交分工。', 'warn');
+    return;
+  }
+  if (!store.activePeople.some((person) => person.id === asgPersonId.value)) {
+    assignmentPersonNeedsConfirmation.value = true;
+    assignmentPersonManuallySelected = false;
+    rememberedAssignmentPeople.delete(assignmentScope);
+    asgPersonId.value = defaultAssignmentPersonId.value;
+    persistAssignmentDraft();
+    store.pushToast('原执行人已停用或不存在，请重新选择；分工草稿已保留。', 'warn');
+    return;
+  }
+  if (assignmentPersonNeedsConfirmation.value) {
+    store.pushToast('已恢复分工草稿，请确认执行人后再提交。', 'warn');
+    return;
+  }
   store.addWorkItemAssignment(item.id, asgPersonId.value || item.ownerId, task, asgDueDateDraft.value);
   asgTaskDraft.value = '';
   asgDueDateDraft.value = '';
@@ -1187,11 +1009,16 @@ function commitRaisedMeta(): void {
     nextRaisedAt = nextRaisedAt.slice(0, 7);
     raisedAtDraft.value = nextRaisedAt;
   }
-  if (item.raisedPrecision === nextPrecision && (item.raisedAt ?? '') === nextRaisedAt) return;
-  store.updateWorkItem(item.id, {
+  if (item.raisedPrecision === nextPrecision && (item.raisedAt ?? '') === nextRaisedAt) {
+    inspectorDraft.acceptDatabase('raisedPrecision');
+    inspectorDraft.acceptDatabase('raisedAt');
+    return;
+  }
+  if (inspectorDraft.conflicts.value.some((field) => field === 'raisedPrecision' || field === 'raisedAt')) return;
+  commitInspectorFields(['raisedPrecision', 'raisedAt'], () => store.updateWorkItem(item.id, {
     raisedPrecision: nextPrecision,
     raisedAt: nextRaisedAt,
-  });
+  }));
 }
 
 function handleContractClauseChange(event: Event): void {
@@ -1249,18 +1076,19 @@ function commitItemTitle(): void {
   if (!next) {
     store.pushToast('事项标题不能为空', 'warn');
     titleDraft.value = item.titleMentionText ?? item.title;
+    inspectorDraft.acceptDatabase('title');
     return;
   }
-  if (next === (item.titleMentionText ?? item.title)) return;
-  store.updateWorkItem(item.id, { title: next });
+  if (next === (item.titleMentionText ?? item.title)) { inspectorDraft.acceptDatabase('title'); return; }
+  commitInspectorFields(['title'], () => store.updateWorkItem(item.id, { title: next }));
 }
 
 function commitItemSummary(): void {
   const item = activeItem.value;
   if (!item) return;
   const next = summaryDraft.value.trim();
-  if (next === (item.summary ?? '')) return;
-  store.updateWorkItem(item.id, { summary: next });
+  if (next === (item.summary ?? '')) { inspectorDraft.acceptDatabase('summary'); return; }
+  commitInspectorFields(['summary'], () => store.updateWorkItem(item.id, { summary: next }));
 }
 
 function handleItemOwnerChange(event: Event): void {
@@ -1284,11 +1112,11 @@ function commitPlannedAndFollowUp(): void {
   if (!item) return;
   const nextPlanned = plannedAtDraft.value.trim();
   const nextFollowUp = nextFollowUpAtDraft.value.trim();
-  if ((item.plannedAt ?? '') === nextPlanned && (item.nextFollowUpAt ?? '') === nextFollowUp) return;
-  store.updateWorkItem(item.id, {
-    plannedAt: nextPlanned,
-    nextFollowUpAt: nextFollowUp,
-  });
+  const patch: InspectorPatch = {};
+  const fields: InspectorField[] = [];
+  if (inspectorDraft.entries.value.plannedAt) { patch.plannedAt = nextPlanned; fields.push('plannedAt'); }
+  if (inspectorDraft.entries.value.nextFollowUpAt) { patch.nextFollowUpAt = nextFollowUp; fields.push('nextFollowUpAt'); }
+  if (fields.length) commitInspectorFields(fields, () => store.updateWorkItem(item.id, patch));
 }
 
 function handleLinkFileToItem(): void {
@@ -1314,21 +1142,15 @@ function commitFollowUpFields(): void {
   const est = rawEst === '' ? null : Number(rawEst);
   if (rawEst !== '' && (!Number.isFinite(est) || (est as number) <= 0)) {
     store.pushToast('预计工时请填大于 0 的数字或留空', 'warn');
-    waitingOnDraft.value = item.waitingOn ?? '';
-    nextActionDraft.value = item.nextAction ?? '';
-    reviewAtDraft.value = item.reviewAt ?? '';
-    estimatedHoursDraft.value =
-      item.estimatedHours !== null && item.estimatedHours !== undefined
-        ? String(item.estimatedHours)
-        : '';
     return;
   }
-  store.updateWorkItem(item.id, {
-    waitingOn: String(waitingOnDraft.value ?? ''),
-    nextAction: String(nextActionDraft.value ?? ''),
-    reviewAt: String(reviewAtDraft.value ?? ''),
-    estimatedHours: est,
-  });
+  const patch: InspectorPatch = {};
+  const fields: InspectorField[] = [];
+  if (inspectorDraft.entries.value.waitingOn) { patch.waitingOn = waitingOnDraft.value; fields.push('waitingOn'); }
+  if (inspectorDraft.entries.value.nextAction) { patch.nextAction = nextActionDraft.value; fields.push('nextAction'); }
+  if (inspectorDraft.entries.value.reviewAt) { patch.reviewAt = reviewAtDraft.value; fields.push('reviewAt'); }
+  if (inspectorDraft.entries.value.estimatedHours) { patch.estimatedHours = est; fields.push('estimatedHours'); }
+  if (fields.length) commitInspectorFields(fields, () => store.updateWorkItem(item.id, patch));
 }
 
 function handleAddLinkedItem(): void {
@@ -1358,8 +1180,8 @@ function commitDevStage(): void {
   const item = activeItem.value;
   if (!item) return;
   const next = devStageDraft.value.trim();
-  if (next === (item.devStage ?? '')) return;
-  store.updateWorkItemDevStage(item.id, next);
+  if (next === (item.devStage ?? '')) { inspectorDraft.acceptDatabase('devStage'); return; }
+  commitInspectorFields(['devStage'], () => store.updateWorkItemDevStage(item.id, next));
 }
 
 function commitScheduleDates(): void {
@@ -1369,12 +1191,13 @@ function commitScheduleDates(): void {
   const endDate = scheduleEndDraft.value.trim();
   if (startDate && endDate && startDate > endDate) {
     store.pushToast('排期结束日期不能早于排期开始日期', 'warn');
-    scheduleStartDraft.value = item.startDate ?? '';
-    scheduleEndDraft.value = item.endDate ?? '';
     return;
   }
-  if ((item.startDate ?? '') === startDate && (item.endDate ?? '') === endDate) return;
-  store.updateWorkItem(item.id, { startDate, endDate });
+  const patch: InspectorPatch = {};
+  const fields: InspectorField[] = [];
+  if (inspectorDraft.entries.value.startDate) { patch.startDate = startDate; fields.push('startDate'); }
+  if (inspectorDraft.entries.value.endDate) { patch.endDate = endDate; fields.push('endDate'); }
+  if (fields.length) commitInspectorFields(fields, () => store.updateWorkItem(item.id, patch));
 }
 
 function clearScheduleDates(): void {
@@ -1382,9 +1205,7 @@ function clearScheduleDates(): void {
   scheduleStartDraft.value = '';
   scheduleEndDraft.value = '';
   if (!item) return;
-  if (item.startDate || item.endDate) {
-    store.updateWorkItem(item.id, { startDate: '', endDate: '' });
-  }
+  if (item.startDate || item.endDate) commitScheduleDates();
 }
 
 function handleAddRelatedProject(): void {
@@ -1547,16 +1368,24 @@ function commitDueDate(): void {
   const item = activeItem.value;
   if (!item) return;
   const next = dueDateDraft.value.trim();
-  if ((item.dueDate ?? '') === next) return;
-  store.updateWorkItem(item.id, { dueDate: next });
+  if ((item.dueDate ?? '') === next) { inspectorDraft.acceptDatabase('dueDate'); return; }
+  commitInspectorFields(['dueDate'], () => store.updateWorkItem(item.id, {
+    dueDate: next,
+    ...(inspectorDraft.entries.value.plannedAt ? { plannedAt: item.plannedAt ?? '' } : {}),
+  }));
 }
 
 function clearDueDate(): void {
   dueDateDraft.value = '';
   const item = activeItem.value;
   if (!item) return;
-  if (item.dueDate || item.plannedAt) {
-    store.updateWorkItem(item.id, { dueDate: '', plannedAt: '' });
+  if (item.dueDate) commitDueDate();
+  else if (item.plannedAt) {
+    if (inspectorDraft.entries.value.plannedAt) {
+      store.pushToast('截止日期已为空；计划完成时间有未提交草稿，未清除，请先处理该草稿。', 'warn');
+    } else {
+      store.updateWorkItem(item.id, { dueDate: '', plannedAt: '' });
+    }
   }
 }
 
@@ -1570,8 +1399,8 @@ function commitRiskNote(): void {
   const item = activeItem.value;
   if (!item) return;
   const next = riskNoteDraft.value.trim();
-  if ((item.riskNote ?? '') === next) return;
-  store.updateWorkItem(item.id, { riskNote: next });
+  if ((item.riskNote ?? '') === next) { inspectorDraft.acceptDatabase('riskNote'); return; }
+  commitInspectorFields(['riskNote'], () => store.updateWorkItem(item.id, { riskNote: next }));
 }
 
 async function handleBindWorkItemFolder(): Promise<void> {
@@ -1659,7 +1488,17 @@ function formatDropFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function appendSavedAttachmentForTargetItem(targetId: string, fileId: string): void {
+function attachmentOriginIsCurrent(namespace: string): boolean {
+  return getActiveDraftNamespace() === namespace && store.activeWorkspaceNamespace === namespace &&
+    !store.workspaceTransitionLabel && !store.workspaceReadBlocked;
+}
+
+function appendSavedAttachmentForTargetItem(targetId: string, file: LocalFileRef, namespace: string): void {
+  if (!attachmentOriginIsCurrent(namespace)) {
+    store.pushToast(`附件已保存至 ${file.absolutePath || file.name}，工作区已变化，未加入新工作区的推进记录。`, 'warn');
+    return;
+  }
+  const fileId = file.id;
   if (activeItem.value?.id === targetId) {
     if (!stagedAttachmentIds.value.includes(fileId)) {
       stagedAttachmentIds.value.push(fileId);
@@ -1685,6 +1524,7 @@ async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
   const item = activeItem.value;
   if (!item) return;
   const targetItemId = item.id;
+  const originNamespace = getActiveDraftNamespace();
   const clipItems = event.clipboardData?.items;
   if (!clipItems || clipItems.length === 0) return;
 
@@ -1706,9 +1546,13 @@ async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
       reader.readAsDataURL(imgFile);
     });
     if (!dataUrl) continue;
+    if (!attachmentOriginIsCurrent(originNamespace)) {
+      store.pushToast('工作区已变化，未向新工作区添加截图，请重新操作。', 'warn');
+      return;
+    }
     const saved = await store.pasteScreenshotToWorkItem(targetItemId, dataUrl, imgFile.name || undefined);
     if (saved) {
-      appendSavedAttachmentForTargetItem(targetItemId, saved.id);
+      appendSavedAttachmentForTargetItem(targetItemId, saved, originNamespace);
     }
   }
 }
@@ -1718,6 +1562,7 @@ async function handleComposerDrop(event: DragEvent): Promise<void> {
   const item = activeItem.value;
   if (!item) return;
   const targetItemId = item.id;
+  const originNamespace = getActiveDraftNamespace();
   const dropped = event.dataTransfer?.files;
   if (!dropped || dropped.length === 0) return;
 
@@ -1739,6 +1584,10 @@ async function handleComposerDrop(event: DragEvent): Promise<void> {
       const importMode = fileImportMode.value;
       let attached: LocalFileRef | null = null;
 
+      if (!attachmentOriginIsCurrent(originNamespace)) {
+        store.pushToast('工作区已变化，未向新工作区添加附件，请重新操作。', 'warn');
+        return;
+      }
       if (absPath) {
         attached = await attachDropped(
           targetItemId,
@@ -1747,6 +1596,10 @@ async function handleComposerDrop(event: DragEvent): Promise<void> {
         );
       } else if (importMode === 'copy') {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!attachmentOriginIsCurrent(originNamespace)) {
+          store.pushToast('工作区已变化，未向新工作区添加附件，请重新操作。', 'warn');
+          return;
+        }
         attached = await attachDropped(
           targetItemId,
           { name: file.name, bytes, size, ext },
@@ -1761,7 +1614,7 @@ async function handleComposerDrop(event: DragEvent): Promise<void> {
       }
 
       if (attached) {
-        appendSavedAttachmentForTargetItem(targetItemId, attached.id);
+        appendSavedAttachmentForTargetItem(targetItemId, attached, originNamespace);
       }
     } catch {
       store.pushToast(`读取拖入文件「${file.name}」失败，请重试`, 'error');
@@ -1773,6 +1626,7 @@ async function handlePickComposerFiles(): Promise<void> {
   const item = activeItem.value;
   if (!item) return;
   const targetItemId = item.id;
+  const originNamespace = getActiveDraftNamespace();
   if (!desktopBridge.value?.selectFiles) {
     store.pushToast('浏览器预览模式可直接将文件拖入推进输入框，或 Ctrl/Cmd+V 粘贴截图', 'info');
     return;
@@ -1780,6 +1634,10 @@ async function handlePickComposerFiles(): Promise<void> {
   try {
     const picked = await desktopBridge.value.selectFiles();
     for (const pf of picked) {
+      if (!attachmentOriginIsCurrent(originNamespace)) {
+        store.pushToast('工作区已变化，未向新工作区添加附件，请重新操作。', 'warn');
+        return;
+      }
       const attached = await store.attachDroppedFileToWorkItem(
         targetItemId,
         {
@@ -1791,7 +1649,7 @@ async function handlePickComposerFiles(): Promise<void> {
         fileImportMode.value
       );
       if (attached) {
-        appendSavedAttachmentForTargetItem(targetItemId, attached.id);
+        appendSavedAttachmentForTargetItem(targetItemId, attached, originNamespace);
       }
     }
   } catch {
@@ -1831,6 +1689,10 @@ function setInspectorTab(tab: InspectorState['tab']): void {
 function submitProgress(): void {
   const item = activeItem.value;
   if (!item) return;
+  if (getActiveDraftNamespace() !== store.activeWorkspaceNamespace) {
+    store.pushToast('工作区正在切换，请等待完成后再提交推进。', 'warn');
+    return;
+  }
   const cleanText = progressDraft.value.trim();
   const rawHrs = String(hoursInput.value ?? '').trim();
   const parsedHours = rawHrs === '' ? 0 : Number(rawHrs);
@@ -1986,13 +1848,6 @@ onUnmounted(() => {
             >
               {{ activeItem.type }}
             </span>
-            <span
-              v-if="activeItem.legacyType && activeItem.legacyType !== activeItem.type"
-              class="pill slate pill-square insp-legacy-pill"
-              title="历史迁移来源类型"
-            >
-              原:{{ activeItem.legacyType }}
-            </span>
             <span v-if="activeItem.riskFlag" class="pill danger pill-square">⚠ 风险</span>
             <span v-if="activeItem.priority === '高'" class="pill danger pill-square">高优</span>
             <button
@@ -2103,57 +1958,30 @@ onUnmounted(() => {
       <div class="inspector-body">
         <!-- TAB 1: Overview & Structured Sources & Actions -->
         <template v-if="store.inspector.tab === 'overview'">
+          <p v-if="inspectorDraft.draftWriteFailed.value || assignmentDraftWriteFailed" class="insp-alert-warn" role="alert">草稿未能写入持久存储，关闭页面可能丢失未提交内容，请检查存储权限。</p>
+          <p v-if="unconfirmedMentionFields.length" class="insp-alert-warn" role="alert">{{ unconfirmedMentionFields.join('、') }}中的人员可能已变化，请删除 @ 后重新选择，再保存。</p>
+          <section v-if="inspectorConflicts.length" class="section-block" aria-label="待处理的字段冲突">
+            <div class="section-block-title">字段存在不同版本</div>
+            <p>其他位置修改了这些字段。自动提交已暂停；如需保留草稿，请先复制内容，再选择数据库内容并重新填写。</p>
+            <div v-for="conflict in inspectorConflicts" :key="conflict.field" class="insp-stack-sm">
+              <strong>{{ conflict.label }}</strong>
+              <div>我的草稿：{{ conflict.local || '（空）' }}</div>
+              <div>数据库内容：{{ conflict.remote || '（空）' }}</div>
+              <div class="insp-actions">
+                <button type="button" class="btn-secondary" :disabled="conflict.submitted" @click="chooseInspectorDatabase(conflict.field)">使用数据库内容</button>
+                <span v-if="conflict.submitted">存在未成功保存的修改，请先处理保存错误。</span>
+              </div>
+            </div>
+          </section>
           <details v-if="itemDraftRecoveries.length" class="section-block" aria-label="保留的冲突草稿">
             <summary class="insp-recovery-summary">已保留 {{ itemDraftRecoveries.length }} 份编号冲突前的草稿，点击查看</summary>
             <p class="insp-hint-xs">这些内容与当前表单分开保存，可选择文字复制后自行整理。</p>
             <div v-for="entry in itemDraftRecoveries" :key="entry.id" class="insp-recovery-entry">
-              <strong>{{ entry.kind === 'progress' ? '推进草稿' : entry.kind === 'recurring' ? '周期任务草稿' : '其他草稿' }} · 原编号 {{ entry.originalItemId }}</strong>
+              <strong>{{ entry.kind === 'progress' ? '推进草稿' : entry.kind === 'recurring' ? '周期任务草稿' : entry.kind === 'fields' ? '字段草稿' : '其他草稿' }} · 原编号 {{ entry.originalItemId }}</strong>
               <pre class="insp-recovery-pre">{{ describeRecoveredItemDraft(entry) }}</pre>
             </div>
           </details>
-          <section v-if="activeItem.recurrence" class="section-block" aria-label="周期任务规则与完成记录">
-            <div class="section-block-title"><span>周期与完成记录</span></div>
-            <div class="insp-stack-md">
-              <div class="insp-grid-2">
-                <label class="insp-field"><span class="kv-label">重复频率</span>
-                  <select v-model="recurringFrequencyDraft" class="mini-select insp-full-ctrl" aria-label="周期重复频率">
-                    <option value="weekly">每周</option><option value="monthly">每月</option>
-                  </select>
-                </label>
-                <label class="insp-field"><span class="kv-label">首次日期</span><input v-model="recurringStartDraft" type="date" class="mini-input insp-full-ctrl" aria-label="周期首次日期" /></label>
-                <label class="insp-field"><span class="kv-label">结束日期（可选）</span><input v-model="recurringUntilDraft" type="date" class="mini-input insp-full-ctrl" aria-label="周期结束日期" /></label>
-                <div class="insp-switch-row">
-                  <button type="button" role="switch" class="pm-switch" :aria-checked="recurringShowOnCalendarDraft" aria-label="在日历显示单日标记" @click="recurringShowOnCalendarDraft = !recurringShowOnCalendarDraft"><span class="pm-switch-thumb" /></button>
-                  <span>在日历显示单日标记</span>
-                </div>
-              </div>
-              <div class="insp-form-row">
-                <button type="button" class="btn-secondary" @click="saveRecurringRule">保存周期设置</button>
-                <span class="insp-hint-xs">修改规则不会删除历史记录</span>
-              </div>
-              <div class="insp-divider-top">
-                最近完成：<span v-if="recurringLastCompletion" class="mono">{{ formatRecurringCompletion(recurringLastCompletion.completedAt) }}（期次 {{ recurringLastCompletion.occurrenceDate }}）</span><span v-else class="insp-text-muted">暂无完成记录</span>
-              </div>
-              <div v-if="recurringRecentOccurrences.length" class="insp-stack-xs">
-                <div v-for="entry in recurringRecentOccurrences" :key="entry.date" class="source-row insp-occurrence-row">
-                  <span class="mono">{{ entry.date }}</span>
-                  <span class="insp-flex-1-muted">{{ entry.completion ? `完成记录 ${formatRecurringCompletion(entry.completion.completedAt)}` : '暂无完成记录' }}</span>
-                  <button type="button" class="text-btn" @click="recurringCompletionDate = entry.date">{{ entry.completion ? '修改记录' : '记录完成' }}</button>
-                </div>
-              </div>
-              <div v-if="recurringCompletionDraftDates.length" aria-label="未保存的完成记录草稿" class="insp-draft-pills">
-                <span>未保存草稿：</span>
-                <button v-for="date in recurringCompletionDraftDates" :key="date || 'unselected'" type="button" class="text-btn mono" @click="recurringCompletionDate = date">{{ date || '未选期次' }}</button>
-              </div>
-              <div class="insp-form-card insp-recurring-completion-form">
-                <RecurringOccurrenceInput v-model="recurringCompletionDate" :item="activeItem" :anchor-date="store.currentDate" label="完成期次" />
-                <label class="insp-inline-field">实际完成日期 <input v-model="recurringCompletedAt" type="date" class="mini-input mono insp-date-ctrl" aria-label="实际完成日期" /></label>
-                <label class="insp-inline-field">时间（可选） <input v-model="recurringCompletedTime" type="time" class="mini-input mono insp-time-ctrl" aria-label="实际完成时间（可选）" /></label>
-                <input v-model="recurringCompletionNote" class="mini-input insp-recurring-note" placeholder="完成说明（可选）" aria-label="周期任务完成说明" />
-                <button type="button" class="btn-secondary" @click="saveRecurringCompletion">保存完成记录</button>
-              </div>
-            </div>
-          </section>
+          <RecurringItemEditor v-if="activeItem.recurrence" :item="activeItem" />
           <div
             v-if="!activeItem.recurrence && activeItem.status === '已终止'"
             class="insp-alert-danger"
@@ -2945,6 +2773,7 @@ onUnmounted(() => {
                 v-model="asgPersonId"
                 class="mini-select insp-asg-person"
                 aria-label="分工执行人"
+                @change="confirmAssignmentPerson"
               >
                 <optgroup v-if="store.internalActivePeople.length > 0" label="内部活跃成员">
                   <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
@@ -2957,6 +2786,8 @@ onUnmounted(() => {
                   </option>
                 </optgroup>
               </select>
+              <span v-if="assignmentPersonNeedsConfirmation" class="insp-empty-hint">原执行人：{{ assignmentPreviousPersonName || '未知' }}，请重新选择或确认当前执行人。</span>
+              <button v-if="assignmentPersonNeedsConfirmation" type="button" class="text-btn" @click="confirmAssignmentPerson">确认执行人</button>
               <input
                 v-model="asgTaskDraft"
                 type="text"
@@ -4384,10 +4215,6 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.insp-legacy-pill {
-  opacity: 0.85;
-}
-
 .insp-convert-btn {
   height: 22px;
   padding: 0 8px;
@@ -4688,73 +4515,6 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
   margin: 4px 0;
   color: var(--text-secondary);
-}
-
-.insp-switch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-}
-
-.insp-divider-top {
-  border-top: 1px solid var(--border-hairline);
-  padding-top: 8px;
-  font-size: 11.5px;
-}
-
-.insp-occurrence-row {
-  font-size: 11px;
-  gap: 8px;
-}
-
-.insp-flex-1-muted {
-  flex: 1;
-  color: var(--text-muted);
-}
-
-.insp-draft-pills {
-  display: flex;
-  gap: 5px;
-  align-items: center;
-  flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.insp-form-card {
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border-hairline);
-}
-
-.insp-recurring-completion-form {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.insp-inline-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.insp-date-ctrl {
-  min-width: 126px;
-}
-
-.insp-time-ctrl {
-  min-width: 96px;
-}
-
-.insp-recurring-note {
-  flex: 1 1 140px;
-  min-width: 130px;
 }
 
 .insp-alert-danger {

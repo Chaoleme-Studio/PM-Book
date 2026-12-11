@@ -755,29 +755,19 @@ async function handleCheckMissingFiles(): Promise<void> {
   if (window.desktop?.checkPathsExist) {
     checkingMissing.value = true;
     try {
-      const withPaths = projectFiles.value.filter((f) => Boolean(f.absolutePath));
-      if (withPaths.length === 0) {
+      const result = await store.checkProjectFilePaths(proj.id);
+      if (!result || activeProject.value?.id !== proj.id) return;
+      if (result.total === 0) {
         store.pushToast('当前项目暂无绑定磁盘绝对路径的文件，可先执行「扫描校验磁盘」', 'info');
         return;
       }
-      const checks = await window.desktop.checkPathsExist(withPaths.map((f) => f.absolutePath as string));
-      let missing = 0;
-      let okCount = 0;
-      for (const f of withPaths) {
-        const exists = checks[f.absolutePath as string];
-        if (exists === false) {
-          f.status = 'missing';
-          missing += 1;
-        } else if (exists === true) {
-          f.status = 'ok';
-          okCount += 1;
-        }
-      }
+      const { missing, okCount, skipped } = result;
+      const skippedText = skipped ? `；${skipped} 份路径已变化或未能检测，请重新检测` : '';
       store.pushToast(
         missing > 0
-          ? `失联检测完成：${okCount} 份路径有效，${missing} 份文件已失联（可点击一键修复或批量重定位根目录）`
-          : `失联检测完成：全部 ${okCount} 份磁盘路径均有效`,
-        missing > 0 ? 'warn' : 'success'
+          ? `失联检测完成：${okCount} 份路径有效，${missing} 份文件已失联（可点击一键修复或批量重定位根目录）${skippedText}`
+          : `失联检测完成：${okCount} 份磁盘路径有效${skippedText}`,
+        missing > 0 || skipped > 0 ? 'warn' : 'success'
       );
       if (missing > 0) {
         selectSmartView('missing');

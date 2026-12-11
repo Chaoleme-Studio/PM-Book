@@ -1,3 +1,9 @@
+<script lang="ts">
+// The active workspace can replace the main tab and remount this view. Keep
+// the selected settings category for this application session.
+let rememberedSettingsTab: 'general' | 'standards' | 'storage' | 'about' = 'general';
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch, type Component } from 'vue';
 import {
@@ -81,6 +87,10 @@ interface MigrationCandidateEntry {
 }
 
 const storeAnyForMigration = store as unknown as {
+  importDatabase?: (
+    targetPath?: string,
+    options?: { allowRestoreMissingCustomDb?: boolean }
+  ) => Promise<unknown> | void;
   importLegacyDatabase?: (
     targetPath?: string,
     options?: { allowRestoreMissingCustomDb?: boolean }
@@ -110,7 +120,7 @@ function needsStorageRecovery(): boolean {
   return migrationCandidateList.value.length > 0 || store.saveError.includes('自定义数据库目录');
 }
 
-const activeTab = ref<SettingsTabKey>(needsStorageRecovery() ? 'storage' : 'general');
+const activeTab = ref<SettingsTabKey>(needsStorageRecovery() ? 'storage' : rememberedSettingsTab);
 const tabButtonRefs = ref<Partial<Record<SettingsTabKey, HTMLButtonElement>>>({});
 
 function setTabButtonRef(key: SettingsTabKey, el: unknown): void {
@@ -128,7 +138,8 @@ function setActiveTab(tab: SettingsTabKey): void {
   activeTab.value = tab;
 }
 
-watch(activeTab, () => {
+watch(activeTab, (tab) => {
+  rememberedSettingsTab = tab;
   confirmClear.value = false;
 });
 
@@ -477,10 +488,14 @@ function selectTheme(target: 'light' | 'dark'): void {
 
 async function handleToggleSampleWorkspace(): Promise<void> {
   confirmClear.value = false;
-  if (store.isSampleMode) {
+  const wasSampleMode = store.isSampleMode;
+  if (wasSampleMode) {
     await store.exitSampleWorkspace();
   } else {
     await store.enterSampleWorkspace();
+  }
+  if (store.isSampleMode !== wasSampleMode && store.activeTab.route !== 'settings') {
+    store.navigate('settings');
   }
 }
 
@@ -493,7 +508,7 @@ async function handleClearWorkspace(): Promise<void> {
   confirmClear.value = false;
 }
 
-function handleImportLegacyDatabase(targetPath?: string): void {
+function handleImportDatabase(targetPath?: string): void {
   if (store.workspaceTransitionLabel) {
     store.pushToast(`正在${store.workspaceTransitionLabel}，请等待完成后再操作`, 'warn');
     return;
@@ -502,8 +517,9 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     store.pushToast('当前处于示例隔离工作区，为保护正式库数据请先切回正式工作区后再执行此操作', 'warn');
     return;
   }
-  if (typeof storeAnyForMigration.importLegacyDatabase !== 'function') {
-    store.pushToast('当前版本暂未启用旧库手动导入接口，请更新主程序后重试', 'warn');
+  const importFn = storeAnyForMigration.importDatabase ?? storeAnyForMigration.importLegacyDatabase;
+  if (typeof importFn !== 'function') {
+    store.pushToast('当前版本暂未启用数据库手动导入接口，请更新主程序后重试', 'warn');
     return;
   }
   const isMissingCustomDb = store.saveError.includes('自定义数据库目录');
@@ -512,7 +528,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     : '';
   const baseMessage = targetPath
     ? `即将导入「${targetPath}」并替换当前工作区数据库。系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份，确认继续吗？`
-    : '选择外部或旧版 .db 文件后，将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份）。确认继续选择文件吗？';
+    : '选择备份或外部数据库 (.db) 文件后，将替换当前工作区数据库（系统会先在 ~/.pmbook/backups/ 自动保存当前数据库的完整备份）。确认继续选择文件吗？';
 
   store.openConfirmDialog({
     title: isMissingCustomDb
@@ -523,11 +539,11 @@ function handleImportLegacyDatabase(targetPath?: string): void {
     danger: true,
     onConfirm: () => {
       if (isMissingCustomDb) {
-        void storeAnyForMigration.importLegacyDatabase?.(targetPath, {
+        void importFn(targetPath, {
           allowRestoreMissingCustomDb: true,
         });
       } else {
-        void storeAnyForMigration.importLegacyDatabase?.(targetPath);
+        void importFn(targetPath);
       }
     },
   });
@@ -1356,7 +1372,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 type="button"
                 class="btn-secondary"
                 :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
-                @click="handleImportLegacyDatabase()"
+                @click="handleImportDatabase()"
               >
                 <Upload :size="13" />
                 <span>导入并替换当前数据库 (.db)</span>
@@ -1372,7 +1388,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
               class="migration-list-box"
             >
               <div class="migration-list-title">
-                检测到以下历史旧库候选路径（多旧库并存时可按需指定为主库导入）：
+                检测到以下备份或外部数据库候选路径（多库并存时可按需指定为主库导入）：
               </div>
               <div
                 v-for="cand in migrationCandidateList"
@@ -1397,7 +1413,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                   type="button"
                   class="btn-secondary btn-import-cand"
                   :disabled="!isDesktop || store.isSampleMode || Boolean(store.workspaceTransitionLabel)"
-                  @click="handleImportLegacyDatabase(cand.path)"
+                  @click="handleImportDatabase(cand.path)"
                 >
                   导入此库
                 </button>
@@ -1606,7 +1622,7 @@ function handleImportLegacyDatabase(targetPath?: string): void {
                 </span>
                 <span v-if="updateResult.prerelease" class="pill warn">预发布</span>
                 <span v-if="updateResult.ok && !updateResult.noStableRelease" class="pill slate">
-                  {{ updateResult.manifestValidated ? 'update.json 元数据已校验（未下载安装包）' : '兼容旧版 Release 资产' }}
+                  {{ updateResult.manifestValidated ? 'update.json 元数据已校验（未下载安装包）' : 'GitHub Releases 资产' }}
                 </span>
                 <span v-if="updateResult.publishedAt" class="mono update-published-at">
                   发布于 {{ updateResult.publishedAt.slice(0, 10) }}

@@ -100,7 +100,9 @@ function updateValue(event: Event): void {
   beforeEdit = undefined;
   // A terminated, unselected @name is a new temporary identity. Do not infer
   // an existing person from a name: a namesake may be a different individual.
-  const beforeCursor = el.value.slice(0, el.selectionStart);
+  // The completed temporary name has at most 80 characters, so a bounded
+  // look-behind is sufficient even for very long transcripts.
+  const beforeCursor = el.value.slice(Math.max(0, el.selectionStart - 83), el.selectionStart);
   const terminated = /(?:^|[\s，。；、,.;:：!！?？()（）[\]【】"'<>])@([^\s@，。；、,.;:：!！?？()（）[\]【】"'<>]{1,80})([\s，。；、,.;:：!！?？()（）[\]【】"'<>])$/.exec(beforeCursor);
   if (terminated) {
     const name = terminated[1];

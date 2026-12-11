@@ -156,8 +156,10 @@ test('CLI validates targets and series occurrences while preserving historical u
     const db = openDatabase(dbPath);
     try {
       const ws = readWorkspaceFromDb(db);
-      ws.worklogs.push({ id: 'WL-900', itemId: '', projectId: project.id, personId: 'U-ME', date: '2028-01-01', hours: 1, note: '历史未关联' });
-      writeWorkspaceToDb(db, ws);
+      const historical = { id: 'WL-900', itemId: '', projectId: project.id, personId: 'U-ME', date: '2028-01-01', hours: 1, note: '历史未关联' };
+      db.exec('BEGIN IMMEDIATE');
+      try { require('../packages/sqlite/src/worklogs.cjs').upsertWorklog(db, historical, ws.worklogs.length); db.exec('COMMIT'); }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
     } finally { db.close(); }
     assert.equal(run('worklogs', 'update', '--id', 'WL-900', '--note', '历史记录可编辑').worklog.note, '历史记录可编辑');
     assert.equal(run('analytics', 'summary', '--range', 'all').totalHours, 3);

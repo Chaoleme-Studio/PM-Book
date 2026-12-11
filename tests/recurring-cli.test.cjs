@@ -28,7 +28,11 @@ test('CLI recurring tasks retain period identity, pinning, worklogs and ordinary
   };
   const read = (table, id) => {
     const db = new DatabaseSync(database, { readOnly: true });
-    try { return JSON.parse(db.prepare(`SELECT payload FROM ${table} WHERE id = ?`).get(id).payload); }
+    try {
+      if (table === 'worklogs') return require('../packages/sqlite/src/worklogs.cjs').readWorklogs(db).find((row) => row.id === id);
+      if (table === 'work_items') return require('../packages/sqlite/src/work-items.cjs').readWorkItems(db).find((row) => row.id === id);
+      throw new Error(`Unsupported table: ${table}`);
+    }
     finally { db.close(); }
   };
   try {
@@ -77,7 +81,9 @@ test('CLI recurring tasks retain period identity, pinning, worklogs and ordinary
     oldOrdinary.lastMovedAt = '2020-01-01';
     oldOrdinary.nonWorklogMovedAt = '2020-01-01';
     const activityCount = oldOrdinary.activities.length;
-    editableDb.prepare('UPDATE work_items SET last_moved_at = ?, payload = ? WHERE id = ?').run('2020-01-01', JSON.stringify(oldOrdinary), ordinary.id);
+    editableDb.exec('BEGIN IMMEDIATE');
+    require('../packages/sqlite/src/work-items.cjs').upsertWorkItem(editableDb, oldOrdinary, 0);
+    editableDb.exec('COMMIT');
     editableDb.close();
     ok('items', 'update', '--id', ordinary.id, '--pinned', 'true');
     assert.equal(read('work_items', ordinary.id).pinned, true);

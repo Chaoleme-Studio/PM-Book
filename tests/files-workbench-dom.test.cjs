@@ -100,6 +100,113 @@ async function mountComponent(file, setupStore) {
   }
 }
 
+test('file checks persist current results and ignore paths changed during the asynchronous scan', async () => {
+  const ctx = await mountComponent('src/views/FilesView.vue', (store) => {
+    const moved = store.files.find((file) => file.id === 'F-002');
+    const restored = store.files.find((file) => file.id === 'F-003');
+    moved.absolutePath = '/isolated-test/old.txt';
+    moved.status = 'ok';
+    restored.absolutePath = '/isolated-test/restored.txt';
+    restored.status = 'missing';
+  });
+  try {
+    const { target, store, vue, browser } = ctx;
+    const moved = store.files.find((file) => file.id === 'F-002');
+    const restored = store.files.find((file) => file.id === 'F-003');
+    let releaseCheck;
+    let saved;
+    browser.desktop = {
+      checkPathsExist: async () => new Promise((resolve) => { releaseCheck = resolve; }),
+      saveWorkspace: async (data) => { saved = JSON.parse(JSON.stringify(data)); return { ok: true }; },
+    };
+    const button = [...target.querySelectorAll('button')].find((entry) => entry.textContent.includes('检测失联文件'));
+    assert.ok(button);
+    button.click();
+    await vue.nextTick();
+    assert.equal(typeof releaseCheck, 'function');
+    moved.absolutePath = '/isolated-test/new.txt';
+    releaseCheck({ '/isolated-test/old.txt': false, '/isolated-test/restored.txt': true });
+    await new Promise((resolve) => setImmediate(resolve));
+    await vue.nextTick();
+    assert.equal(moved.status, 'ok', 'stale result for the old path must not mark the new path missing');
+    assert.equal(restored.status, 'ok');
+    assert.ok(store.toasts.some((entry) => entry.message.includes('1 份路径已变化')));
+    assert.equal(await store.flushPendingPersistence(), true);
+    assert.equal(saved.files.find((file) => file.id === 'F-003').status, 'ok', 'restored status must be saved');
+
+    browser.desktop.checkPathsExist = async () => ({
+      '/isolated-test/new.txt': false,
+      '/isolated-test/restored.txt': true,
+    });
+    button.click();
+    await new Promise((resolve) => setImmediate(resolve));
+    await vue.nextTick();
+    assert.equal(moved.status, 'missing');
+    assert.equal(await store.flushPendingPersistence(), true);
+    assert.equal(saved.files.find((file) => file.id === 'F-002').status, 'missing', 'missing status must be saved');
+
+    // Simulate a restart by reloading the snapshot sent through the desktop bridge.
+    moved.status = 'ok';
+    browser.desktop.loadWorkspace = async () => ({ data: saved, storagePath: '/isolated-test/db', backups: [] });
+    assert.equal(await store.hydrate(false), true);
+    assert.equal(store.files.find((file) => file.id === 'F-002').status, 'missing');
+    assert.equal(store.files.find((file) => file.id === 'F-003').status, 'ok');
+
+    // A late result from one workspace cannot alter an identically keyed file
+    // after switching to a different workspace.
+    assert.equal(await store.flushPendingPersistence(), true);
+    browser.desktop.checkPathsExist = async () => new Promise((resolve) => { releaseCheck = resolve; });
+    const pendingCheck = store.checkProjectFilePaths('P-001');
+    const sample = JSON.parse(JSON.stringify(saved));
+    sample.workspaceUid = 'isolated-sample-uid';
+    sample.files.find((file) => file.id === 'F-002').status = 'ok';
+    browser.desktop.loadWorkspace = async () => ({ data: sample, storagePath: '/isolated-test/sample-db', backups: [] });
+    await store.enterSampleWorkspace();
+    assert.equal(store.isSampleMode, true);
+    releaseCheck({ '/isolated-test/new.txt': false, '/isolated-test/restored.txt': true });
+    assert.equal(await pendingCheck, null);
+    assert.equal(store.files.find((file) => file.id === 'F-002').status, 'ok');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('file check survives a SQLite close and reopen', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-file-status-sqlite-'));
+  const dbPath = path.join(dir, 'workspace.db');
+  const { openDatabase, readWorkspaceFromDb, writeWorkspaceToDb, saveWorkspaceSafe } = require('../build/dist-electron/db.js');
+  let db = openDatabase(dbPath);
+  const ctx = await mountComponent('src/views/FilesView.vue');
+  try {
+    const { target, store, vue, browser } = ctx;
+    const initial = JSON.parse(JSON.stringify(store.$state));
+    initial.workspaceUid = 'isolated-file-status';
+    const initialFile = initial.files.find((file) => file.id === 'F-002');
+    initialFile.absolutePath = '/isolated-test/not-present.txt';
+    initialFile.status = 'ok';
+    writeWorkspaceToDb(db, initial);
+    browser.desktop = {
+      loadWorkspace: async () => ({ data: readWorkspaceFromDb(db), storagePath: dbPath, backups: [] }),
+      saveWorkspace: async (data, options) => ({ ok: true, ...saveWorkspaceSafe(db, data, options) }),
+      checkPathsExist: async () => ({ '/isolated-test/not-present.txt': false }),
+    };
+    assert.equal(await store.hydrate(false), true);
+    const button = [...target.querySelectorAll('button')].find((entry) => entry.textContent.includes('检测失联文件'));
+    button.click();
+    await new Promise((resolve) => setImmediate(resolve));
+    await vue.nextTick();
+    assert.equal(await store.flushPendingPersistence(), true, store.saveError);
+    assert.equal(readWorkspaceFromDb(db).files.find((file) => file.id === 'F-002').status, 'missing');
+    db.close();
+    db = openDatabase(dbPath);
+    assert.equal(readWorkspaceFromDb(db).files.find((file) => file.id === 'F-002').status, 'missing');
+  } finally {
+    await ctx.cleanup();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('FilesView renders 2-pane workbench without 17-item checklist UI and shows full business attribution & filtering', async () => {
   const ctx = await mountComponent('src/views/FilesView.vue', (store) => {
     // Also add an explicit installment attachment match on CT-001 INS-2 to verify contract installment attribution

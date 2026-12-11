@@ -1,4 +1,17 @@
-import type { BackupInfo, DeleteWorkItemRequest, DeleteWorkItemResult } from '../electron/db';
+import type {
+  AnalyticsQueryInput,
+  BackupInfo,
+  DeleteRecordRequest,
+  DeleteWorkItemRequest,
+  DeleteWorkItemResult,
+  FtsSearchHit,
+  FtsSearchInput,
+  NoteSaveRequest,
+  ProtectedWorkspaceConflict,
+  RecordMutationResult,
+  WorklogSaveRequest,
+  WorkspaceAnalyticsSummary,
+} from '../electron/db';
 import type {
   BatchRelocateResult,
   ListSubfoldersResult,
@@ -40,6 +53,8 @@ declare global {
       ): Promise<{
         ok: boolean;
         savedAt: string;
+        error?: string;
+        protectedConflicts?: ProtectedWorkspaceConflict[];
         revision?: number;
         workspaceUid?: string;
         merged?: boolean;
@@ -55,10 +70,16 @@ declare global {
       exportDatabaseBackup(): Promise<{ filePath: string; backups: BackupInfo[] } | null>;
       listBackups(): Promise<BackupInfo[]>;
       migrateDbDir(): Promise<{ dbPath: string; migrated: boolean } | null>;
-      importLegacyDatabase(
+      importDatabase(
         explicitPath?: string,
         options?: { allowRestoreMissingCustomDb?: boolean }
       ): Promise<{ ok: boolean; dbPath: string } | null>;
+      searchWorkspaceFts(options: FtsSearchInput): Promise<FtsSearchHit[]>;
+      getAnalyticsSummary(options?: AnalyticsQueryInput): Promise<WorkspaceAnalyticsSummary>;
+      saveWorklogRecord(req: WorklogSaveRequest): Promise<RecordMutationResult>;
+      deleteWorklogRecord(req: DeleteRecordRequest): Promise<RecordMutationResult>;
+      saveNoteRecord(req: NoteSaveRequest): Promise<RecordMutationResult>;
+      deleteNoteRecord(req: DeleteRecordRequest): Promise<RecordMutationResult>;
       getPathForFile(file: File): string;
       selectDirectory(): Promise<string | null>;
       selectFiles(): Promise<SelectedDiskFile[]>;

@@ -24,7 +24,15 @@ function withWorkspace(fn) {
       writeWorkspaceToDb(db, ws);
     } finally { db.close(); }
   };
-  try { fn({ run, read, change }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const insertHistorical = (worklog) => {
+    const db = openDatabase(dbPath);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try { require('../packages/sqlite/src/worklogs.cjs').upsertWorklog(db, worklog, 10000); db.exec('COMMIT'); }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
+    } finally { db.close(); }
+  };
+  try { fn({ run, read, change, insertHistorical }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 test('CLI stale uses actual last movement, excludes unknown and completed items even at threshold zero', () => {
@@ -50,7 +58,7 @@ test('CLI stale uses actual last movement, excludes unknown and completed items 
 });
 
 test('CLI preserves explicit opt-out across target changes, while legacy unbound and synced worklogs bind', () => {
-  withWorkspace(({ run, read, change }) => {
+  withWorkspace(({ run, read, change, insertHistorical }) => {
     const project = run('projects', 'create', '--name', '隔离项目').project;
     const a = run('items', 'create', '--project', project.id, '--title', '事项 A').item;
     const b = run('items', 'create', '--project', project.id, '--title', '事项 B').item;
@@ -64,7 +72,7 @@ test('CLI preserves explicit opt-out across target changes, while legacy unbound
     assert.equal(read().workItems.find((i) => i.id === b.id).activities.some((x) => x.worklogId === 'WL-900'), false);
 
     const unbound = { id: 'WL-901', date: '2025-01-03', projectId: project.id, itemId: '', personId: 'U-ME', hours: null, note: '历史未关联但允许同步' };
-    change((ws) => { ws.worklogs.push(unbound); });
+    insertHistorical(unbound);
     run('worklogs', 'update', '--id', unbound.id, '--item', b.id);
     assert.equal(read().workItems.find((i) => i.id === b.id).activities.filter((x) => x.worklogId === unbound.id).length, 1);
 

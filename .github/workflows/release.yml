@@ -98,9 +98,12 @@ jobs:
             package_json="build/release/PM-Book-linux-$ARCH/resources/app/package.json"
           fi
           ELECTRON_RUN_AS_NODE=1 "$executable" -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)'); if (db.prepare('SELECT v FROM t').get().v !== 7) process.exit(1); db.close();"
+          PMBOOK_PACKAGE_APP="$(cd "$(dirname "$package_json")" && pwd)" ELECTRON_RUN_AS_NODE=1 "$executable" -e "const base=process.env.PMBOOK_PACKAGE_APP; const {DatabaseSync}=require('node:sqlite'); const r=require(base+'/packages/sqlite/src/legacy-people.cjs'); const db=new DatabaseSync(':memory:'); db.exec('PRAGMA foreign_keys=ON'); db.exec(r.peopleDDL+';'+r.tagsDDL); r.upsertLegacyPerson(db,{id:'U-01',name:'ORM smoke',tags:['CI']},0); const row=r.readLegacyPeople(db)[0]; if(row.name!=='ORM smoke'||row.tags[0]!=='CI'||db.prepare('PRAGMA table_info(people)').all().some(c=>c.name==='payload')) process.exit(1); db.close();"
           PACKAGE_JSON="$package_json" node -e "const p = require(process.env.PACKAGE_JSON.startsWith('/') ? process.env.PACKAGE_JSON : './' + process.env.PACKAGE_JSON); if (p.version !== process.env.RELEASE_VERSION) process.exit(1)"
           "$launcher" projects create --name 'CI smoke' --data "$RUNNER_TEMP/pmbook-smoke.db" --json > "$RUNNER_TEMP/pmbook-smoke.json"
           node -e "const fs = require('node:fs'); const result = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/pmbook-smoke.json', 'utf8')); if (!result.ok) process.exit(1)"
+          "$launcher" people create --name 'CI ORM smoke' --data "$RUNNER_TEMP/pmbook-smoke.db" --json > "$RUNNER_TEMP/pmbook-people-smoke.json"
+          node -e "const fs = require('node:fs'); const result = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/pmbook-people-smoke.json', 'utf8')); if (!result.ok || result.person.name !== 'CI ORM smoke') process.exit(1)"
 
       - name: Smoke-test packaged runtime on Windows
         if: matrix.platform == 'win32'
@@ -109,11 +112,17 @@ jobs:
           $env:ELECTRON_RUN_AS_NODE = '1'
           & 'build/release/PM-Book-win32-x64/PM Book.exe' -e "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec('CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (7)'); if (db.prepare('SELECT v FROM t').get().v !== 7) process.exit(1); db.close();"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PMBOOK_PACKAGE_APP = (Resolve-Path 'build/release/PM-Book-win32-x64/resources/app').Path
+          & 'build/release/PM-Book-win32-x64/PM Book.exe' -e "const base=process.env.PMBOOK_PACKAGE_APP; const {DatabaseSync}=require('node:sqlite'); const r=require(base+'/packages/sqlite/src/legacy-people.cjs'); const db=new DatabaseSync(':memory:'); db.exec('PRAGMA foreign_keys=ON'); db.exec(r.peopleDDL+';'+r.tagsDDL); r.upsertLegacyPerson(db,{id:'U-01',name:'ORM smoke',tags:['CI']},0); const row=r.readLegacyPeople(db)[0]; if(row.name!=='ORM smoke'||row.tags[0]!=='CI'||db.prepare('PRAGMA table_info(people)').all().some(c=>c.name==='payload')) process.exit(1); db.close();"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $package = Get-Content -Raw 'build/release/PM-Book-win32-x64/resources/app/package.json' | ConvertFrom-Json
           if ($package.version -ne $env:RELEASE_VERSION) { throw 'Packaged application version does not match release tag.' }
           $result = & 'build/release/PM-Book-win32-x64/pmbook.cmd' projects create --name 'CI smoke' --data "$env:RUNNER_TEMP\pmbook-smoke.db" --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($result | ConvertFrom-Json).ok) { throw 'Packaged CLI smoke test failed.' }
+          $person = & 'build/release/PM-Book-win32-x64/pmbook.cmd' people create --name 'CI ORM smoke' --data "$env:RUNNER_TEMP\pmbook-smoke.db" --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (($person | ConvertFrom-Json).person.name -ne 'CI ORM smoke') { throw 'Packaged ORM CLI smoke test failed.' }
 
       - name: Archive macOS bundle
         if: matrix.platform == 'darwin'

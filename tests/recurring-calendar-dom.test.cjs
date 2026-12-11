@@ -30,7 +30,7 @@ test('calendar and worklog views keep recurring occurrences separate and preserv
       component.render = new Function('Vue', ts.transpileModule(compiled.code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(vue);
       return component;
     };
-    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue', 'src/components/RecurringTaskModal.vue']) await load(file);
+    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue', 'src/features/inspector/RecurringItemEditor.vue', 'src/components/RecurringTaskModal.vue']) await load(file);
     const calendar = await load('src/views/CalendarView.vue');
     const inspector = await load('src/components/InspectorPanel.vue');
     const worklogs = await load('src/views/WorklogsView.vue');

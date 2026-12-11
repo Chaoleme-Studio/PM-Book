@@ -466,6 +466,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
 }
 
 .nav-group-label {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -481,6 +482,7 @@ const navGroups = computed<NavGroupDef[]>(() => [
 }
 
 .nav-item {
+  flex-shrink: 0;
   width: 100%;
   display: flex;
   align-items: center;

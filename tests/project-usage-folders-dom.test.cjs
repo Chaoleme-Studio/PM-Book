@@ -16,7 +16,7 @@ test('recommended projects persist by workspace, respect pinning and tabs have u
   try {
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const drafts = await server.ssrLoadModule('/src/utils/drafts.ts');
@@ -71,7 +71,7 @@ test('recommended projects persist by workspace, respect pinning and tabs have u
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -90,7 +90,7 @@ test('directory tree folds independently of selecting a folder', async () => {
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const file = 'src/views/FilesView.vue';
     const descriptor = parse(fs.readFileSync(path.resolve(file), 'utf8')).descriptor;
     const bindings = compileScript(descriptor, { id: file }).bindings;
@@ -123,6 +123,6 @@ test('directory tree folds independently of selecting a folder', async () => {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

@@ -32,7 +32,7 @@ test('inspector deletes transactionally through Store and SQLite, preserving chi
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const loadComponent = async (file) => {
       const source = fs.readFileSync(path.resolve(file), 'utf8');
       const descriptor = parse(source).descriptor;
@@ -43,7 +43,7 @@ test('inspector deletes transactionally through Store and SQLite, preserving chi
       component.render = new Function('Vue', ts.transpileModule(compiled.code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(vue);
       return component;
     };
-    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue']) await loadComponent(file);
+    for (const file of ['src/components/MentionEditor.vue', 'src/components/MentionText.vue', 'src/components/RecurringOccurrenceInput.vue', 'src/features/inspector/RecurringItemEditor.vue']) await loadComponent(file);
     const inspector = await loadComponent('src/components/InspectorPanel.vue');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');

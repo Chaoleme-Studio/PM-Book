@@ -1,4 +1,4 @@
-# 04 · 技术架构与同源 CLI（Technical Architecture & Same-Core CLI）
+# 04 · 技术架构与 CLI
 
 > 返回 [文档总览](./README.md) · 前置阅读：[本地文件系统映射规范](./03-local-filesystem-spec.md) · 下一篇：[十大 UI 模块功能规格](./05-modules-spec.md) · 远期规划：[团队协作与中心服务端规划](./07-team-collaboration-future.md)
 
@@ -6,7 +6,7 @@
 
 ## 1. 总体技术架构
 
-PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内置 `node:sqlite` 本地同源核心** 架构，零原生二进制编译依赖，实现桌面级安全隔离、离线本地存储与命令行读写一体化的统一：
+PM Book 使用 Electron、Vue、Pinia 和本地 SQLite。桌面端与独立 CLI 共用同一个数据库，架构正在分阶段收敛：合同归属、工时归集、周期规则、报告项目归属和事项状态流转等业务逻辑已进入共享核心；现有业务表的常规读取和行写入使用共享 Drizzle 仓储。尚未完成整库关系化和全业务同源。
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -30,9 +30,9 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
 └───────────────────────────────────────┬─────────────────────────────────────┘
                                         │ 共用同一本地 SQLite 数据库 (pmbook.db)
 ┌───────────────────────────────────────▼─────────────────────────────────────┐
-│               Unified Same-Core CLI (scripts/pmbook-cli.mjs)                │
+│                  Local CLI (scripts/pmbook-cli.mjs)                         │
 │  • 终端执行 pnpm run pmbook -- <domain> <action> 直接查询与写入 pmbook.db    │
-│  • 与桌面端共享数据库及数据格式；部分业务规则在两处分别实现                  │
+│  • 共享数据库、部分业务规则及人员仓储；其余规则仍待迁移                     │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -70,13 +70,15 @@ PM Book 采用 **Electron 三进程隔离 + Vue 3 高密度工作台 + Node 内�
 - **Pinia Store（[`src/stores/pmbook.ts`](../src/stores/pmbook.ts)）**：
   - 所有业务变更经由语义化 Action 驱动，并以 **120ms 防抖 `persist()`** 调度保存。桌面端对进行中的保存排队，并处理外部写入后的三方合并及本地后续修改；保存失败时在界面暴露 `saveError`。
   - **严格生产 / 示例双库隔离**：生产数据读写 `pmbook.db`，示例体验模式读写完全独立的 `pmbook-sample.db`，进入或重置示例绝不覆盖真实业务数据。
-  - **纯浏览器预览降级**：脱离 Electron 时自动降级读写独立键名的 `localStorage`（`pmbook_prod_v2_workspace` / `pmbook_sample_v2_workspace`）。
+  - **历史浏览器预览**：脱离 Electron 时仍使用独立的 `localStorage`（`pmbook_prod_v2_workspace` / `pmbook_sample_v2_workspace`）；独立浏览器模式不再是后续架构演进的正式支持目标，旧数据不会被主动清除。
 
 ---
 
 ## 4. 本地 SQLite 持久化引擎（已实现：`electron/db.ts`）
 
-PM Book 直接采用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）** 实现本地关系型持久化，彻底摆脱 `better-sqlite3` 等原生 C++ 插件在不同平台与 Electron ABI 下的编译负担。
+现役连接使用 Node/Electron 内置 **`node:sqlite`（`DatabaseSync`）**。业务表通过共享 Drizzle 仓储参与调用方的同一连接和事务；当前使用同步适配器对接稳定版 Drizzle，不依赖 `better-sqlite3` 原生模块。
+
+当前工作区保存仍接收完整快照并进行并发合并，但事务只对实际增删改或排序发生变化的业务行执行写入。读取工作区时，数据和修订号位于同一 SQLite 快照内。数据库仍有 JSON `payload`，尚未完成核心实体关系化、按需查询和数据库 Worker，不能将当前实现描述为完整的新架构。
 
 ### 4.1 数据库配置与表结构
 - **并发与可靠性参数**：打开数据库时自动启用 `PRAGMA journal_mode = WAL;`、`PRAGMA foreign_keys = ON;` 与 `PRAGMA busy_timeout = 5000;`，提供本机多进程读取及等待写锁的基础；并发、失败与恢复仍需测试，不能保证永不锁库或永无冲突。
@@ -117,9 +119,9 @@ PM Book 默认引用本地原文件，不把文件复制进数据库，也不创
 
 ---
 
-## 6. 统一同源本地 CLI（已实现：`scripts/pmbook-cli.mjs`）
+## 6. 本地 CLI（`scripts/pmbook-cli.mjs`）
 
-PM Book 已落地独立同源 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/pmbook-cli.mjs)（通过 `pnpm run pmbook -- <domain> <action>` 运行），直接基于 `node:sqlite` 读写与桌面端共享的 `pmbook.db`。`--data <path>` 可指定 SQLite 数据库，`--json` 可输出结构化结果；CLI 会拒绝将 JSON 文件作为数据库，避免误写原文件。无需打开 GUI 即可查询与写入。CLI 与 GUI 分别实现部分业务逻辑，修改规则时应同步检查两侧：
+独立 CLI 入口 [`scripts/pmbook-cli.mjs`](../scripts/pmbook-cli.mjs) 可通过 `pnpm run pmbook -- <domain> <action>` 运行，与桌面端共享 `pmbook.db`，无需打开 GUI。`--data <path>` 可指定 SQLite 数据库，`--json` 可输出结构化结果；CLI 会拒绝将 JSON 文件作为数据库。已迁入 [`packages/core`](../packages/core) 的合同归属、层级统计、周期日期及活动规则由两端共同调用；尚未迁入的业务仍需检查两侧实现。
 
 ### 6.1 已实现查询命令（Query）
 

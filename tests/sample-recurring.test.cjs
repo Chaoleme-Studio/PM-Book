@@ -16,7 +16,7 @@ test('sample recurring tasks cover the current week and supplement safely withou
   try {
     const { createServer } = await import('vite');
     const { createPinia, setActivePinia } = await import('pinia');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'silent' });
     const { createEmptyWorkspace, createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
     const { getWeekRange } = await server.ssrLoadModule('/src/utils/week.ts');
     const { getRecurringTaskOccurrences } = await server.ssrLoadModule('/src/utils/recurringTasks.ts');
@@ -68,6 +68,18 @@ test('sample recurring tasks cover the current week and supplement safely withou
     setActivePinia(createPinia());
     store = usePmBookStore();
     const sample = createSeedWorkspace();
+    // A completely fresh demo database must be writable through the same
+    // validation path used by the application, before historical fixtures.
+    const { openDatabase: openFresh, writeWorkspaceToDb: writeFresh, readWorkspaceFromDb: readFresh } = require('../build/dist-electron/db.js');
+    const freshDb = openFresh(path.join(dir, 'fresh-sample.sqlite'));
+    try {
+      writeFresh(freshDb, JSON.parse(JSON.stringify(sample)));
+      const fresh = readFresh(freshDb);
+      assert.equal(fresh.worklogs.length, sample.worklogs.length);
+      assert.equal(fresh.workItems.length, sample.workItems.length);
+      assert.ok(fresh.workItems.some((entry) => entry.sampleFixtureKey === 'recurring-analysis-v1'));
+      assert.ok(fresh.worklogs.some((entry) => entry.sampleFixtureKey === 'recurring-analysis-actual-v1'));
+    } finally { freshDb.close(); }
     store.$patch(sample);
     store.workItems = store.workItems.filter((item) => !item.sampleFixtureKey?.startsWith('recurring-'));
     store.worklogs = store.worklogs.filter((entry) => !entry.sampleFixtureKey?.startsWith('recurring-'));
@@ -115,7 +127,19 @@ test('sample recurring tasks cover the current week and supplement safely withou
     const { openDatabase, writeWorkspaceToDb, readWorkspaceFromDb } = require('../build/dist-electron/db.js');
     const dbPath = path.join(dir, 'sample.sqlite');
     let db = openDatabase(dbPath);
-    writeWorkspaceToDb(db, JSON.parse(JSON.stringify(store.$state)));
+    // Restore pre-existing historical entries after seeding the valid workspace.
+    // Their referenced recurrence or meeting intentionally no longer exists.
+    const diskFixture = JSON.parse(JSON.stringify(store.$state));
+    const historicalIds = new Set([occupiedLog.id, orphanLog.id, orphanMeetingLog.id]);
+    const historicalLogs = diskFixture.worklogs.filter((entry) => historicalIds.has(entry.id));
+    diskFixture.worklogs = diskFixture.worklogs.filter((entry) => !historicalIds.has(entry.id));
+    writeWorkspaceToDb(db, diskFixture);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const { upsertWorklog } = require('../packages/sqlite/src/worklogs.cjs');
+      for (const entry of historicalLogs) upsertWorklog(db, entry, store.worklogs.findIndex((row) => row.id === entry.id));
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     db.close(); db = openDatabase(dbPath);
     const reopened = readWorkspaceFromDb(db);
     db.close();

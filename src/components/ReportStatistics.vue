@@ -82,7 +82,7 @@ const periodLogs = computed<Worklog[]>(() => {
       if (pid && wl.projectId !== pid) return false;
       if (uid && wl.personId !== uid) return false;
       if (tabMode.value === 'weekly') return isDateInWeek(wl.date, weekRefDate.value || today.value);
-      return wl.date.startsWith(activeMonth.value);
+      return (wl.date ?? '').startsWith(activeMonth.value);
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 });

@@ -1,0 +1,9 @@
+{
+  "name": "@pmbook/sqlite",
+  "private": true,
+  "type": "commonjs",
+  "main": "./src/people.cjs",
+  "dependencies": {
+    "drizzle-orm": "0.45.4"
+  }
+}

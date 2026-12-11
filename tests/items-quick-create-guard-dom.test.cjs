@@ -31,7 +31,7 @@ test('quick creation preserves project drafts and retries safely across SQLite f
   };
   const waitUntil = async (predicate, reason) => {
     for (let i = 0; i < 200 && !predicate(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.ok(predicate(), reason);
+    assert.ok(predicate(), `${reason}; saveError=${store?.saveError ?? ''}`);
   };
   try {
     const { parse, compileScript, compileTemplate } = require('vue/compiler-sfc');
@@ -39,7 +39,7 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     const vue = await import('vue');
     const { createPinia, setActivePinia } = await import('pinia');
     const { createServer } = await import('vite');
-    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' });
+    server = await createServer({ configFile: path.resolve('vite.config.ts'), cacheDir: path.join(dir, 'vite'), server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'silent' });
     const loadComponent = async (file) => {
       const descriptor = parse(fs.readFileSync(path.resolve(file), 'utf8')).descriptor;
       const bindings = compileScript(descriptor, { id: file }).bindings;
@@ -151,6 +151,6 @@ test('quick creation preserves project drafts and retries safely across SQLite f
     if (server) await server.close(); await browser.happyDOM.close();
     db.close(); other.close();
     for (const [key, descriptor] of previous) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

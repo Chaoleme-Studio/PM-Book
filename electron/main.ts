@@ -5,17 +5,24 @@ import { pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   computeFileQuickHash,
+  deleteNoteAtomic,
   deleteWorkItemAtomic,
+  deleteWorklogAtomic,
   exportDatabaseBackup,
   getDbPath,
   getWorkspaceVersion,
   listBackups,
   migrateActiveDatabaseToDirectory,
   openDatabase,
+  queryWorkspaceAnalyticsSummary,
   readWorkspaceFromDb,
   resetDatabaseContentsInPlace,
   runDailyBackupIfNeeded,
   saveWorkspaceSafe,
+  ProtectedWorkspaceConflictError,
+  searchWorkspaceFts,
+  upsertNoteAtomic,
+  upsertWorklogAtomic,
 } from './db';
 import {
   batchRelocateProjectFiles,
@@ -38,12 +45,10 @@ import {
   getPmbookHomeDir,
   importSpecificDatabaseToHome,
   loadAllDraftFilesWithMeta,
-  migrateLegacyAppDataIfNeeded,
   reconcilePendingDirMigration,
   saveDraftFile,
   validateConfiguredCustomDbDir,
   withMigrationLock,
-  type LegacyMigrationResult,
 } from './pmbookHome';
 import { defaultSettings, isSettingForPlatform, readSettings, writeSettings, type SettingKey, type Settings } from './settings';
 import { checkForUpdates, DEFAULT_UPDATE_REPO, isAllowedReleaseUrl } from './updater';
@@ -75,7 +80,12 @@ let activeDb: DatabaseSync | null = null;
 let activeSampleMode = false;
 let activeDbPath = '';
 let dbWatcher: { close: () => void } | null = null;
-let migrationBlockState: LegacyMigrationResult | null = null;
+let lastInternalRevision: { dbPath: string; workspaceUid: string; revision: number } | null = null;
+
+function markInternalRevision(dbPath: string, workspaceUid: string | undefined, revision: number | undefined): void {
+  if (!dbPath || !workspaceUid || typeof revision !== 'number') return;
+  lastInternalRevision = { dbPath, workspaceUid, revision };
+}
 
 app.setName(isDevelopment ? `${appName} Dev` : appName);
 try {
@@ -113,7 +123,6 @@ function syncPendingDirMigration(homeDir = getPmbookHomeDir()): void {
   try {
     if (reconcilePendingDirMigration(homeDir)) {
       settings = readSettings(homeDir);
-      migrationBlockState = null;
     }
   } catch (err) {
     console.error('协调未完成的目录迁移日志失败:', err);
@@ -122,6 +131,7 @@ function syncPendingDirMigration(homeDir = getPmbookHomeDir()): void {
 }
 
 function closeActiveDb(): void {
+  lastInternalRevision = null;
   if (dbWatcher) {
     try {
       dbWatcher.close();
@@ -166,6 +176,15 @@ function ensureActiveDb(sampleMode: boolean): { db: DatabaseSync; dbPath: string
   try {
     dbWatcher = watchWorkspaceVersion(targetPath, () => getWorkspaceVersion(db), (version) => {
       if (activeDb !== db || activeDbPath !== targetPath || activeSampleMode !== sampleMode) return;
+      if (
+        version &&
+        lastInternalRevision &&
+        lastInternalRevision.dbPath === targetPath &&
+        lastInternalRevision.workspaceUid === version.workspaceUid &&
+        version.revision <= lastInternalRevision.revision
+      ) {
+        return;
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('workspace:external-change', { dbPath: targetPath, sampleMode, ...version });
       }
@@ -381,6 +400,54 @@ function isMainFrame(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent)
   );
 }
 
+function withReadDb<T>(sampleModeInput: unknown, fn: (db: DatabaseSync) => T): T {
+  const sampleMode = sampleModeInput === undefined ? (activeDb ? activeSampleMode : false) : Boolean(sampleModeInput);
+  if (!sampleMode) {
+    const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+    if (!customCheck.ok) {
+      throw new Error(customCheck.error || '自定义数据库目录不可用');
+    }
+  }
+  if (activeDb && activeSampleMode === sampleMode) {
+    return fn(activeDb);
+  }
+  const bgPath = getDbPath(getEffectiveDataDir(), sampleMode);
+  const tempDb = openDatabase(bgPath);
+  try {
+    return fn(tempDb);
+  } finally {
+    try {
+      tempDb.close();
+    } catch {
+      // Ignore close error on temporary read handle
+    }
+  }
+}
+
+function withRecordMutationDb<T extends { revision: number; workspaceUid: string }>(
+  rawReq: unknown,
+  fn: (db: DatabaseSync, req: unknown) => T
+): T {
+  if (!rawReq || typeof rawReq !== 'object' || Array.isArray(rawReq)) {
+    throw new Error('无效的记录操作请求');
+  }
+  const reqObj = rawReq as { sampleMode?: unknown };
+  const sampleMode = reqObj.sampleMode === undefined ? (activeDb ? activeSampleMode : false) : Boolean(reqObj.sampleMode);
+  if (activeDb && activeSampleMode !== sampleMode) {
+    throw new Error('当前工作区已切换，请刷新后重试');
+  }
+  if (!sampleMode) {
+    const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
+    if (!customCheck.ok) {
+      throw new Error(customCheck.error || '当前数据库不可用');
+    }
+  }
+  const { db, dbPath } = ensureActiveDb(sampleMode);
+  const res = fn(db, rawReq);
+  markInternalRevision(dbPath, res.workspaceUid, res.revision);
+  return res;
+}
+
 function registerIpc(): void {
   // Platform & System Integration Settings
   ipcMain.handle('settings:get', (event) => {
@@ -435,16 +502,6 @@ function registerIpc(): void {
           migrationCandidates: [],
         };
       }
-      if (migrationBlockState?.blocked && !fs.existsSync(mainDbPath)) {
-        return {
-          data: null,
-          storagePath: mainDbPath,
-          sampleMode: false,
-          backups: listBackups(dataDir),
-          migrationError: migrationBlockState.error,
-          migrationCandidates: migrationBlockState.candidates ?? [],
-        };
-      }
     }
     if (isBackground && !(activeDb && activeSampleMode === sampleMode)) {
       const bgPath = getDbPath(dataDir, sampleMode);
@@ -489,26 +546,34 @@ function registerIpc(): void {
           }
         | undefined) ?? {};
     const sampleMode = Boolean(opts.sampleMode);
+    const trySave = (db: DatabaseSync) => {
+      try {
+        return { ok: true as const, result: saveWorkspaceSafe(db, data, {
+          baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
+          baseSnapshot: opts.baseSnapshot,
+          expectedWorkspaceUid: typeof opts.expectedWorkspaceUid === 'string' ? opts.expectedWorkspaceUid : undefined,
+        }) };
+      } catch (error) {
+        if (error instanceof ProtectedWorkspaceConflictError) {
+          return { ok: false as const, savedAt: '', error: error.message, protectedConflicts: error.protectedConflicts };
+        }
+        throw error;
+      }
+    };
     const isBackground = Boolean(opts.background) || (activeDb !== null && sampleMode !== activeSampleMode);
     if (!sampleMode) {
       const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
       if (!customCheck.ok) {
         throw new Error(customCheck.error || '自定义数据库目录不可用，已阻止写入空库');
       }
-      if (migrationBlockState?.blocked) {
-        throw new Error(migrationBlockState.error || '旧版数据库迁移待确认，已阻止覆盖写入');
-      }
     }
     if (isBackground && !(activeDb && activeSampleMode === sampleMode)) {
       const bgPath = getDbPath(getEffectiveDataDir(), sampleMode);
       const tempDb = openDatabase(bgPath);
       try {
-        const res = saveWorkspaceSafe(tempDb, data, {
-          baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
-          baseSnapshot: opts.baseSnapshot,
-          expectedWorkspaceUid:
-            typeof opts.expectedWorkspaceUid === 'string' ? opts.expectedWorkspaceUid : undefined,
-        });
+        const saved = trySave(tempDb);
+        if (!saved.ok) return saved;
+        const res = saved.result;
         return {
           ok: true,
           savedAt: new Date().toISOString(),
@@ -527,13 +592,11 @@ function registerIpc(): void {
         }
       }
     }
-    const { db } = ensureActiveDb(sampleMode);
-    const res = saveWorkspaceSafe(db, data, {
-      baseRevision: typeof opts.baseRevision === 'number' ? opts.baseRevision : undefined,
-      baseSnapshot: opts.baseSnapshot,
-      expectedWorkspaceUid:
-        typeof opts.expectedWorkspaceUid === 'string' ? opts.expectedWorkspaceUid : undefined,
-    });
+    const { db, dbPath } = ensureActiveDb(sampleMode);
+    const saved = trySave(db);
+    if (!saved.ok) return saved;
+    const res = saved.result;
+    markInternalRevision(dbPath, res.workspaceUid, res.revision);
     return {
       ok: true,
       savedAt: new Date().toISOString(),
@@ -558,12 +621,56 @@ function registerIpc(): void {
     if (activeDb && activeSampleMode !== sampleMode) throw new Error('当前工作区已切换，请重新确认删除');
     if (!sampleMode) {
       const customCheck = validateConfiguredCustomDbDir(settings, getPmbookHomeDir());
-      if (!customCheck.ok || migrationBlockState?.blocked) {
-        throw new Error(customCheck.error || migrationBlockState?.error || '当前数据库不可用');
+      if (!customCheck.ok) {
+        throw new Error(customCheck.error || '当前数据库不可用');
       }
     }
-    const { db } = ensureActiveDb(sampleMode);
-    return deleteWorkItemAtomic(db, request);
+    const { db, dbPath } = ensureActiveDb(sampleMode);
+    const res = deleteWorkItemAtomic(db, request);
+    markInternalRevision(dbPath, res.workspaceUid, res.revision);
+    return res;
+  });
+
+  ipcMain.handle('workspace:search-fts', (event, options?: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    const opts = options && typeof options === 'object' && !Array.isArray(options)
+      ? (options as { sampleMode?: unknown })
+      : undefined;
+    return withReadDb(opts?.sampleMode, (db) => searchWorkspaceFts(db, options));
+  });
+
+  ipcMain.handle('workspace:analytics-summary', (event, options?: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    const opts = options && typeof options === 'object' && !Array.isArray(options)
+      ? (options as { sampleMode?: unknown })
+      : undefined;
+    return withReadDb(opts?.sampleMode, (db) => queryWorkspaceAnalyticsSummary(db, options ?? {}));
+  });
+
+  ipcMain.handle('worklog:save', (event, rawReq: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    return withRecordMutationDb(rawReq, upsertWorklogAtomic);
+  });
+
+  ipcMain.handle('worklog:delete', (event, rawReq: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    return withRecordMutationDb(rawReq, deleteWorklogAtomic);
+  });
+
+  ipcMain.handle('note:save', (event, rawReq: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    return withRecordMutationDb(rawReq, upsertNoteAtomic);
+  });
+
+  ipcMain.handle('note:delete', (event, rawReq: unknown) => {
+    if (!isMainFrame(event)) throw new Error('未授权调用。');
+    syncPendingDirMigration();
+    return withRecordMutationDb(rawReq, deleteNoteAtomic);
   });
 
   ipcMain.handle('workspace:reset', (event, options?: unknown) => {
@@ -679,7 +786,6 @@ function registerIpc(): void {
           const nextSettings: Settings = { ...settings, dbDir: newDir };
           writeSettings(homeDir, nextSettings);
           settings = nextSettings;
-          migrationBlockState = null;
         },
       });
       closeActiveDb();
@@ -688,7 +794,7 @@ function registerIpc(): void {
     });
   });
 
-  ipcMain.handle('workspace:import-legacy-db', async (event, explicitPath?: unknown, options?: unknown) => {
+  ipcMain.handle('workspace:import-db', async (event, explicitPath?: unknown, options?: unknown) => {
     if (!isMainFrame(event)) throw new Error('未授权调用。');
     if (activeSampleMode === true) {
       throw new Error('当前处于示例隔离工作区，为保护正式数据请先切回正式工作区后再执行此操作。');
@@ -701,7 +807,7 @@ function registerIpc(): void {
     if (!chosenPath) {
       if (!mainWindow) throw new Error('未授权调用。');
       const result = await dialog.showOpenDialog(mainWindow, {
-        title: '选择要导入的旧版 PM Book 数据库文件',
+        title: '选择要导入的 PM Book 数据库文件',
         properties: ['openFile'],
         filters: [{ name: 'SQLite Database', extensions: ['db', 'sqlite'] }],
       });
@@ -715,7 +821,6 @@ function registerIpc(): void {
       homeDir,
       allowRestoreMissingCustomDb,
     });
-    migrationBlockState = null;
     settings = readSettings(homeDir);
     const { dbPath } = ensureActiveDb(false);
     return { ok: true, dbPath: imported.targetDbPath ?? dbPath };
@@ -1050,21 +1155,6 @@ if (!hasLock) {
         reconcilePendingDirMigration(homeDir);
       } catch (reconcileErr) {
         console.error('恢复未完成的目录迁移失败:', reconcileErr);
-      }
-      try {
-        const mig = migrateLegacyAppDataIfNeeded({ homeDir });
-        if (mig.blocked) {
-          migrationBlockState = mig;
-        }
-      } catch (err) {
-        console.error('旧版应用数据迁移失败，已保留原数据目录:', err);
-        migrationBlockState = {
-          migrated: false,
-          blocked: true,
-          targetDbPath: getDbPath(homeDir, false),
-          reason: 'migration-exception',
-          error: err instanceof Error ? err.message : '旧版数据库迁移异常，已阻止自动初始化空库',
-        };
       }
       settings = readSettings(homeDir);
       if (process.platform === 'darwin') {

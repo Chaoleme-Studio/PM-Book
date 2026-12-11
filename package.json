@@ -22,6 +22,7 @@
     "test": "tsc -p tsconfig.electron.json && node --test tests/*.test.cjs"
   },
   "dependencies": {
+    "drizzle-orm": "0.45.4",
     "fflate": "^0.8.4",
     "highcharts": "^13.1.1",
     "lucide-vue-next": "^0.577.0",

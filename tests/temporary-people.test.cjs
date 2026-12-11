@@ -154,6 +154,9 @@ test('temporary people commit with their source, remain scoped and keep stable I
       { id: 'WL-902', date: store.currentDate, personId: known.id, projectId: '', itemId: item.id, hours: 5, note: '计划', entryType: 'planned' },
     );
     store.openInspector('person', known.id);
+    await loadClientComponent('src/components/MentionText.vue');
+    await loadClientComponent('src/components/RecurringOccurrenceInput.vue');
+    await loadClientComponent('src/features/inspector/RecurringItemEditor.vue');
     const inspector = await loadClientComponent('src/components/InspectorPanel.vue');
     app = vue.createApp(inspector);
     app.use(pinia);
@@ -168,12 +171,14 @@ test('temporary people commit with their source, remain scoped and keep stable I
     app = undefined;
     const liveNote = store.createNote({ title: '富文本临时提及' });
     store.selectedNoteId = liveNote.id;
+    await loadClientComponent('src/features/reports/NoteAssociations.vue');
     const notesView = await loadClientComponent('src/views/NotesView.vue');
     app = vue.createApp(notesView);
     app.use(pinia);
     app.provide(vue.ssrContextKey, { modules: new Set() });
     app.mount(target);
     await vue.nextTick();
+    assert.ok(target.querySelector('.note-associations'), 'note associations should mount with the client template');
     const canvas = target.querySelector('.note-rich-canvas');
     assert.ok(canvas);
     canvas.textContent = '请 @富文访客';

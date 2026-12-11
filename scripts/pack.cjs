@@ -31,8 +31,12 @@ const dist = path.join(build, 'dist');
 const distElectron = path.join(build, 'dist-electron');
 const cli = path.join(root, 'scripts', 'pmbook-cli.mjs');
 const deletionHelper = path.join(root, 'scripts', 'work-item-deletion.cjs');
+const sharedPackages = path.join(root, 'packages');
+const drizzleRoot = path.dirname(require.resolve('drizzle-orm'));
 const icon = path.join(root, 'public', 'branding', 'app.icns');
-for (const required of [runtime, path.join(dist, 'index.html'), path.join(distElectron, 'main.js'), cli, deletionHelper]) {
+for (const required of [runtime, path.join(dist, 'index.html'), path.join(distElectron, 'main.js'), cli, deletionHelper,
+  path.join(sharedPackages, 'core', 'package.json'), path.join(sharedPackages, 'core', 'src'),
+  path.join(sharedPackages, 'sqlite', 'package.json'), path.join(sharedPackages, 'sqlite', 'src'), drizzleRoot]) {
   if (!fs.existsSync(required)) throw new Error(`打包文件缺失: ${required}。请先运行 pnpm run build。`);
 }
 if (platform === 'darwin' && !fs.existsSync(icon)) throw new Error(`缺少 macOS 图标: ${icon}`);
@@ -84,8 +88,8 @@ try {
     resources = path.join(staged, 'resources');
   }
 
-  // Only include the built application and its CLI; never copy the workspace,
-  // repository, node_modules, tests, or the user's local project files.
+  // Include only the built app, CLI, shared core and its selected runtime
+  // dependencies. Never copy the workspace, repository, or user files.
   const appDir = path.join(resources, 'app');
   fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
   fs.mkdirSync(path.join(appDir, 'scripts'), { recursive: true });
@@ -93,6 +97,15 @@ try {
   fs.cpSync(distElectron, path.join(appDir, 'build', 'dist-electron'), { recursive: true });
   fs.copyFileSync(cli, path.join(appDir, 'scripts', 'pmbook-cli.mjs'));
   fs.copyFileSync(deletionHelper, path.join(appDir, 'scripts', 'work-item-deletion.cjs'));
+  for (const name of ['core', 'sqlite']) {
+    const destination = path.join(appDir, 'packages', name);
+    fs.mkdirSync(destination, { recursive: true });
+    fs.copyFileSync(path.join(sharedPackages, name, 'package.json'), path.join(destination, 'package.json'));
+    fs.cpSync(path.join(sharedPackages, name, 'src'), path.join(destination, 'src'), { recursive: true });
+  }
+  const packagedModules = path.join(appDir, 'node_modules');
+  fs.mkdirSync(packagedModules, { recursive: true });
+  fs.cpSync(drizzleRoot, path.join(packagedModules, 'drizzle-orm'), { recursive: true, dereference: true });
   fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({
     name: metadata.name,
     productName: metadata.productName,

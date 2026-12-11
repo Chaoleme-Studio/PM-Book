@@ -48,7 +48,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
     server = await createServer({
       configFile: path.resolve('vite.config.ts'),
       cacheDir: path.join(dir, 'vite'),
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'custom',
       logLevel: 'silent',
     });
@@ -87,6 +87,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       return component;
     };
 
+    await loadComponent('src/features/reports/NoteAssociations.vue');
     const NotesView = await loadComponent('src/views/NotesView.vue');
     const { usePmBookStore } = await server.ssrLoadModule('/src/stores/pmbook.ts');
     const { createSeedWorkspace } = await server.ssrLoadModule('/src/data/seed.ts');
@@ -132,6 +133,14 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       const ev = new browser.Event('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(ev, 'clipboardData', { value: clipboardData });
       canvas().dispatchEvent(ev);
+    };
+    const waitForPaste = async (isFinished, message) => {
+      const deadline = Date.now() + 5000;
+      while (!isFinished() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await vue.nextTick();
+      }
+      assert.ok(isFinished(), message);
     };
 
     // 1. Pasting raw HTML with unsafe inline style & onload strips them and applies default bounded display
@@ -248,8 +257,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       files: [pngFile],
       getData: () => '',
     });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await vue.nextTick();
+    await waitForPaste(() => canvas().querySelectorAll('img').length === 2, '粘贴剪贴板 PNG 图片文件应插入新图片');
 
     const imgsAfterPaste = [...canvas().querySelectorAll('img')];
     assert.equal(imgsAfterPaste.length, 2, '粘贴剪贴板 PNG 图片文件应插入新图片');
@@ -277,8 +285,7 @@ test('notes view safely sanitizes pasted images, resizes via presets/drag, previ
       files: [pngFile],
       getData: () => '',
     });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await vue.nextTick();
+    await waitForPaste(() => Boolean(savedArgs && canvas().querySelector('img')), '图片应完成本地保存并插入当前笔记');
 
     assert.deepEqual(
       { rootPath: savedArgs?.rootPath, relDir: savedArgs?.relDir, suggestedName: savedArgs?.suggestedName },

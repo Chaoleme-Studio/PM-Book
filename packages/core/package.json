@@ -1,0 +1,5 @@
+{
+  "name": "@pmbook/core",
+  "private": true,
+  "type": "module"
+}

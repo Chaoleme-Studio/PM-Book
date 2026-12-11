@@ -17,25 +17,24 @@ import {
 } from './db';
 import {
   CONFIG_FILENAME,
-  defaultSettings,
-  LEGACY_SETTINGS_FILENAME,
   readSettings,
   writeSettings,
   type Settings,
 } from './settings';
 
 const HOME_SUBDIRS = ['backups', 'drafts', 'cache', 'logs'] as const;
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
 
-export interface LegacyMigrationResult {
-  migrated: boolean;
-  sourceDbPath?: string;
-  targetDbPath?: string;
-  backupPath?: string;
-  legacyCustomDbDir?: string;
-  reason?: string;
+export interface DbImportResult {
+  imported: boolean;
   blocked?: boolean;
-  error?: string;
+  sourceDbPath?: string;
+  targetDbPath: string;
+  backupPath?: string;
   candidates?: string[];
+  reason?: string;
+  error?: string;
+  customDbDir?: string;
 }
 
 function normalizePathKey(p: string): string {
@@ -81,85 +80,6 @@ export function ensurePmbookHomeLayout(homeDir = getPmbookHomeDir()): string {
     }
   }
   return resolvedHome;
-}
-
-function getDefaultLegacyParentDir(): string {
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support');
-  }
-  if (process.platform === 'win32') {
-    return process.env.APPDATA && process.env.APPDATA.trim()
-      ? path.resolve(process.env.APPDATA.trim())
-      : path.join(os.homedir(), 'AppData', 'Roaming');
-  }
-  return process.env.XDG_CONFIG_HOME && process.env.XDG_CONFIG_HOME.trim()
-    ? path.resolve(process.env.XDG_CONFIG_HOME.trim())
-    : path.join(os.homedir(), '.config');
-}
-
-function discoverDefaultLegacyDirs(): string[] {
-  const parentDir = getDefaultLegacyParentDir();
-  const candidates = [path.join(parentDir, 'PM Book'), path.join(parentDir, 'PM Book Dev')];
-  const seen = new Set(candidates.map((c) => normalizePathKey(c)));
-  try {
-    if (fs.existsSync(parentDir) && fs.statSync(parentDir).isDirectory()) {
-      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        if (entry.name.startsWith('PM Book')) {
-          const full = path.join(parentDir, entry.name);
-          const key = normalizePathKey(full);
-          if (!seen.has(key)) {
-            seen.add(key);
-            candidates.push(full);
-          }
-        }
-      }
-    }
-  } catch {
-    // Ignore unreadable parent directory
-  }
-  return candidates;
-}
-
-interface LegacyDbCandidate {
-  dbPath: string;
-  settingsDir: string;
-  customDbDir: string;
-  mtimeMs: number;
-}
-
-function getEffectiveDbMtimeMs(dbPath: string): number {
-  let maxMtime = 0;
-  try {
-    maxMtime = Math.max(maxMtime, fs.statSync(dbPath).mtimeMs);
-  } catch {
-    return 0;
-  }
-  const walPath = `${dbPath}-wal`;
-  try {
-    if (fs.existsSync(walPath)) {
-      maxMtime = Math.max(maxMtime, fs.statSync(walPath).mtimeMs);
-    }
-  } catch {
-    // Ignore unreadable WAL stat
-  }
-  return maxMtime;
-}
-
-function readLegacyCustomDbDir(dir: string): string {
-  for (const filename of [LEGACY_SETTINGS_FILENAME, CONFIG_FILENAME]) {
-    const filePath = path.join(dir, filename);
-    if (!fs.existsSync(filePath)) continue;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { dbDir?: unknown };
-      if (typeof parsed?.dbDir === 'string' && parsed.dbDir.trim()) {
-        return path.resolve(parsed.dbDir.trim());
-      }
-    } catch {
-      // Ignore malformed legacy settings
-    }
-  }
-  return '';
 }
 
 function writeMigratedConfig(
@@ -208,11 +128,32 @@ function isAccessibleDirectory(dirPath: string): boolean {
   }
 }
 
-function isValidLegacyDbFile(dbPath: string): boolean {
-  let db: DatabaseSync | null = null;
+function hasSqliteFileHeader(dbPath: string): boolean {
+  let fd: number | null = null;
   try {
     const st = fs.statSync(dbPath);
-    if (!st.isFile() || st.size <= 0) return false;
+    if (!st.isFile() || st.size < SQLITE_HEADER.length) return false;
+    fd = fs.openSync(dbPath, 'r');
+    const buf = Buffer.alloc(SQLITE_HEADER.length);
+    const bytesRead = fs.readSync(fd, buf, 0, SQLITE_HEADER.length, 0);
+    return bytesRead === SQLITE_HEADER.length && buf.equals(SQLITE_HEADER);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+}
+
+function isValidWorkspaceDbFile(dbPath: string): boolean {
+  if (!hasSqliteFileHeader(dbPath)) return false;
+  let db: DatabaseSync | null = null;
+  try {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const quickCheck = db.prepare('PRAGMA quick_check').get() as { quick_check?: unknown } | undefined;
     if (quickCheck?.quick_check !== 'ok') return false;
@@ -255,7 +196,7 @@ export function validateConfiguredCustomDbDir(
     return { ok: true };
   }
   const customDbPath = path.join(resolvedDir, DB_FILENAME);
-  if (!isAccessibleDirectory(resolvedDir) || !fs.existsSync(customDbPath) || !isValidLegacyDbFile(customDbPath)) {
+  if (!isAccessibleDirectory(resolvedDir) || !fs.existsSync(customDbPath) || !isValidWorkspaceDbFile(customDbPath)) {
     return {
       ok: false,
       customDbPath,
@@ -326,10 +267,24 @@ export function withMigrationLock<T>(homeDir: string, fn: () => T): T {
   );
 }
 
+function readConfiguredCustomDbDir(homeDir: string): string {
+  const filePath = path.join(homeDir, CONFIG_FILENAME);
+  if (!fs.existsSync(filePath)) return '';
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { dbDir?: unknown };
+    if (typeof parsed?.dbDir === 'string' && parsed.dbDir.trim()) {
+      return path.resolve(parsed.dbDir.trim());
+    }
+  } catch {
+    // Ignore malformed config.json
+  }
+  return '';
+}
+
 function findPendingDirMigrationJournalPath(resolvedHome: string): string | null {
   const primary = path.join(resolvedHome, DIR_MIGRATION_JOURNAL_FILENAME);
   if (fs.existsSync(primary)) return primary;
-  const configuredCustomDir = readLegacyCustomDbDir(resolvedHome);
+  const configuredCustomDir = readConfiguredCustomDbDir(resolvedHome);
   if (configuredCustomDir && normalizePathKey(configuredCustomDir) !== normalizePathKey(resolvedHome)) {
     const secondary = path.join(configuredCustomDir, DIR_MIGRATION_JOURNAL_FILENAME);
     if (fs.existsSync(secondary)) return secondary;
@@ -580,11 +535,26 @@ export function reconcilePendingDirMigration(homeDir = getPmbookHomeDir()): bool
   });
 }
 
+export function appendMigrationLog(homeDir: string, logTitle: string, logDetails: string[]): void {
+  const logPath = path.join(homeDir, 'logs', 'migration.log');
+  const logEntry = [
+    `[${new Date().toISOString()}] ${logTitle}`,
+    ...logDetails,
+    '',
+  ].join('\n');
+  try {
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.appendFileSync(logPath, logEntry, 'utf8');
+  } catch (logErr) {
+    console.warn('写入迁移日志失败（数据库已成功导入且备份已完整保留）:', logErr);
+  }
+}
+
 /**
  * Safely backs up, compacts via VACUUM INTO, verifies integrity, and atomically switches
- * a legacy SQLite database into `~/.pmbook/pmbook.db`.
+ * a SQLite database into `~/.pmbook/pmbook.db`.
  */
-function migrateDatabaseFileToHome(params: {
+export function migrateDatabaseFileToHome(params: {
   homeDir: string;
   sourceDbPath: string;
   targetDbPath: string;
@@ -604,6 +574,9 @@ function migrateDatabaseFileToHome(params: {
     logDetails,
     allowOverwriteTarget = false,
   } = params;
+  if (!hasSqliteFileHeader(sourceDbPath)) {
+    throw new Error(`所选文件不是有效的 SQLite 数据库文件（缺少 SQLite 文件头）：${sourceDbPath}`);
+  }
   const migratingPath = path.join(homeDir, `${DB_FILENAME}.migrating`);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupPath = path.join(homeDir, 'backups', `${backupPrefix}${stamp}.db`);
@@ -629,7 +602,7 @@ function migrateDatabaseFileToHome(params: {
     }
     const workspaceData = readWorkspaceFromDb(verifyDb);
     if (!workspaceData || typeof workspaceData !== 'object') {
-      throw new Error('旧库工作区数据尚未初始化或无法读取');
+      throw new Error('所选数据库工作区数据尚未初始化或无法读取');
     }
     verifyDb.close();
     verifyDb = null;
@@ -667,20 +640,11 @@ function migrateDatabaseFileToHome(params: {
       console.warn('写入迁移配置失败（数据库已成功导入且备份已完整保留）:', configErr);
     }
 
-    const logPath = path.join(homeDir, 'logs', 'migration.log');
-    const logEntry = [
-      `[${new Date().toISOString()}] ${logTitle}`,
+    appendMigrationLog(homeDir, logTitle, [
       ...logDetails,
       `  backupPath: ${backupPath}`,
       `  targetDbPath: ${targetDbPath}`,
-      '',
-    ].join('\n');
-    try {
-      fs.mkdirSync(path.dirname(logPath), { recursive: true });
-      fs.appendFileSync(logPath, logEntry, 'utf8');
-    } catch (logErr) {
-      console.warn('写入迁移日志失败（数据库已成功导入且备份已完整保留）:', logErr);
-    }
+    ]);
 
     return { backupPath };
   } catch (err) {
@@ -714,181 +678,25 @@ function migrateDatabaseFileToHome(params: {
   }
 }
 
-export function migrateLegacyAppDataIfNeeded(options?: {
-  homeDir?: string;
-  legacyDirs?: string[];
-}): LegacyMigrationResult {
-  const homeDir = ensurePmbookHomeLayout(options?.homeDir ?? getPmbookHomeDir());
-  try {
-    reconcilePendingDirMigration(homeDir);
-  } catch {
-    // Best-effort reconciliation before inspecting legacy migration state
-  }
-  const targetDbPath = path.join(homeDir, DB_FILENAME);
-  const configPath = path.join(homeDir, CONFIG_FILENAME);
-
-  if (fs.existsSync(targetDbPath)) {
-    return { migrated: false, targetDbPath, reason: 'target-db-exists' };
-  }
-
-  if (fs.existsSync(configPath)) {
-    try {
-      const existingCfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
-        migratedAt?: unknown;
-        dbDir?: unknown;
-      };
-      const hasMigratedAt = typeof existingCfg?.migratedAt === 'string' && existingCfg.migratedAt.trim().length > 0;
-      const hasCustomDbDir = typeof existingCfg?.dbDir === 'string' && existingCfg.dbDir.trim().length > 0;
-      if (hasMigratedAt || hasCustomDbDir) {
-        return { migrated: false, targetDbPath, reason: 'already-configured' };
-      }
-    } catch {
-      // Malformed config.json does not block checking legacy data
-    }
-  }
-
-  const homeKey = normalizePathKey(homeDir);
-  const candidateDirs = (options?.legacyDirs ?? discoverDefaultLegacyDirs()).map((d) => path.resolve(d));
-  const candidatesByDbPath = new Map<string, LegacyDbCandidate>();
-
-  const considerDb = (dbPath: string, settingsDir: string, customDbDir: string): LegacyMigrationResult | null => {
-    const resolvedDb = path.resolve(dbPath);
-    if (normalizePathKey(path.dirname(resolvedDb)) === homeKey) return null;
-    if (fs.existsSync(resolvedDb) && !isValidLegacyDbFile(resolvedDb)) {
-      return {
-        migrated: false,
-        blocked: true,
-        targetDbPath,
-        candidates: [resolvedDb],
-        reason: 'corrupt-legacy-db',
-        error:
-          '检测到旧版数据库文件损坏或无法读取（' +
-          resolvedDb +
-          '），为防止误初始化空工作区造成数据混淆，已暂停自动迁移。请检查文件完整性，或在系统设置中从备份恢复。',
-      };
-    }
-    if (!fs.existsSync(resolvedDb)) return null;
-    const key = normalizePathKey(resolvedDb);
-    const mtimeMs = getEffectiveDbMtimeMs(resolvedDb);
-    if (mtimeMs <= 0) return null;
-    const prev = candidatesByDbPath.get(key);
-    if (!prev || mtimeMs > prev.mtimeMs) {
-      candidatesByDbPath.set(key, { dbPath: resolvedDb, settingsDir, customDbDir, mtimeMs });
-    }
-    return null;
-  };
-
-  for (const dir of candidateDirs) {
-    if (normalizePathKey(dir) === homeKey) continue;
-    const customDbDir = readLegacyCustomDbDir(dir);
-    if (customDbDir) {
-      if (normalizePathKey(customDbDir) !== homeKey) {
-        const customDbPath = path.join(customDbDir, DB_FILENAME);
-        if (!isAccessibleDirectory(customDbDir) || !isValidLegacyDbFile(customDbPath)) {
-          return {
-            migrated: false,
-            blocked: true,
-            targetDbPath,
-            legacyCustomDbDir: customDbDir,
-            reason: 'legacy-custom-dir-unavailable',
-            error:
-              '检测到旧版配置了自定义数据库目录（' +
-              customDbDir +
-              '），但该目录当前不可访问或缺少 pmbook.db。为防止误回退到旧默认副本或写入新空库，已阻止自动迁移；请检查磁盘挂载状态，或在系统设置中手动选择要导入的数据库文件。',
-          };
-        }
-        const blockedRes = considerDb(customDbPath, dir, customDbDir);
-        if (blockedRes) return blockedRes;
-      }
-      continue;
-    }
-    const blockedRes = considerDb(path.join(dir, DB_FILENAME), dir, '');
-    if (blockedRes) return blockedRes;
-  }
-
-  const sortedCandidates = [...candidatesByDbPath.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
-  if (sortedCandidates.length === 0) {
-    return { migrated: false, targetDbPath, reason: 'no-legacy-db' };
-  }
-
-  if (sortedCandidates.length > 1) {
-    return {
-      migrated: false,
-      blocked: true,
-      targetDbPath,
-      candidates: sortedCandidates.map((c) => c.dbPath),
-      reason: 'ambiguous-legacy-dbs',
-      error:
-        '检测到多份旧版数据库（' +
-        sortedCandidates.map((c) => c.dbPath).join('；') +
-        '），为防止自动选错库已暂停自动迁移。请在「系统设置」中点击「导入指定旧版数据库」手动选择正确的数据文件。',
-    };
-  }
-
-  const candidate = sortedCandidates[0];
-  try {
-    return withMigrationLock(homeDir, () => {
-      if (fs.existsSync(targetDbPath)) {
-        return { migrated: false, targetDbPath, reason: 'target-db-exists' };
-      }
-      const hasLegacySettings = fs.existsSync(path.join(candidate.settingsDir, LEGACY_SETTINGS_FILENAME));
-      const migratedSettings = hasLegacySettings ? readSettings(candidate.settingsDir) : { ...defaultSettings };
-      const { backupPath, alreadyExisted } = migrateDatabaseFileToHome({
-        homeDir,
-        sourceDbPath: candidate.dbPath,
-        targetDbPath,
-        migratedSettings,
-        backupPrefix: 'legacy-before-migrate-',
-        logTitle: 'Legacy AppData migration completed',
-        logDetails: [
-          `  sourceDbPath: ${candidate.dbPath}`,
-          `  legacySettingsDir: ${candidate.settingsDir}`,
-          `  legacyCustomDbDir: ${candidate.customDbDir || '(default)'}`,
-        ],
-        allowOverwriteTarget: false,
-      });
-
-      if (alreadyExisted) {
-        return { migrated: false, targetDbPath, reason: 'target-db-exists' };
-      }
-
-      return {
-        migrated: true,
-        sourceDbPath: candidate.dbPath,
-        targetDbPath,
-        backupPath,
-        ...(candidate.customDbDir ? { legacyCustomDbDir: candidate.customDbDir } : {}),
-      };
-    });
-  } catch (err) {
-    console.warn(`旧版数据库迁移失败 (${candidate.dbPath}):`, err);
-    return {
-      migrated: false,
-      blocked: true,
-      targetDbPath,
-      candidates: [candidate.dbPath],
-      reason: 'migration-failed',
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
 /**
- * Imports a user-selected SQLite database file into `~/.pmbook/pmbook.db`,
+ * Imports a user-selected SQLite database file into `~/.pmbook/pmbook.db` (or the active custom `dbDir`),
  * backing up any existing target database and the selected source database first,
  * and replacing an existing target database in place to preserve open SQLite inodes.
  */
 export function importSpecificDatabaseToHome(
   sourceDbPath: string,
   options?: { homeDir?: string; allowRestoreMissingCustomDb?: boolean }
-): LegacyMigrationResult {
+): DbImportResult {
   const rawSource = String(sourceDbPath ?? '').trim();
   if (!rawSource) {
-    throw new Error('请选择有效的旧版数据库文件路径。');
+    throw new Error('请选择有效的数据库文件路径。');
   }
   const resolvedSource = path.resolve(rawSource);
   if (!fs.existsSync(resolvedSource) || !fs.statSync(resolvedSource).isFile()) {
     throw new Error(`所选数据库文件不存在或不是有效文件：${sourceDbPath}`);
+  }
+  if (!hasSqliteFileHeader(resolvedSource)) {
+    throw new Error(`所选文件不是有效的 SQLite 数据库文件（缺少 SQLite 文件头）：${sourceDbPath}`);
   }
 
   const homeDir = ensurePmbookHomeLayout(options?.homeDir ?? getPmbookHomeDir());
@@ -961,7 +769,7 @@ export function importSpecificDatabaseToHome(
       }
       const workspaceData = readWorkspaceFromDb(verifyDb);
       if (!workspaceData || typeof workspaceData !== 'object') {
-        throw new Error('旧库工作区数据尚未初始化或无法读取');
+        throw new Error('所选数据库工作区数据尚未初始化或无法读取');
       }
       verifyDb.close();
       verifyDb = null;
@@ -1021,26 +829,18 @@ export function importSpecificDatabaseToHome(
         console.warn('写入迁移配置失败（数据库已成功导入且备份已完整保留）:', configErr);
       }
 
-      const logPath = path.join(homeDir, 'logs', 'migration.log');
-      const logEntry = [
-        `[${new Date().toISOString()}] Manual legacy database import completed`,
+      appendMigrationLog(homeDir, 'Manual database import completed', [
         `  sourceDbPath: ${resolvedSource}`,
         `  backupPath: ${backupPath}`,
         `  targetDbPath: ${targetDbPath}`,
-        '',
-      ].join('\n');
-      try {
-        fs.mkdirSync(path.dirname(logPath), { recursive: true });
-        fs.appendFileSync(logPath, logEntry, 'utf8');
-      } catch (logErr) {
-        console.warn('写入迁移日志失败（数据库已成功导入且备份已完整保留）:', logErr);
-      }
+      ]);
 
       return {
-        migrated: true,
+        imported: true,
         sourceDbPath: resolvedSource,
         targetDbPath,
         backupPath,
+        ...(isCustomDataDir ? { customDbDir: activeDataDir } : {}),
       };
     } catch (err) {
       if (verifyDb) {

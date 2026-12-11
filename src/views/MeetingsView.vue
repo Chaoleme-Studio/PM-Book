@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
+import MeetingChaptersPanel from '@/features/meetings/MeetingChaptersPanel.vue';
+import NotesView from '@/views/NotesView.vue';
 import {
   ArrowRight,
   Check,
@@ -17,7 +19,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
-import { clearFormDraft, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft, type ItemDraftRecovery } from '@/utils/drafts';
+import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft, scheduleTextFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
 import { flattenHierarchyTree } from '@/utils/hierarchyRollup';
 import { isValidCalendarDate } from '@/utils/meetingSchedule';
 import { isRecurringTaskEnded } from '@/utils/recurringTasks';
@@ -26,7 +28,6 @@ import type {
   ContractModule,
   Meeting,
   MeetingCandidate,
-  MeetingChapter,
   MeetingMediaFile,
   MentionTodo,
   Person,
@@ -58,6 +59,16 @@ interface MeetingMetadataDraft {
 const NEW_MEETING_DRAFT_KEY = 'new-meeting';
 
 const store = usePmBookStore();
+
+function flushMeetingDraftsOnExit(): void {
+  void flushPendingFormDraftSaves();
+}
+
+onMounted(() => window.addEventListener('pagehide', flushMeetingDraftsOnExit));
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', flushMeetingDraftsOnExit);
+  flushMeetingDraftsOnExit();
+});
 
 // Explicit in-view project filter ('ALL' or projectId)
 const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
@@ -199,11 +210,12 @@ function saveEditMeetingDate(mtgId: string): void {
   editingDateMeetingId.value = null;
 }
 
-type MeetingDetailTab = 'transcript' | 'summary' | 'chapters';
+type MeetingDetailTab = 'transcript' | 'summary' | 'chapters' | 'notes';
 const meetingDetailTabs: Array<{ key: MeetingDetailTab; label: string }> = [
   { key: 'transcript', label: '转写' },
   { key: 'summary', label: '会议纪要' },
-  { key: 'chapters', label: '章节重点' },
+  { key: 'chapters', label: '章节' },
+  { key: 'notes', label: '笔记' },
 ];
 // Keep the existing minutes and action workflow immediately available.
 const activeMeetingDetailTab = ref<MeetingDetailTab>('summary');
@@ -215,28 +227,11 @@ const transcriptSaveSequences = new Map<string, number>();
 let isRestoringTranscriptDraft = false;
 const editingNotes = ref(false);
 const notesDraft = ref('');
+const notesBaseline = ref('');
+const notesBaselineUnknown = ref(false);
 const hasRestoredNotesDraft = ref(false);
 let isRestoringNotesDraft = false;
-
-interface MeetingChapterDraft {
-  editingChapterId: string | null;
-  title: string;
-  timestamp: string;
-  summary: string;
-}
-
-const chapterFormOpen = ref(false);
-const editingChapterId = ref<string | null>(null);
-const chapterTitleDraft = ref('');
-const chapterTimestampDraft = ref('');
-const chapterSummaryDraft = ref('');
-const chapterBaseline = ref<{ title: string; timestamp: string; summary: string }>({
-  title: '',
-  timestamp: '',
-  summary: '',
-});
-const hasRestoredChapterDraft = ref(false);
-let isRestoringChapterDraft = false;
+const chaptersPanelRef = ref<InstanceType<typeof MeetingChaptersPanel> | null>(null);
 
 function meetingNotesDraftKey(meetingId: string): string {
   return `meeting-notes:${meetingId}`;
@@ -248,54 +243,6 @@ function meetingTranscriptDraftKey(meetingId: string): string {
 
 function meetingChapterDraftKey(meetingId: string): string {
   return `meeting-chapter:${meetingId}`;
-}
-
-function readMeetingChapterDraft(meetingId: string): MeetingChapterDraft | null {
-  const raw = loadFormDraft<Partial<MeetingChapterDraft>>(meetingChapterDraftKey(meetingId));
-  if (!raw || typeof raw !== 'object') return null;
-  if (
-    typeof raw.title !== 'string' &&
-    typeof raw.timestamp !== 'string' &&
-    typeof raw.summary !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    editingChapterId: typeof raw.editingChapterId === 'string' ? raw.editingChapterId : null,
-    title: typeof raw.title === 'string' ? raw.title : '',
-    timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : '',
-    summary: typeof raw.summary === 'string' ? raw.summary : '',
-  };
-}
-
-function currentChapterDraft(): MeetingChapterDraft {
-  return {
-    editingChapterId: editingChapterId.value,
-    title: chapterTitleDraft.value,
-    timestamp: chapterTimestampDraft.value,
-    summary: chapterSummaryDraft.value,
-  };
-}
-
-const currentChapters = computed<MeetingChapter[]>(() => currentMeeting.value?.chapters ?? []);
-
-const isChapterDraftDirty = computed<boolean>(() => {
-  if (!chapterFormOpen.value || !currentMeeting.value) return false;
-  return (
-    chapterTitleDraft.value !== chapterBaseline.value.title ||
-    chapterTimestampDraft.value !== chapterBaseline.value.timestamp ||
-    chapterSummaryDraft.value !== chapterBaseline.value.summary
-  );
-});
-
-function resetChapterFormState(): void {
-  chapterFormOpen.value = false;
-  editingChapterId.value = null;
-  chapterTitleDraft.value = '';
-  chapterTimestampDraft.value = '';
-  chapterSummaryDraft.value = '';
-  chapterBaseline.value = { title: '', timestamp: '', summary: '' };
-  hasRestoredChapterDraft.value = false;
 }
 
 function readMeetingTranscriptDraft(meetingId: string): { text: string; baseline?: string } | null {
@@ -311,18 +258,31 @@ function getMeetingBaselineNotesText(mtg: Meeting): string {
   return (mtg.notesHtml ?? []).join('\n');
 }
 
-function readMeetingNotesDraft(meetingId: string): string | null {
-  const raw = loadFormDraft<string | { text?: string }>(meetingNotesDraftKey(meetingId));
-  if (typeof raw === 'string') return raw;
-  if (raw && typeof raw === 'object' && typeof raw.text === 'string') return raw.text;
+function readMeetingNotesDraft(meetingId: string): { text: string; baseline?: string } | null {
+  const raw = loadFormDraft<string | { text?: string; baseline?: string }>(meetingNotesDraftKey(meetingId));
+  if (typeof raw === 'string') return { text: raw };
+  if (raw && typeof raw === 'object' && typeof raw.text === 'string') {
+    return { text: raw.text, ...(typeof raw.baseline === 'string' ? { baseline: raw.baseline } : {}) };
+  }
   return null;
 }
 
 const isNotesDirty = computed<boolean>(() => {
   const mtg = currentMeeting.value;
   if (!editingNotes.value || !mtg) return false;
-  return notesDraft.value !== getMeetingBaselineNotesText(mtg);
+  return notesDraft.value !== notesBaseline.value;
 });
+
+const notesConflict = computed<boolean>(() => {
+  const meeting = currentMeeting.value;
+  if (!meeting || !isNotesDirty.value) return false;
+  const latest = getMeetingBaselineNotesText(meeting);
+  return (notesBaselineUnknown.value || latest !== notesBaseline.value) && latest !== notesDraft.value;
+});
+
+function currentNotesDraft(): { text: string; baseline?: string } {
+  return { text: notesDraft.value, ...(notesBaselineUnknown.value ? {} : { baseline: notesBaseline.value }) };
+}
 
 const candOwnerId = ref<string>(
   store.internalActivePeople[0]?.id ?? store.activePeople[0]?.id ?? 'U-ME'
@@ -574,58 +534,27 @@ watch(
     if (mtg) {
       const baseline = getMeetingBaselineNotesText(mtg);
       const savedDraft = readMeetingNotesDraft(mtg.id);
-      if (savedDraft !== null && savedDraft !== baseline) {
-        notesDraft.value = savedDraft;
+      if (savedDraft !== null && savedDraft.text !== baseline) {
+        notesDraft.value = savedDraft.text;
+        notesBaseline.value = savedDraft.baseline ?? baseline;
+        notesBaselineUnknown.value = savedDraft.baseline === undefined;
         hasRestoredNotesDraft.value = true;
         editingNotes.value = true;
       } else {
         notesDraft.value = baseline;
+        notesBaseline.value = baseline;
+        notesBaselineUnknown.value = false;
         hasRestoredNotesDraft.value = false;
         editingNotes.value = false;
       }
     } else {
       notesDraft.value = '';
+      notesBaseline.value = '';
+      notesBaselineUnknown.value = false;
       hasRestoredNotesDraft.value = false;
       editingNotes.value = false;
     }
     isRestoringNotesDraft = false;
-
-    isRestoringChapterDraft = true;
-    try {
-      if (mtg) {
-        const savedChapterDraft = readMeetingChapterDraft(mtg.id);
-        const existingTarget = savedChapterDraft?.editingChapterId
-          ? (mtg.chapters ?? []).find((ch) => ch.id === savedChapterDraft.editingChapterId)
-          : undefined;
-        const baseline = existingTarget
-          ? {
-              title: existingTarget.title,
-              timestamp: existingTarget.timestamp ?? '',
-              summary: existingTarget.summary,
-            }
-          : { title: '', timestamp: '', summary: '' };
-        if (
-          savedChapterDraft &&
-          (savedChapterDraft.title !== baseline.title ||
-            savedChapterDraft.timestamp !== baseline.timestamp ||
-            savedChapterDraft.summary !== baseline.summary)
-        ) {
-          chapterFormOpen.value = true;
-          editingChapterId.value = existingTarget ? existingTarget.id : null;
-          chapterBaseline.value = baseline;
-          chapterTitleDraft.value = savedChapterDraft.title;
-          chapterTimestampDraft.value = savedChapterDraft.timestamp;
-          chapterSummaryDraft.value = savedChapterDraft.summary;
-          hasRestoredChapterDraft.value = true;
-        } else {
-          resetChapterFormState();
-        }
-      } else {
-        resetChapterFormState();
-      }
-    } finally {
-      isRestoringChapterDraft = false;
-    }
   },
   { immediate: true, flush: 'sync' }
 );
@@ -637,28 +566,11 @@ watch(
     const mtg = currentMeeting.value;
     if (!editingNotes.value || !mtg) return;
     const key = meetingNotesDraftKey(mtg.id);
-    if (text !== getMeetingBaselineNotesText(mtg)) {
-      saveFormDraft(key, { text });
+    if (text !== notesBaseline.value) {
+      void scheduleTextFormDraftWithStatus(key, currentNotesDraft());
     } else {
       clearFormDraft(key);
       hasRestoredNotesDraft.value = false;
-    }
-  },
-  { flush: 'sync' }
-);
-
-watch(
-  [chapterFormOpen, editingChapterId, chapterTitleDraft, chapterTimestampDraft, chapterSummaryDraft],
-  () => {
-    if (isRestoringChapterDraft) return;
-    const mtg = currentMeeting.value;
-    if (!chapterFormOpen.value || !mtg) return;
-    const key = meetingChapterDraftKey(mtg.id);
-    if (isChapterDraftDirty.value) {
-      saveFormDraft(key, currentChapterDraft());
-    } else {
-      clearFormDraft(key);
-      hasRestoredChapterDraft.value = false;
     }
   },
   { flush: 'sync' }
@@ -720,7 +632,7 @@ watch(transcriptDraft, (text) => {
   if (isRestoringTranscriptDraft || !meeting) return;
   const key = meetingTranscriptDraftKey(meeting.id);
   if (text !== (meeting.transcriptSnippet ?? '') || readMeetingTranscriptDraft(meeting.id) !== null) {
-    saveFormDraft(key, { text, baseline: transcriptBaseline.value });
+    void scheduleTextFormDraftWithStatus(key, { text, baseline: transcriptBaseline.value });
   }
   if (text === (meeting.transcriptSnippet ?? '')) {
     transcriptBaseline.value = meeting.transcriptSnippet ?? '';
@@ -890,8 +802,18 @@ function commitTranscriptDraft(): void {
 }
 
 function autoSaveTranscriptDraft(): void {
+  void flushPendingFormDraftSaves();
   if (!transcriptDirty.value || transcriptConflict.value) return;
   commitTranscriptDraft();
+}
+
+function onTranscriptInput(event: Event): void {
+  const inputType = (event as InputEvent).inputType;
+  // A bulk paste/drop can contain the whole recording, so do not leave it
+  // solely in memory for the debounce interval.
+  if (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') {
+    void flushPendingFormDraftSaves();
+  }
 }
 
 function saveTranscriptDraft(): void {
@@ -922,6 +844,7 @@ function saveTranscriptDraft(): void {
 
 function selectMeetingDetailTab(tab: MeetingDetailTab): void {
   if (activeMeetingDetailTab.value === tab) return;
+  void flushPendingFormDraftSaves();
   if (activeMeetingDetailTab.value === 'transcript') {
     if (transcriptConflict.value) store.pushToast('转写内容已变化，本地草稿已保留，请查看后确认', 'warn');
     else autoSaveTranscriptDraft();
@@ -951,11 +874,15 @@ function startEditNotes(): void {
   const baseline = getMeetingBaselineNotesText(mtg);
   const savedDraft = readMeetingNotesDraft(mtg.id);
   isRestoringNotesDraft = true;
-  if (savedDraft !== null && savedDraft !== baseline) {
-    notesDraft.value = savedDraft;
+  if (savedDraft !== null && savedDraft.text !== baseline) {
+    notesDraft.value = savedDraft.text;
+    notesBaseline.value = savedDraft.baseline ?? baseline;
+    notesBaselineUnknown.value = savedDraft.baseline === undefined;
     hasRestoredNotesDraft.value = true;
   } else {
     notesDraft.value = baseline;
+    notesBaseline.value = baseline;
+    notesBaselineUnknown.value = false;
     hasRestoredNotesDraft.value = false;
   }
   editingNotes.value = true;
@@ -968,6 +895,8 @@ function discardNotesDraft(): void {
   clearFormDraft(meetingNotesDraftKey(mtg.id));
   isRestoringNotesDraft = true;
   notesDraft.value = getMeetingBaselineNotesText(mtg);
+  notesBaseline.value = notesDraft.value;
+  notesBaselineUnknown.value = false;
   hasRestoredNotesDraft.value = false;
   isRestoringNotesDraft = false;
   store.pushToast('已放弃未保存草稿并还原会议纪要原文', 'info');
@@ -980,7 +909,7 @@ function cancelEditNotes(): void {
     return;
   }
   if (isNotesDirty.value) {
-    saveFormDraft(meetingNotesDraftKey(mtg.id), { text: notesDraft.value });
+    saveFormDraft(meetingNotesDraftKey(mtg.id), currentNotesDraft());
   }
   guardDirtyFormClose({
     isDirty: isNotesDirty.value,
@@ -996,17 +925,16 @@ function cancelEditNotes(): void {
 function selectMeeting(targetMeetingId: string): void {
   const mtg = currentMeeting.value;
   if (mtg?.id === targetMeetingId) return;
+  void flushPendingFormDraftSaves();
   if (transcriptConflict.value) store.pushToast('转写内容已变化，本地草稿已保留，请查看后确认', 'warn');
   else autoSaveTranscriptDraft();
   if (mtg && isNotesDirty.value) {
-    saveFormDraft(meetingNotesDraftKey(mtg.id), { text: notesDraft.value });
+    saveFormDraft(meetingNotesDraftKey(mtg.id), currentNotesDraft());
   }
-  if (mtg && isChapterDraftDirty.value) {
-    saveFormDraft(meetingChapterDraftKey(mtg.id), currentChapterDraft());
-  }
+  const chaptersDirty = mtg ? (chaptersPanelRef.value?.saveDraftIfDirty() ?? false) : false;
   if (editMetadataId.value && isMetadataDirty.value) saveFormDraft(metadataDraftKey(editMetadataId.value), currentMetadataDraft());
   guardDirtyFormClose({
-    isDirty: isNotesDirty.value || isMetadataDirty.value || isChapterDraftDirty.value,
+    isDirty: isNotesDirty.value || isMetadataDirty.value || chaptersDirty,
     openConfirmDialog: store.openConfirmDialog,
     title: '切换会议确认',
     message: '当前会议内容尚未保存（已为你自动暂存草稿），确定切换到其他会议吗？',
@@ -1017,188 +945,42 @@ function selectMeeting(targetMeetingId: string): void {
   });
 }
 
-function startAddChapter(): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  const saved = readMeetingChapterDraft(mtg.id);
-  isRestoringChapterDraft = true;
-  try {
-    chapterFormOpen.value = true;
-    editingChapterId.value = null;
-    chapterBaseline.value = { title: '', timestamp: '', summary: '' };
-    if (saved && saved.editingChapterId === null && (saved.title || saved.timestamp || saved.summary)) {
-      chapterTitleDraft.value = saved.title;
-      chapterTimestampDraft.value = saved.timestamp;
-      chapterSummaryDraft.value = saved.summary;
-      hasRestoredChapterDraft.value = true;
-    } else {
-      chapterTitleDraft.value = '';
-      chapterTimestampDraft.value = '';
-      chapterSummaryDraft.value = '';
-      hasRestoredChapterDraft.value = false;
-    }
-  } finally {
-    isRestoringChapterDraft = false;
-  }
-}
-
-function startEditChapter(chapter: MeetingChapter): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  const baseline = {
-    title: chapter.title,
-    timestamp: chapter.timestamp ?? '',
-    summary: chapter.summary,
-  };
-  const saved = readMeetingChapterDraft(mtg.id);
-  isRestoringChapterDraft = true;
-  try {
-    chapterFormOpen.value = true;
-    editingChapterId.value = chapter.id;
-    chapterBaseline.value = baseline;
-    if (
-      saved &&
-      saved.editingChapterId === chapter.id &&
-      (saved.title !== baseline.title ||
-        saved.timestamp !== baseline.timestamp ||
-        saved.summary !== baseline.summary)
-    ) {
-      chapterTitleDraft.value = saved.title;
-      chapterTimestampDraft.value = saved.timestamp;
-      chapterSummaryDraft.value = saved.summary;
-      hasRestoredChapterDraft.value = true;
-    } else {
-      chapterTitleDraft.value = baseline.title;
-      chapterTimestampDraft.value = baseline.timestamp;
-      chapterSummaryDraft.value = baseline.summary;
-      hasRestoredChapterDraft.value = false;
-    }
-  } finally {
-    isRestoringChapterDraft = false;
-  }
-}
-
-function discardChapterDraft(): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  clearFormDraft(meetingChapterDraftKey(mtg.id));
-  isRestoringChapterDraft = true;
-  try {
-    chapterTitleDraft.value = chapterBaseline.value.title;
-    chapterTimestampDraft.value = chapterBaseline.value.timestamp;
-    chapterSummaryDraft.value = chapterBaseline.value.summary;
-    hasRestoredChapterDraft.value = false;
-  } finally {
-    isRestoringChapterDraft = false;
-  }
-  store.pushToast('已放弃未保存的章节草稿', 'info');
-}
-
-function cancelChapterForm(): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) {
-    resetChapterFormState();
-    return;
-  }
-  if (isChapterDraftDirty.value) {
-    saveFormDraft(meetingChapterDraftKey(mtg.id), currentChapterDraft());
-  }
-  guardDirtyFormClose({
-    isDirty: isChapterDraftDirty.value,
-    openConfirmDialog: store.openConfirmDialog,
-    title: '退出章节编辑？',
-    message: '当前章节重点尚未保存（已为你自动暂存草稿），确定退出编辑吗？',
-    onDiscardAndClose: () => {
-      resetChapterFormState();
-    },
-  });
-}
-
-function nextChapterId(existing: MeetingChapter[]): string {
-  let n = existing.length + 1;
-  const used = new Set(existing.map((ch) => ch.id));
-  while (used.has(`CH-${n}`)) n += 1;
-  return `CH-${n}`;
-}
-
-async function saveChapterDraft(): Promise<void> {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  const title = chapterTitleDraft.value.trim();
-  if (!title) {
-    store.pushToast('请填写章节标题', 'warn');
-    return;
-  }
-  const timestamp = chapterTimestampDraft.value.trim();
-  const summary = chapterSummaryDraft.value.trim();
-  const submitted = currentChapterDraft();
-  const meetingId = mtg.id;
-  const namespace = getActiveDraftNamespace();
-  const existing = mtg.chapters ?? [];
-  const targetId = editingChapterId.value;
-  const nextChapters: MeetingChapter[] =
-    targetId && existing.some((ch) => ch.id === targetId)
-      ? existing.map((ch) =>
-          ch.id === targetId
-            ? { id: ch.id, title, ...(timestamp ? { timestamp } : {}), summary }
-            : ch
-        )
-      : [...existing, { id: nextChapterId(existing), title, ...(timestamp ? { timestamp } : {}), summary }];
-
-  store.updateMeeting(meetingId, { chapters: nextChapters });
-  const updatedMeeting = store.meetings.find((entry) => entry.id === meetingId);
-  if (!updatedMeeting || JSON.stringify(updatedMeeting.chapters ?? []) !== JSON.stringify(nextChapters)) return;
-  let saved = false;
-  try { saved = await store.flushPendingPersistence(); } catch { /* retain draft for retry */ }
-  if (!saved) {
-    store.pushToast('章节重点保存失败，草稿已保留', 'error');
-    return;
-  }
-  if (
-    getActiveDraftNamespace() !== namespace ||
-    currentMeeting.value?.id !== meetingId ||
-    JSON.stringify(currentChapterDraft()) !== JSON.stringify(submitted) ||
-    JSON.stringify(currentMeeting.value.chapters ?? []) !== JSON.stringify(nextChapters)
-  ) return;
-  clearFormDraft(meetingChapterDraftKey(meetingId));
-  resetChapterFormState();
-}
-
-function moveChapter(index: number, direction: -1 | 1): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  const existing = [...(mtg.chapters ?? [])];
-  const targetIndex = index + direction;
-  if (index < 0 || index >= existing.length || targetIndex < 0 || targetIndex >= existing.length) return;
-  const [moved] = existing.splice(index, 1);
-  existing.splice(targetIndex, 0, moved);
-  store.updateMeeting(mtg.id, { chapters: existing });
-}
-
-function deleteChapter(chapterId: string): void {
-  const mtg = currentMeeting.value;
-  if (!mtg) return;
-  const existing = mtg.chapters ?? [];
-  const next = existing.filter((ch) => ch.id !== chapterId);
-  store.updateMeeting(mtg.id, { chapters: next });
-  const updatedMeeting = store.meetings.find((entry) => entry.id === mtg.id);
-  if (!updatedMeeting || JSON.stringify(updatedMeeting.chapters ?? []) !== JSON.stringify(next)) return;
-  if (editingChapterId.value === chapterId) {
-    clearFormDraft(meetingChapterDraftKey(mtg.id));
-    resetChapterFormState();
-  }
-}
-
-async function saveNotesDraft(): Promise<void> {
+async function saveNotesDraft(overwriteConflict = false): Promise<void> {
   const mtg = currentMeeting.value;
   if (!mtg) return;
   const submittedText = notesDraft.value;
   const meetingId = mtg.id;
   const namespace = getActiveDraftNamespace();
-  const lines = submittedText
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const latestText = getMeetingBaselineNotesText(mtg);
+  if (!isNotesDirty.value) {
+    clearFormDraft(meetingNotesDraftKey(meetingId));
+    isRestoringNotesDraft = true;
+    notesDraft.value = latestText;
+    notesBaseline.value = latestText;
+    notesBaselineUnknown.value = false;
+    hasRestoredNotesDraft.value = false;
+    editingNotes.value = false;
+    isRestoringNotesDraft = false;
+    return;
+  }
+  if (notesConflict.value && !overwriteConflict) {
+    store.openConfirmDialog({
+      title: '覆盖其他来源更新的会议纪要？',
+      message: '会议纪要在编辑期间发生变化。确认后将用本地草稿覆盖最新纪要；可先取消并查看最新内容。',
+      confirmText: '确认覆盖',
+      onConfirm: () => {
+        const latest = currentMeeting.value;
+        if (getActiveDraftNamespace() !== namespace || !latest || latest.id !== meetingId ||
+            getMeetingBaselineNotesText(latest) !== latestText || notesDraft.value !== submittedText) {
+          store.pushToast('会议纪要或草稿已再次变化，请重新确认', 'warn');
+          return;
+        }
+        void saveNotesDraft(true);
+      },
+    });
+    return;
+  }
+  const lines = submittedText === '' ? [] : submittedText.split('\n');
   store.updateMeeting(mtg.id, {
     notesHtml: lines,
   });
@@ -1213,6 +995,8 @@ async function saveNotesDraft(): Promise<void> {
   if (getActiveDraftNamespace() !== namespace || currentMeeting.value?.id !== meetingId || notesDraft.value !== submittedText ||
       JSON.stringify(currentMeeting.value.notesHtml) !== JSON.stringify(lines)) return;
   clearFormDraft(meetingNotesDraftKey(meetingId));
+  notesBaseline.value = lines.join('\n');
+  notesBaselineUnknown.value = false;
   hasRestoredNotesDraft.value = false;
   editingNotes.value = false;
 }
@@ -1238,6 +1022,11 @@ function confirmDeleteMeeting(mtg: Meeting): void {
 
 function unresolvedCount(meeting: Meeting): number {
   return meeting.candidates.filter(store.isMeetingCandidateUnresolved).length;
+}
+
+function deletedCandidateItemTitle(candidate: MeetingCandidate): string {
+  const title = (candidate as MeetingCandidate & { deletedTargetItemTitle?: unknown }).deletedTargetItemTitle;
+  return typeof title === 'string' ? title : '';
 }
 
 function pillTone(tone: string): string {
@@ -2060,6 +1849,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 class="field-textarea mono meeting-transcript-editor"
                 placeholder="在这里手工粘贴或编辑会议录音逐字稿..."
                 aria-label="会议逐字稿手工编辑与 AI 转写预留区"
+                @input="onTranscriptInput"
                 @change="autoSaveTranscriptDraft"
                 @blur="autoSaveTranscriptDraft"
               />
@@ -2076,6 +1866,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               aria-labelledby="meeting-tab-summary"
               class="meeting-summary-tab-panel"
             >
+            <div class="meeting-muted-text">AI 自动生成暂未开放，可手工编辑会议纪要。</div>
             <!-- Candidate Action Items Block (AI / Manual Confirmation Queue) -->
             <div class="section-block meeting-candidates-block">
               <div class="section-block-title meeting-candidates-title">
@@ -2143,6 +1934,12 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                           </template>
                         </template>
                         <span v-else-if="cand.confirmed" class="pill warn">未绑定工作项</span>
+                        <span
+                          v-if="!cand.confirmed && !cand.targetItemId && deletedCandidateItemTitle(cand)"
+                          class="pill warn"
+                        >
+                          原关联事项已删除：{{ deletedCandidateItemTitle(cand) }}
+                        </span>
                       </div>
                     </div>
 
@@ -2544,7 +2341,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <button
                       type="button"
                       class="btn-primary meeting-mini-btn"
-                      @click="saveNotesDraft"
+                      @click="saveNotesDraft()"
                     >
                       <Check :size="12" />
                       <span>保存纪要</span>
@@ -2554,6 +2351,13 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               </div>
 
               <div v-if="editingNotes" class="meeting-notes-editor-wrap">
+                <div v-if="notesConflict" class="meeting-transcript-conflict" role="alert">
+                  <strong>会议纪要已变化，本地草稿已保留。</strong>
+                  <details>
+                    <summary>查看最新纪要</summary>
+                    <pre>{{ getMeetingBaselineNotesText(currentMeeting) || '（暂无内容）' }}</pre>
+                  </details>
+                </div>
                 <div
                   v-if="hasRestoredNotesDraft"
                   class="meeting-notes-draft-banner"
@@ -2594,159 +2398,25 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             </div>
             </div>
 
-            <section
-              id="meeting-panel-chapters"
+            <MeetingChaptersPanel
+              ref="chaptersPanelRef"
               v-show="activeMeetingDetailTab === 'chapters'"
-              class="section-block meeting-chapters-panel"
+              :meeting="currentMeeting"
+            />
+
+            <div
+              id="meeting-panel-notes"
+              v-show="activeMeetingDetailTab === 'notes'"
               role="tabpanel"
-              aria-labelledby="meeting-tab-chapters"
+              aria-labelledby="meeting-tab-notes"
             >
-              <div class="section-block-title meeting-chapters-head">
-                <div class="meeting-chapters-heading">
-                  <span>📑 章节重点</span>
-                  <span class="pill slate tabular">共 {{ currentChapters.length }} 个章节重点</span>
-                </div>
-                <button
-                  v-if="!chapterFormOpen"
-                  type="button"
-                  class="btn-primary meeting-mini-btn"
-                  @click="startAddChapter"
-                >
-                  <Plus :size="12" />
-                  <span>新增章节重点</span>
-                </button>
-              </div>
-
-              <form
-                v-if="chapterFormOpen"
-                class="meeting-chapter-form"
-                @submit.prevent="saveChapterDraft"
-              >
-                <div v-if="hasRestoredChapterDraft" class="meeting-notes-draft-banner">
-                  <span>已恢复上次未保存的章节草稿</span>
-                  <button
-                    type="button"
-                    class="text-btn meeting-notes-discard-btn"
-                    @click="discardChapterDraft"
-                  >
-                    放弃草稿
-                  </button>
-                </div>
-                <div class="form-grid-2">
-                  <div class="field-group">
-                    <label class="field-label" for="meeting-chapter-title">章节标题 *</label>
-                    <input
-                      id="meeting-chapter-title"
-                      v-model="chapterTitleDraft"
-                      type="text"
-                      class="field-input"
-                      aria-label="章节标题"
-                      placeholder="例如：外部比价服务商报价与命中率评估"
-                      required
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="meeting-chapter-timestamp">时间段 / 议题标签（可选）</label>
-                    <input
-                      id="meeting-chapter-timestamp"
-                      v-model="chapterTimestampDraft"
-                      type="text"
-                      class="field-input mono"
-                      aria-label="时间段 / 议题标签（可选）"
-                      placeholder="例如：00:05 - 22:00 或 议题一"
-                    />
-                  </div>
-                </div>
-                <div class="field-group">
-                  <label class="field-label" for="meeting-chapter-summary">章节重点内容（支持 @人员）</label>
-                  <MentionEditor
-                    id="meeting-chapter-summary"
-                    v-model="chapterSummaryDraft"
-                    rows="3"
-                    class="field-textarea meeting-chapter-textarea"
-                    aria-label="章节重点内容"
-                    placeholder="总结本章节讲了什么内容、关键结论与分工，支持输入 @姓名..."
-                  />
-                </div>
-                <div class="meeting-form-actions">
-                  <button type="button" class="btn-ghost meeting-mini-btn" @click="cancelChapterForm">取消</button>
-                  <button type="submit" class="btn-primary meeting-mini-btn" :disabled="!chapterTitleDraft.trim()">
-                    <Check :size="12" />
-                    <span>保存章节</span>
-                  </button>
-                </div>
-              </form>
-
-              <div v-if="currentChapters.length > 0" class="meeting-chapters-list">
-                <article
-                  v-for="(chapter, idx) in currentChapters"
-                  :key="chapter.id"
-                  class="meeting-chapter-card"
-                >
-                  <div class="meeting-chapter-head">
-                    <div class="meeting-chapter-title-row">
-                      <span class="meeting-chapter-index mono tabular">{{ String(idx + 1).padStart(2, '0') }}</span>
-                      <span v-if="chapter.timestamp" class="pill slate mono tabular meeting-chapter-time">
-                        {{ chapter.timestamp }}
-                      </span>
-                      <strong class="meeting-chapter-title">
-                        <MentionText :text="chapter.title" />
-                      </strong>
-                    </div>
-                    <div class="meeting-chapter-actions">
-                      <template v-if="currentChapters.length > 1">
-                        <button
-                          type="button"
-                          class="btn-ghost meeting-mini-btn"
-                          :disabled="idx === 0"
-                          title="上移章节"
-                          @click="moveChapter(idx, -1)"
-                        >
-                          上移
-                        </button>
-                        <button
-                          type="button"
-                          class="btn-ghost meeting-mini-btn"
-                          :disabled="idx === currentChapters.length - 1"
-                          title="下移章节"
-                          @click="moveChapter(idx, 1)"
-                        >
-                          下移
-                        </button>
-                      </template>
-                      <button
-                        type="button"
-                        class="btn-secondary meeting-mini-btn"
-                        @click="startEditChapter(chapter)"
-                      >
-                        <Pencil :size="11" />
-                        <span>编辑</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-ghost meeting-mini-btn meeting-delete-btn"
-                        @click="deleteChapter(chapter.id)"
-                      >
-                        <Trash2 :size="11" />
-                        <span>删除</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div v-if="chapter.summary" class="meeting-chapter-summary">
-                    <MentionText :text="chapter.summary" />
-                  </div>
-                  <div v-else class="meeting-muted-text">（暂无章节要点说明）</div>
-                </article>
-              </div>
-              <div v-else-if="!chapterFormOpen" class="meeting-chapters-empty">
-                <strong>暂无章节重点</strong>
-                <p>将会议按时间段或议题拆分为结构化章节，总结每一章节讲了什么内容，并支持 @人员 协同追踪。</p>
-                <button type="button" class="btn-primary meeting-mini-btn" @click="startAddChapter">
-                  <Plus :size="12" />
-                  <span>新增章节重点</span>
-                </button>
-              </div>
-            </section>
+              <NotesView
+                v-if="activeMeetingDetailTab === 'notes'"
+                :key="`${store.activeWorkspaceNamespace}::${currentMeeting.id}`"
+                :meeting-id="currentMeeting.id"
+                embedded
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -3636,137 +3306,5 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
-}
-
-.meeting-chapters-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.meeting-chapters-head {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 0;
-}
-
-.meeting-chapters-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meeting-chapter-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border-hairline);
-}
-
-.meeting-chapter-textarea {
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.meeting-chapters-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.meeting-chapter-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  border: 1px solid var(--border-hairline);
-}
-
-.meeting-chapter-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meeting-chapter-title-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  min-width: 0;
-  flex: 1;
-}
-
-.meeting-chapter-index {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--radius-xs, 4px);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.meeting-chapter-time {
-  font-size: 11px;
-}
-
-.meeting-chapter-title {
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--text-primary);
-  line-height: 1.4;
-}
-
-.meeting-chapter-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.meeting-chapter-summary {
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding-left: 31px;
-}
-
-.meeting-chapters-empty {
-  padding: 24px 16px;
-  border: 1px dashed var(--border-hairline);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  text-align: center;
-  font-size: 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-.meeting-chapters-empty strong {
-  color: var(--text-secondary);
-}
-
-.meeting-chapters-empty p {
-  margin: 0;
-  line-height: 1.5;
-  max-width: 440px;
 }
 </style>

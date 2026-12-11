@@ -17,6 +17,15 @@ interface CachedDraftEntry {
 
 const desktopDraftCache = new Map<string, CachedDraftEntry>();
 const locallyTouchedDraftKeys = new Set<string>();
+interface DeferredDraftSave {
+  payload: unknown;
+  updatedAtMs: number;
+  resolve: (saved: boolean) => void;
+  localWritePending?: boolean;
+}
+const deferredDraftSaves = new Map<string, DeferredDraftSave>();
+const draftSavesInFlight = new Set<Promise<boolean>>();
+let deferredDraftTimer: ReturnType<typeof setTimeout> | null = null;
 interface DraftDiskBarrier { run(): Promise<boolean> }
 const draftDiskBarriers = new Map<string, DraftDiskBarrier>();
 let desktopDraftsHydrated = false;
@@ -117,11 +126,12 @@ function safeReadLocalDraftEntry(scopedKey: string): CachedDraftEntry | null {
   }
 }
 
-function safeWriteLocalDraftEnvelope(scopedKey: string, envelope: DraftEnvelope): void {
+function safeWriteLocalDraftEnvelope(scopedKey: string, envelope: DraftEnvelope): boolean {
   const fullKey = `${DRAFT_PREFIX}${scopedKey}`;
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(fullKey, JSON.stringify(envelope));
+      return true;
     }
   } catch {
     if (envelope.deleted) {
@@ -129,12 +139,14 @@ function safeWriteLocalDraftEnvelope(scopedKey: string, envelope: DraftEnvelope)
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem(fullKey);
           localStorage.setItem(fullKey, JSON.stringify(envelope));
+          return true;
         }
       } catch {
         // Best-effort local tombstone fallback when localStorage throws QuotaExceededError / SecurityError
       }
     }
   }
+  return false;
 }
 
 function dispatchDesktopDraftSave(scopedKey: string, payload: unknown, updatedAtMs: number): Promise<boolean> {
@@ -300,6 +312,13 @@ export function isDesktopDraftsHydrated(): boolean {
 }
 
 export function resetDraftCacheForTests(): void {
+  if (draftSavesInFlight.size) {
+    throw new Error('Draft writes are still in flight; await flushPendingFormDraftSaves() before resetting');
+  }
+  if (deferredDraftTimer) clearTimeout(deferredDraftTimer);
+  deferredDraftTimer = null;
+  for (const save of deferredDraftSaves.values()) save.resolve(false);
+  deferredDraftSaves.clear();
   desktopDraftCache.clear();
   locallyTouchedDraftKeys.clear();
   draftDiskBarriers.clear();
@@ -345,7 +364,7 @@ export function loadFormDraft<T>(draftKey: string): T | null {
   return null;
 }
 
-function stageScopedDraft<T>(scopedKey: string, payload: T): { payload: T; versionMs: number } {
+function stageScopedDraft<T>(scopedKey: string, payload: T): { payload: T; versionMs: number; localSaved: boolean } {
   const versionMs = nextDraftVersionMs();
   const clonedPayload = cloneDraftPayload(payload);
   const envelope: DraftEnvelope = {
@@ -360,8 +379,8 @@ function stageScopedDraft<T>(scopedKey: string, payload: T): { payload: T; versi
     deleted: false,
     payload: clonedPayload,
   });
-  safeWriteLocalDraftEnvelope(scopedKey, envelope);
-  return { payload: clonedPayload, versionMs };
+  const localSaved = safeWriteLocalDraftEnvelope(scopedKey, envelope);
+  return { payload: clonedPayload, versionMs, localSaved };
 }
 
 function writeScopedDraft<T>(scopedKey: string, payload: T): Promise<boolean> {
@@ -374,7 +393,109 @@ export function saveFormDraft<T>(draftKey: string, payload: T): void {
   void writeScopedDraft(toScopedDraftKey(draftKey), payload);
 }
 
-function stageDraftTombstone(scopedKey: string, versionMs: number): void {
+/** Like saveFormDraft, but lets an editor warn when its durable copy failed. */
+export function saveFormDraftWithStatus<T>(draftKey: string, payload: T): Promise<boolean> {
+  const scopedKey = toScopedDraftKey(draftKey);
+  if (!scopedKey) return Promise.resolve(false);
+  const staged = stageScopedDraft(scopedKey, payload);
+  return typeof window !== 'undefined' && window.desktop?.saveDraftFile
+    ? safeSaveDesktopDraft(scopedKey, staged.payload, staged.versionMs)
+    : Promise.resolve(staged.localSaved);
+}
+
+/** Stage each edit locally, but coalesce desktop disk writes while typing. */
+export function scheduleFormDraftWithStatus<T>(draftKey: string, payload: T): Promise<boolean> {
+  const scopedKey = toScopedDraftKey(draftKey);
+  if (!scopedKey) return Promise.resolve(false);
+  const staged = stageScopedDraft(scopedKey, payload);
+  if (typeof window === 'undefined' || !window.desktop?.saveDraftFile) return Promise.resolve(staged.localSaved);
+  deferredDraftSaves.get(scopedKey)?.resolve(false);
+  const result = new Promise<boolean>((resolve) => {
+    deferredDraftSaves.set(scopedKey, { payload: staged.payload, updatedAtMs: staged.versionMs, resolve });
+  });
+  if (deferredDraftTimer) clearTimeout(deferredDraftTimer);
+  if (staged.localSaved) {
+    deferredDraftTimer = setTimeout(() => { void flushPendingFormDraftSaves(); }, 350);
+  } else {
+    // With no local copy, send the disk write immediately.
+    void flushPendingFormDraftSaves();
+  }
+  return result;
+}
+
+/**
+ * Coalesce very large text edits before serializing them. The latest text is
+ * immediately visible to this workspace's in-memory draft cache; the normal
+ * draft flush barrier writes it locally and to disk after a short idle period
+ * or before a workspace transition. Callers must also flush on editor exit.
+ */
+export function scheduleTextFormDraftWithStatus(
+  draftKey: string,
+  payload: { text: string; baseline?: string }
+): Promise<boolean> {
+  const scopedKey = toScopedDraftKey(draftKey);
+  if (!scopedKey) return Promise.resolve(false);
+  const versionMs = nextDraftVersionMs();
+  const snapshot = { ...payload };
+  locallyTouchedDraftKeys.add(scopedKey);
+  desktopDraftCache.set(scopedKey, { updatedAtMs: versionMs, deleted: false, payload: snapshot });
+  deferredDraftSaves.get(scopedKey)?.resolve(false);
+  const result = new Promise<boolean>((resolve) => {
+    deferredDraftSaves.set(scopedKey, { payload: snapshot, updatedAtMs: versionMs, resolve, localWritePending: true });
+  });
+  if (deferredDraftTimer) clearTimeout(deferredDraftTimer);
+  deferredDraftTimer = setTimeout(() => { void flushPendingFormDraftSaves(); }, 200);
+  return result;
+}
+
+/** Drain pending and in-flight drafts before a workspace transition or restart. */
+export async function flushPendingFormDraftSaves(): Promise<boolean> {
+  if (deferredDraftTimer) clearTimeout(deferredDraftTimer);
+  deferredDraftTimer = null;
+  while (deferredDraftSaves.size || draftSavesInFlight.size) {
+    const batch = [...deferredDraftSaves];
+    deferredDraftSaves.clear();
+    for (const [key, save] of batch) {
+      const latestBeforeWrite = desktopDraftCache.get(key);
+      const stillCurrent = Boolean(latestBeforeWrite && latestBeforeWrite.updatedAtMs === save.updatedAtMs && !latestBeforeWrite.deleted);
+      // Do this synchronously before the first await, so a pagehide/close
+      // handler leaves a recoverable local copy even if IPC cannot finish.
+      const localSaved = save.localWritePending && stillCurrent
+        ? safeWriteLocalDraftEnvelope(key, {
+            __pmbookDraftEnvelope: 1,
+            updatedAtMs: save.updatedAtMs,
+            deleted: false,
+            payload: save.payload,
+          })
+        : false;
+      const operation = Promise.resolve().then(() =>
+        !stillCurrent ? false : typeof window !== 'undefined' && window.desktop?.saveDraftFile
+          ? safeSaveDesktopDraft(key, save.payload, save.updatedAtMs)
+          : localSaved
+      ).catch(() => false).then((saved) => {
+        const latest = desktopDraftCache.get(key);
+        const superseded = !latest || latest.updatedAtMs !== save.updatedAtMs || latest.deleted;
+        if (!saved && !superseded && !deferredDraftSaves.has(key)) {
+          // Keep a failed latest version available for the next explicit retry.
+          deferredDraftSaves.set(key, { ...save, resolve: () => {} });
+        }
+        const accepted = saved || Boolean(superseded);
+        // A superseded write is harmless for the drain, but was not persisted.
+        save.resolve(saved);
+        return accepted;
+      });
+      draftSavesInFlight.add(operation);
+      void operation.then(() => draftSavesInFlight.delete(operation));
+    }
+    if (!(await Promise.all([...draftSavesInFlight])).every(Boolean)) return false;
+  }
+  return true;
+}
+
+function stageDraftTombstone(scopedKey: string, versionMs: number, persistLocal = true): void {
+  // A deferred save must not resurrect a cleared or remapped draft.
+  deferredDraftSaves.get(scopedKey)?.resolve(false);
+  deferredDraftSaves.delete(scopedKey);
   const tombstoneEnvelope: DraftEnvelope = {
     __pmbookDraftEnvelope: 1,
     updatedAtMs: versionMs,
@@ -387,7 +508,7 @@ function stageDraftTombstone(scopedKey: string, versionMs: number): void {
     deleted: true,
     payload: null,
   });
-  safeWriteLocalDraftEnvelope(scopedKey, tombstoneEnvelope);
+  if (persistLocal) safeWriteLocalDraftEnvelope(scopedKey, tombstoneEnvelope);
 }
 
 function writeDraftTombstone(scopedKey: string, versionMs: number): Promise<boolean> {
@@ -411,7 +532,7 @@ export function clearFormDraft(draftKey: string): void {
 
 export interface ItemDraftRecovery {
   id: string;
-  kind: 'progress' | 'recurring' | 'meeting-notes' | 'meeting-transcript' | 'meeting-metadata' | 'recovery';
+  kind: 'progress' | 'recurring' | 'assignment' | 'fields' | 'meeting-notes' | 'meeting-transcript' | 'meeting-metadata' | 'note-content' | 'recovery';
   originalItemId: string;
   payload: unknown;
 }
@@ -483,12 +604,14 @@ function remapEntityFormDrafts(remaps: Record<string, string> | undefined, optio
   };
   for (const move of moves.filter((entry) => entry.prefix !== options.recoveryPrefix)) {
     const kind = options.kinds[move.prefix];
+    const recoverPayload = (payload: unknown): unknown => move.prefix.startsWith('item-field:')
+      ? { field: move.prefix.slice('item-field:'.length, -1), draft: payload } : payload;
     if (destinations.has(move.target)) {
-      archive(move.to, kind, move.from, move.payload);
+      archive(move.to, kind, move.from, recoverPayload(move.payload));
       continue;
     }
     const prior = sourceKeys.has(move.target) ? null : snapshot(move.target);
-    if (prior) archive(move.to, kind, move.to, prior.payload);
+    if (prior) archive(move.to, kind, move.to, recoverPayload(prior.payload));
     let payload = move.payload;
     if (move.prefix === 'item-progress:' && options.fileRemaps && payload && typeof payload === 'object') {
       const progress = payload as Record<string, unknown>;
@@ -528,9 +651,20 @@ function remapEntityFormDrafts(remaps: Record<string, string> | undefined, optio
     const scopedKey = scoped(key);
     const previous = draftDiskBarriers.get(scopedKey);
     const versionMs = nextDraftVersionMs();
-    stageDraftTombstone(scopedKey, versionMs);
+    // Keep the source local copy recoverable across a restart until all
+    // destinations and their conflict backups have been written to disk.
+    stageDraftTombstone(scopedKey, versionMs, false);
     const pending = createDraftDiskBarrier([...recoveryWrites, ...destinationWrites, ...(previous ? [previous] : [])],
-      () => dispatchDesktopDraftClear(scopedKey, versionMs));
+      async () => {
+        const cleared = await dispatchDesktopDraftClear(scopedKey, versionMs);
+        const latest = desktopDraftCache.get(scopedKey);
+        if (cleared && latest?.deleted && latest.updatedAtMs === versionMs) {
+          safeWriteLocalDraftEnvelope(scopedKey, {
+            __pmbookDraftEnvelope: 1, updatedAtMs: versionMs, deleted: true, payload: null,
+          });
+        }
+        return cleared;
+      });
     setDraftDiskBarrier(scopedKey, pending);
     tombstones.push(pending);
   }
@@ -543,7 +677,12 @@ export function remapItemFormDrafts(remaps: Record<string, string> | undefined, 
   diskPersisted: Promise<boolean>;
 } {
   return remapEntityFormDrafts(remaps, {
-    kinds: { 'item-progress:': 'progress', 'item-recurring-editor:': 'recurring' },
+    kinds: {
+      'item-progress:': 'progress', 'item-recurring-editor:': 'recurring', 'item-assignment:': 'assignment',
+      ...Object.fromEntries(['title', 'summary', 'plannedAt', 'nextFollowUpAt', 'devStage', 'raisedPrecision', 'raisedAt',
+        'startDate', 'endDate', 'waitingOn', 'nextAction', 'reviewAt', 'estimatedHours', 'dueDate', 'riskNote']
+        .map((field) => [`item-field:${field}:`, 'fields' as const])),
+    },
     recoveryPrefix: 'item-draft-recovery:',
     fileRemaps,
   });
@@ -557,6 +696,17 @@ export function remapMeetingFormDrafts(remaps: Record<string, string> | undefine
   return remapEntityFormDrafts(remaps, {
     kinds: { 'meeting-notes:': 'meeting-notes', 'meeting-transcript:': 'meeting-transcript', 'meeting-metadata:': 'meeting-metadata' },
     recoveryPrefix: 'meeting-draft-recovery:',
+  });
+}
+
+/** Move a free note's unsaved editor content when its ID changes. */
+export function remapNoteFormDrafts(remaps: Record<string, string> | undefined): {
+  conflicts: number;
+  diskPersisted: Promise<boolean>;
+} {
+  return remapEntityFormDrafts(remaps, {
+    kinds: { 'note-content:': 'note-content' },
+    recoveryPrefix: 'note-draft-recovery:',
   });
 }
 
