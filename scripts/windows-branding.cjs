@@ -10,11 +10,12 @@ const { NtExecutable, NtExecutableResource, Resource, Data } = require('resedit'
 const NAME = 'PM Book';
 const EXE_NAME = `${NAME}.exe`;
 const CACHE_REVISION = 1;
+const NODE_SEA_FUSE = Buffer.from('NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:0');
 
 const digest = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
-function readResources(binary) {
-  const executable = NtExecutable.from(binary);
+function readResources(binary, ignoreCert = false) {
+  const executable = NtExecutable.from(binary, ignoreCert ? { ignoreCert: true } : undefined);
   return { executable, resources: NtExecutableResource.from(executable) };
 }
 
@@ -36,8 +37,11 @@ function iconHashes(icons) {
   }).sort();
 }
 
-function assertBranded(binary, expectedHashes, version) {
-  const { resources } = readResources(binary);
+function assertBranded(binary, expectedHashes, version, branding = {}) {
+  const appName = branding.name || NAME;
+  const fileDescription = branding.description || appName;
+  const exeName = branding.exeName || `${appName}.exe`;
+  const { resources } = readResources(binary, Boolean(branding.ignoreCert));
   const infos = Resource.VersionInfo.fromEntries(resources.entries);
   const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
   if (!infos.length || !groups.length) throw new Error('品牌校验失败：Windows 可执行文件缺少版本信息或图标资源。');
@@ -46,8 +50,8 @@ function assertBranded(binary, expectedHashes, version) {
     if (!languages.length) throw new Error('品牌校验失败：Windows 版本信息缺少语言资源。');
     for (const language of languages) {
       const values = info.getStringValues(language);
-      if (values.FileDescription !== NAME || values.ProductName !== NAME ||
-          values.InternalName !== NAME || values.OriginalFilename !== EXE_NAME ||
+      if (values.FileDescription !== fileDescription || values.ProductName !== appName ||
+          values.InternalName !== appName || values.OriginalFilename !== exeName ||
           (version != null && (values.FileVersion !== String(version) || values.ProductVersion !== String(version)))) {
         throw new Error('品牌校验失败：Windows 可执行文件的名称或版本信息不匹配。');
       }
@@ -59,37 +63,66 @@ function assertBranded(binary, expectedHashes, version) {
       throw new Error('品牌校验失败：Windows 可执行文件的图标资源不匹配。');
     }
   }
+  if (branding.requireSeaBlob) {
+    const hasBlob = resources.entries.some((entry) => entry.type === 10 && entry.id === 'NODE_SEA_BLOB');
+    if (!hasBlob) throw new Error('Node SEA 校验失败：Windows 可执行文件缺少 NODE_SEA_BLOB 资源。');
+  }
 }
 
-/** Set the executable's Windows version strings and icon. Throws on failure. */
+function enableNodeSeaFuse(binary) {
+  const index = binary.indexOf(NODE_SEA_FUSE);
+  if (index < 0) throw new Error('未在 Node 可执行文件中找到 NODE_SEA_FUSE 标记。');
+  const updated = Buffer.from(binary);
+  updated[index + NODE_SEA_FUSE.length - 1] = 0x31;
+  return updated;
+}
+
+/** Set the executable's Windows version strings, icon, and optional Node SEA blob. Throws on failure. */
 function brandWindowsExecutable(exePath, options = {}) {
+  const appName = options.name || NAME;
+  const exeName = options.exeName || `${appName}.exe`;
+  const companyName = options.companyName || NAME;
+  const ignoreCert = Boolean(options.ignoreCert || options.seaBlob);
   const iconPath = options.iconPath || path.join(__dirname, '..', 'public', 'branding', 'app.ico');
   const parts = versionParts(options.version);
   const iconFile = Data.IconFile.from(fs.readFileSync(iconPath));
   if (!iconFile.icons.length) throw new Error(`Windows 图标没有可用图像: ${iconPath}`);
   const expectedHashes = iconHashes(iconFile.icons);
-  const { executable, resources } = readResources(fs.readFileSync(exePath));
+  let inputBinary = fs.readFileSync(exePath);
+  if (options.seaBlob) inputBinary = enableNodeSeaFuse(inputBinary);
+  const { executable, resources } = readResources(inputBinary, ignoreCert);
   const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
   const infos = Resource.VersionInfo.fromEntries(resources.entries);
-  if (!groups.length || !infos.length) throw new Error(`Electron 可执行文件缺少图标或版本资源: ${exePath}`);
+  if (!groups.length || !infos.length) throw new Error(`可执行文件缺少图标或版本资源: ${exePath}`);
+
+  if (options.seaBlob) {
+    const blob = Buffer.from(options.seaBlob);
+    resources.entries = resources.entries.filter((entry) => !(entry.type === 10 && entry.id === 'NODE_SEA_BLOB'));
+    resources.entries.push({
+      type: 10,
+      id: 'NODE_SEA_BLOB',
+      lang: 1033,
+      bin: blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength),
+    });
+  }
 
   for (const group of groups) {
     Resource.IconGroupEntry.replaceIconsForResource(resources.entries, group.id, group.lang, iconFile.icons.map((item) => item.data));
   }
   for (const info of infos) {
     const languages = info.getAllLanguagesForStringValues();
-    if (!languages.length) throw new Error(`Electron 版本信息缺少语言资源: ${exePath}`);
+    if (!languages.length) throw new Error(`可执行文件版本信息缺少语言资源: ${exePath}`);
     if (parts) {
       info.setFileVersion(...parts, languages[0].lang);
       info.setProductVersion(...parts, languages[0].lang);
     }
     for (const language of languages) {
       info.setStringValues(language, {
-        FileDescription: NAME,
-        ProductName: NAME,
-        InternalName: NAME,
-        OriginalFilename: EXE_NAME,
-        CompanyName: NAME,
+        FileDescription: options.description || appName,
+        ProductName: appName,
+        InternalName: appName,
+        OriginalFilename: exeName,
+        CompanyName: companyName,
         ...(parts ? { FileVersion: String(options.version), ProductVersion: String(options.version) } : {}),
       });
     }
@@ -97,14 +130,21 @@ function brandWindowsExecutable(exePath, options = {}) {
   }
   resources.outputResource(executable);
   const generated = Buffer.from(executable.generate());
-  assertBranded(generated, expectedHashes, options.version);
+  const verifyOptions = {
+    name: appName,
+    description: options.description || appName,
+    exeName,
+    ignoreCert,
+    requireSeaBlob: Boolean(options.seaBlob),
+  };
+  assertBranded(generated, expectedHashes, options.version, verifyOptions);
 
   // Only the staged copy is replaced; failure must never report a good build.
   const tempDir = fs.mkdtempSync(path.join(path.dirname(exePath), '.pmbook-pe-'));
   try {
-    const tempExe = path.join(tempDir, EXE_NAME);
+    const tempExe = path.join(tempDir, exeName);
     fs.writeFileSync(tempExe, generated, { mode: fs.statSync(exePath).mode });
-    assertBranded(fs.readFileSync(tempExe), expectedHashes, options.version);
+    assertBranded(fs.readFileSync(tempExe), expectedHashes, options.version, verifyOptions);
     fs.renameSync(tempExe, exePath);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

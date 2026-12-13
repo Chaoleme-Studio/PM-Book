@@ -1876,35 +1876,38 @@ export const usePmBookStore = defineStore('pmbook', () => {
     return true;
   }
 
-  async function clearToEmptyWorkspace(): Promise<void> {
+  async function resetCurrentWorkspaceTo(
+    buildTargetData: () => PersistedWorkspaceData,
+    opts: { label: string; toastText: string; tone?: 'warn' | 'success'; requireSampleMode?: boolean }
+  ): Promise<void> {
+    if (opts.requireSampleMode && !isSampleMode.value) {
+      pushToast('只能在示例隔离工作区重置示例数据', 'warn');
+      return;
+    }
     await runWorkspaceTransition(
-      '备份并清空工作区',
+      opts.label,
       async () => {
         const targetSample = isSampleMode.value;
-        const empty = createEmptyWorkspace();
+        if (opts.requireSampleMode && !targetSample) return;
+        const targetData = buildTargetData();
         if (window.desktop?.resetWorkspace) {
           try {
-            const resetFn = window.desktop.resetWorkspace as unknown as (opts: {
+            const resetFn = window.desktop.resetWorkspace as unknown as (args: {
               sampleMode: boolean;
               emptyWorkspace?: PersistedWorkspaceData;
             }) => Promise<{ ok?: boolean; error?: string } | boolean | void>;
-            const res = await resetFn({ sampleMode: targetSample, emptyWorkspace: empty });
+            const res = await resetFn({ sampleMode: targetSample, emptyWorkspace: targetData });
             if (res === false || (res && typeof res === 'object' && 'ok' in res && res.ok === false)) {
               const errMsg =
                 res && typeof res === 'object' && 'error' in res && typeof res.error === 'string' && res.error
                   ? res.error
-                  : '备份或清空数据库失败，已中止清空并保留原有数据';
+                  : '重置数据库失败，已保留原有数据';
               pushToast(errMsg, 'error');
               return;
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : '';
-            pushToast(
-              msg
-                ? `备份或清空数据库失败（${msg}），已中止清空并保留原有数据`
-                : '备份或清空数据库失败，已中止清空并保留原有数据',
-              'error'
-            );
+            pushToast(msg ? `重置数据库失败（${msg}），已保留原有数据` : '重置数据库失败，已保留原有数据', 'error');
             return;
           }
           pendingResave = false;
@@ -1913,12 +1916,12 @@ export const usePmBookStore = defineStore('pmbook', () => {
           inspector.value = null;
           selectedMeetingId.value = meetings.value[0]?.id ?? '';
           selectedContractId.value = contracts.value[0]?.id ?? '';
-          pushToast(targetSample ? '已重置示例工作区' : '已自动备份旧库并清空为纯净生产工作区', 'warn');
+          pushToast(opts.toastText, opts.tone ?? 'warn');
           return;
         }
 
         if (!previewWorkspaceStorage) {
-          pushToast('桌面数据库不可用，无法清空工作区', 'error');
+          pushToast('桌面数据库不可用，无法重置工作区', 'error');
           return;
         }
         workspaceReadBlocked.value = false;
@@ -1926,19 +1929,36 @@ export const usePmBookStore = defineStore('pmbook', () => {
         const nextUid = makeLocalWorkspaceUid();
         activeWorkspaceUid = nextUid;
         syncDraftNamespaceForActiveWorkspace(targetSample, nextUid, true);
-        applyWorkspaceData(empty);
+        applyWorkspaceData(targetData);
         activeWorkspaceNamespace.value = getActiveDraftNamespace();
         activeWorkspaceUid = nextUid;
         inspector.value = null;
-        selectedMeetingId.value = '';
-        selectedContractId.value = '';
+        selectedMeetingId.value = meetings.value[0]?.id ?? '';
+        selectedContractId.value = contracts.value[0]?.id ?? '';
         previewWorkspaceStorage.remove(targetSample);
         persist({ allowDuringTransition: true });
         await flushPendingPersistence();
-        pushToast(targetSample ? '已重置示例工作区' : '已自动备份旧库并清空为纯净生产工作区', 'warn');
+        pushToast(opts.toastText, opts.tone ?? 'warn');
       },
       undefined
     );
+  }
+
+  async function clearToEmptyWorkspace(): Promise<void> {
+    await resetCurrentWorkspaceTo(createEmptyWorkspace, {
+      label: '备份并清空工作区',
+      toastText: isSampleMode.value ? '已清空示例工作区' : '已自动备份旧库并清空为纯净生产工作区',
+      tone: 'warn',
+    });
+  }
+
+  async function resetSampleWorkspace(): Promise<void> {
+    await resetCurrentWorkspaceTo(createSeedWorkspace, {
+      label: '恢复默认示例数据',
+      toastText: '已将示例工作区重置为最新内置演示数据',
+      tone: 'success',
+      requireSampleMode: true,
+    });
   }
 
   const resetDemoData = clearToEmptyWorkspace;
@@ -8072,6 +8092,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     exitSampleWorkspace,
     supplementSampleTimeline,
     clearToEmptyWorkspace,
+    resetSampleWorkspace,
     loadSampleWorkspace,
     resetDemoData,
     exportBackup,

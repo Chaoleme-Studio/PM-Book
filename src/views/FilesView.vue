@@ -22,6 +22,7 @@ import {
 } from 'lucide-vue-next';
 import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import type {
   ActivityEntry,
   Contract,
@@ -724,8 +725,18 @@ function availableItemsToLinkForFile(file: LocalFileRef): WorkItem[] {
     });
 }
 
-function handleQuickLinkFileToItem(file: LocalFileRef, event: Event): void {
-  const targetId = (event.target as HTMLSelectElement).value;
+function availableItemOptionsForFile(file: LocalFileRef): SearchableSelectOption[] {
+  return availableItemsToLinkForFile(file).map((cand) => ({
+    value: cand.id,
+    label: `[${cand.type}] ${cand.id} · ${cand.title}`,
+    keywords: `${cand.id} ${cand.type} ${cand.status} ${cand.title}`,
+  }));
+}
+
+function handleQuickLinkFileToItem(file: LocalFileRef, target: Event | string): void {
+  const targetId = typeof target === 'string'
+    ? target
+    : (target.target as HTMLSelectElement | null)?.value ?? '';
   if (!targetId) return;
   store.toggleWorkItemFileLink(targetId, file.id);
   linkingFileId.value = null;
@@ -1641,22 +1652,28 @@ function handleNativeDrop(event: DragEvent): void {
                         <Link2 :size="11" />
                         <span>+ 关联事项</span>
                       </button>
-                      <select
-                        v-if="linkingFileId === f.id"
-                        class="mini-select mini-select-inline"
-                        aria-label="选择要关联的需求或任务"
-                        @change="handleQuickLinkFileToItem(f, $event)"
-                        @blur="linkingFileId = null"
-                      >
-                        <option value="">+ 选择需求/任务...</option>
-                        <option
-                          v-for="cand in availableItemsToLinkForFile(f)"
-                          :key="cand.id"
-                          :value="cand.id"
+                      <div v-if="linkingFileId === f.id" class="file-link-picker">
+                        <SearchableSelect
+                          action-mode
+                          class="file-link-select"
+                          trigger-class="mini-select mini-select-inline"
+                          aria-label="选择要关联的需求或任务"
+                          placeholder="+ 选择需求/任务..."
+                          search-placeholder="搜索需求/任务编号或标题..."
+                          :empty-option="{ value: '', label: '+ 选择需求/任务...' }"
+                          :options="availableItemOptionsForFile(f)"
+                          @change="handleQuickLinkFileToItem(f, $event)"
+                        />
+                        <button
+                          type="button"
+                          class="btn-ghost file-link-cancel"
+                          title="取消关联选择"
+                          aria-label="取消关联选择"
+                          @click="linkingFileId = null"
                         >
-                          [{{ cand.type }}] {{ cand.id }} · {{ cand.title }}
-                        </option>
-                      </select>
+                          <X :size="11" />
+                        </button>
+                      </div>
 
                       <button
                         v-if="getAttribution(f.id).isStaging"
@@ -2541,6 +2558,23 @@ function handleNativeDrop(event: DragEvent): void {
   height: 22px;
   font-size: 11px;
   max-width: 220px;
+}
+
+.file-link-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.file-link-select {
+  min-width: 170px;
+  max-width: 220px;
+}
+
+.file-link-cancel {
+  padding: 2px 4px;
 }
 
 .file-meta-cell {

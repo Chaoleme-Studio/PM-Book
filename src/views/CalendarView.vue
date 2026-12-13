@@ -4,6 +4,7 @@ import MentionText from '@/components/MentionText.vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
+import SearchableSelect, { type SearchableSelectGroup, type SearchableSelectOption } from '@/components/SearchableSelect';
 import { Bell, CalendarClock, ChevronLeft, ChevronRight, Flag, Mic, Trash2 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { formatLocalDate, parseLocalDate } from '@core/week';
@@ -99,6 +100,20 @@ const createSummary = ref('');
 const createParents = computed(() => store.workItems.filter((item) => item.type === '需求' && (!createProjectId.value || item.projectId === createProjectId.value || item.relatedProjectIds.includes(createProjectId.value))));
 const createModules = computed(() => store.contracts.filter((contract) => !createProjectId.value || contract.projectId === createProjectId.value).flatMap((contract) =>
   flattenHierarchyTree(contract.modules ?? [], (module) => module.name).map(({ node, depth }) => ({ id: node.id, label: `${contract.name} · ${'—'.repeat(depth)}${node.name}` }))));
+const createParentOptions = computed<SearchableSelectOption[]>(() =>
+  createParents.value.map((parent) => ({
+    value: parent.id,
+    label: `${parent.id} · ${parent.title}`,
+    keywords: `${parent.id} ${parent.title}`,
+  }))
+);
+const createModuleOptions = computed<SearchableSelectOption[]>(() =>
+  createModules.value.map((module) => ({
+    value: module.id,
+    label: module.label,
+    keywords: `${module.id} ${module.label}`,
+  }))
+);
 watch(createProjectId, () => {
   if (!createParents.value.some((item) => item.id === createParentId.value)) createParentId.value = '';
   if (!createModules.value.some((module) => module.id === createModuleId.value)) createModuleId.value = '';
@@ -817,6 +832,40 @@ watch(quickProjectId, () => {
 });
 
 const quickSelectableMeetings = computed(() => store.meetings.filter((meeting) => !quickProjectId.value || meeting.projectId === quickProjectId.value || (meeting.relatedProjectIds ?? []).includes(quickProjectId.value)));
+const quickTargetGroups = computed<SearchableSelectGroup[]>(() => {
+  const groups: SearchableSelectGroup[] = [];
+  if (quickActiveSelectableItems.value.length > 0) {
+    groups.push({
+      label: '需求、任务与周期任务',
+      options: quickActiveSelectableItems.value.map((w) => ({
+        value: w.id,
+        label: `${w.id} · ${w.recurrence ? '[周期任务] ' : ''}${w.title}`,
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  if (quickSelectableMeetings.value.length > 0) {
+    groups.push({
+      label: '会议',
+      options: quickSelectableMeetings.value.map((meeting) => ({
+        value: `meeting:${meeting.id}`,
+        label: `${meeting.date.slice(0, 10)} · ${meeting.title}${meeting.recurrence ? '（系列）' : ''}`,
+        keywords: `${meeting.id} ${meeting.date} ${meeting.title}`,
+      })),
+    });
+  }
+  if (quickClosedSelectableItems.value.length > 0) {
+    groups.push({
+      label: '已完成 / 已终止（可补录历史工时）',
+      options: quickClosedSelectableItems.value.map((w) => ({
+        value: w.id,
+        label: `${w.id} · [${w.status}] ${w.title}`,
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  return groups;
+});
 const quickTarget = computed({
   get: () => quickMeetingId.value ? `meeting:${quickMeetingId.value}` : quickItemId.value,
   set: (value: string) => {
@@ -1318,14 +1367,26 @@ function openYearDay(ymd: string): void {
             <option v-for="project in store.projects" :key="project.id" :value="project.id">{{ project.name }}</option>
           </select>
           <template v-if="createKind !== 'meeting'">
-            <select v-model="createParentId" class="mini-select cal-full-ctrl" aria-label="上级需求（可选）">
-              <option value="">无上级需求</option>
-              <option v-for="parent in createParents" :key="parent.id" :value="parent.id">{{ parent.id }} · {{ parent.title }}</option>
-            </select>
-            <select v-model="createModuleId" class="mini-select cal-full-ctrl" aria-label="合同功能模块（可选）">
-              <option value="">合同功能模块：不指定</option>
-              <option v-for="module in createModules" :key="module.id" :value="module.id">{{ module.label }}</option>
-            </select>
+            <SearchableSelect
+              v-model="createParentId"
+              class="cal-full-ctrl"
+              trigger-class="mini-select"
+              aria-label="上级需求（可选）"
+              placeholder="无上级需求"
+              search-placeholder="搜索上级需求..."
+              :empty-option="{ value: '', label: '无上级需求' }"
+              :options="createParentOptions"
+            />
+            <SearchableSelect
+              v-model="createModuleId"
+              class="cal-full-ctrl"
+              trigger-class="mini-select"
+              aria-label="合同功能模块（可选）"
+              placeholder="合同功能模块：不指定"
+              search-placeholder="搜索合同或功能模块..."
+              :empty-option="{ value: '', label: '合同功能模块：不指定' }"
+              :options="createModuleOptions"
+            />
             <MentionEditor v-model="createSummary" class="mini-input" :rows="2" aria-label="事项摘要（可选）" placeholder="摘要与背景说明（可选）" />
             <label class="cal-create-field"><span>排期结束</span> <input v-model="createEndDate" type="date" class="mini-input cal-create-date" :min="selectedDate" required /></label>
             <label class="cal-create-field"><span>截止日期（可选）</span> <input v-model="createDueDate" type="date" class="mini-input cal-create-date" /></label>
@@ -1367,25 +1428,16 @@ function openYearDay(ymd: string): void {
               aria-label="工时小时数"
             />
           </div>
-          <select v-model="quickTarget" class="mini-select cal-full-ctrl" aria-label="关联事项或会议">
-            <option value="">请选择需求、任务或会议</option>
-            <optgroup v-if="quickActiveSelectableItems.length > 0" label="需求、任务与周期任务">
-              <option v-for="w in quickActiveSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.recurrence ? '[周期任务] ' : '' }}{{ w.title }}
-              </option>
-            </optgroup>
-            <optgroup v-if="quickSelectableMeetings.length" label="会议">
-              <option v-for="meeting in quickSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
-            </optgroup>
-            <optgroup
-              v-if="quickClosedSelectableItems.length > 0"
-              label="已完成 / 已终止（可补录历史工时）"
-            >
-              <option v-for="w in quickClosedSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · [{{ w.status }}] {{ w.title }}
-              </option>
-            </optgroup>
-          </select>
+          <SearchableSelect
+            v-model="quickTarget"
+            class="cal-full-ctrl"
+            trigger-class="mini-select"
+            aria-label="关联事项或会议"
+            placeholder="请选择需求、任务或会议"
+            search-placeholder="搜索需求、任务或会议..."
+            :empty-option="{ value: '', label: '请选择需求、任务或会议' }"
+            :groups="quickTargetGroups"
+          />
           <RecurringOccurrenceInput v-if="quickRecurringItem" v-model="quickRecurringOccurrenceDate" :item="quickRecurringItem" :anchor-date="selectedDate" label="补录期次" />
           <div class="cal-quick-bottom-row">
             <div class="cal-quick-note-wrap">

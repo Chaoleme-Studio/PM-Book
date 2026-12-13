@@ -7,24 +7,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { brandMacApp } = require('./macos-branding.cjs');
+const {
+  readPackContext,
+  assertOwnedTarget,
+  swapStagedTarget,
+  writePosixLauncher,
+  writeElectronCliWindowsLaunchers,
+} = require('./pack-helpers.cjs');
 
 const root = path.resolve(__dirname, '..');
-const build = path.resolve(process.env.PMBOOK_BUILD_ROOT || path.join(root, 'build'));
-const releaseDir = path.resolve(process.env.PMBOOK_RELEASE_DIR || path.join(build, 'release'));
-const platform = process.platform;
-const arch = process.arch;
+const { build, releaseDir, platform, arch, metadata, version } = readPackContext(root);
 const packageName = `PM-Book-${platform}-${arch}`;
 const target = path.join(releaseDir, packageName);
 const markerName = '.pmbook-portable-package.json';
-const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const version = String(process.env.RELEASE_VERSION || metadata.version).trim().replace(/^v/, '');
-
-if (!['darwin', 'win32', 'linux'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
-  throw new Error(`不支持的打包平台或架构: ${platform}/${arch}`);
-}
-if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
-  throw new Error(`无效的应用版本: ${version}`);
-}
+const generatorId = 'pmbook-portable-pack';
 
 const runtime = path.join(root, 'node_modules', 'electron', 'dist');
 const dist = path.join(build, 'dist');
@@ -42,22 +38,10 @@ for (const required of [runtime, path.join(dist, 'index.html'), path.join(distEl
 if (platform === 'darwin' && !fs.existsSync(icon)) throw new Error(`缺少 macOS 图标: ${icon}`);
 
 fs.mkdirSync(releaseDir, { recursive: true });
-if (fs.existsSync(target)) {
-  // Never replace a directory we cannot identify as our own previous build.
-  if (fs.lstatSync(target).isSymbolicLink()) throw new Error(`拒绝覆盖符号链接: ${target}`);
-  const marker = path.join(target, markerName);
-  let generatedBy = '';
-  try {
-    generatedBy = JSON.parse(fs.readFileSync(marker, 'utf8')).generatedBy;
-  } catch {
-    // Missing or unreadable marker means this directory is not an owned PM Book portable build
-  }
-  if (generatedBy !== 'pmbook-portable-pack') throw new Error(`目录已存在且不是 PM Book 打包输出，拒绝覆盖: ${target}`);
-}
+assertOwnedTarget(target, markerName, generatorId);
 
 const temporary = fs.mkdtempSync(path.join(releaseDir, '.pmbook-pack-'));
 const staged = path.join(temporary, packageName);
-let oldTarget = '';
 
 try {
   fs.mkdirSync(staged);
@@ -126,15 +110,17 @@ try {
   // Reuse Electron's Node runtime so the CLI has the same built-in SQLite API
   // even when the user's system Node is absent or older.
   if (platform === 'win32') {
-    const launcher = '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%~dp0PM Book.exe" "%~dp0resources\\app\\scripts\\pmbook-cli.mjs" %*\r\nexit /b %errorlevel%\r\n';
-    fs.writeFileSync(path.join(staged, 'pmbook.cmd'), launcher);
+    writeElectronCliWindowsLaunchers(staged);
   } else {
     const bin = platform === 'darwin' ? 'PM Book.app/Contents/MacOS/PM Book' : 'pm-book';
     const script = platform === 'darwin' ? 'PM Book.app/Contents/Resources/app/scripts/pmbook-cli.mjs' : 'resources/app/scripts/pmbook-cli.mjs';
-    const launcher = `#!/bin/sh\nset -eu\nAPP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexport ELECTRON_RUN_AS_NODE=1\nexec "$APP_DIR/${bin}" "$APP_DIR/${script}" "$@"\n`;
-    const launcherPath = path.join(staged, 'pmbook');
-    fs.writeFileSync(launcherPath, launcher, { mode: 0o755 });
-    fs.chmodSync(launcherPath, 0o755);
+    writePosixLauncher(path.join(staged, 'pmbook'), [
+      '#!/bin/sh',
+      'set -eu',
+      'APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
+      'export ELECTRON_RUN_AS_NODE=1',
+      `exec "$APP_DIR/${bin}" "$APP_DIR/${script}" "$@"`,
+    ]);
   }
 
   if (platform === 'darwin') {
@@ -145,20 +131,11 @@ try {
   }
 
   fs.writeFileSync(path.join(staged, markerName), `${JSON.stringify({
-    generatedBy: 'pmbook-portable-pack', version, platform, arch,
+    generatedBy: generatorId, version, platform, arch,
     electronVersion: require('electron/package.json').version,
   }, null, 2)}\n`);
 
-  if (fs.existsSync(target)) {
-    oldTarget = path.join(temporary, 'previous-build');
-    fs.renameSync(target, oldTarget);
-  }
-  try {
-    fs.renameSync(staged, target);
-  } catch (error) {
-    if (oldTarget) fs.renameSync(oldTarget, target);
-    throw error;
-  }
+  swapStagedTarget(staged, target, temporary);
   console.log(`PM Book ${version} ${platform}/${arch} 便携包: ${target}`);
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });

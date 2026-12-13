@@ -151,8 +151,8 @@ test('frozen report snapshots preserve frozen project/person names and remap str
 
     // 1. Project rename syncs open tabs
     store.openInNewTab('items', 'P-001');
-    store.updateProject('P-001', { name: '人保二期改名版' });
-    assert.ok(store.tabs.some((t) => t.projectId === 'P-001' && t.label.startsWith('人保二期改名版 · ')));
+    store.updateProject('P-001', { name: '智慧城市二期改名版' });
+    assert.ok(store.tabs.some((t) => t.projectId === 'P-001' && t.label.startsWith('智慧城市二期改名版 · ')));
 
     // 2. Contract clause bidirectional link + canonical exact match
     assert.equal(store.addContractClause('CT-001', { no: '第9.1条', title: '新增验收条款' }), true);
@@ -176,14 +176,14 @@ test('frozen report snapshots preserve frozen project/person names and remap str
     store.addWorklog('P-001', 'WI-001', 2, '冻结前记录', store.currentDate, 'U-ME', true);
     store.freezeWeeklySnapshot('P-001', store.currentDate, { milestoneIds: ['MS-001'], riskIds: ['RSK-001'] });
     const snap = store.reportSnapshots[0];
-    assert.equal(snap.entries[0].projectName, '人保二期改名版');
+    assert.equal(snap.entries[0].projectName, '智慧城市二期改名版');
     assert.ok(snap.entries[0].personName);
     assert.ok(snap.referenceIds.projectIds.includes('P-001'));
     assert.ok(snap.referenceIds.itemIds.includes('WI-001'));
     assert.deepEqual(snap.referenceIds.milestoneIds, ['MS-001']);
 
-    store.updateProject('P-001', { name: '人保二期再次改名' });
-    assert.equal(store.reportSnapshots[0].entries[0].projectName, '人保二期改名版', 'frozen snapshot entry must keep historical projectName');
+    store.updateProject('P-001', { name: '智慧城市二期再次改名' });
+    assert.equal(store.reportSnapshots[0].entries[0].projectName, '智慧城市二期改名版', 'frozen snapshot entry must keep historical projectName');
 
     // 4b. Contract edit syncs contractRef.version & deleteContract clears contractRef; file<->item link stays bidirectional
     store.updateContract('CT-001', { version: 'V3.0' });

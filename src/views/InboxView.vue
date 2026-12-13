@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { Zap } from 'lucide-vue-next';
+import { Search, Zap } from 'lucide-vue-next';
 import MentionEditor from '@/components/MentionEditor.vue';
 import { usePmBookStore } from '@/stores/pmbook';
 import { splitMentionText } from '@/utils/mentions';
 import { extractMentionedPersonIds } from '@core/mentions';
-import { isActiveWorkItem, workItemStatusLabel } from '@/utils/workItemDisplay';
+import { workItemStatusLabel } from '@/utils/workItemDisplay';
 import type { CanonicalWorkItemType, SignalCapture, WorkItem } from '@/types/pmbook';
 
 interface RichSegment {
@@ -17,26 +17,25 @@ interface RichSegment {
 const store = usePmBookStore();
 const inlineInput = ref('');
 const mergingSignalId = ref<string | null>(null);
-const mergeTargetId = ref<string>('');
 const mergeSearch = ref<string>('');
 
-interface MergeCandidateGroups {
-  sameProject: WorkItem[];
-  otherProject: WorkItem[];
+interface MergeCandidateSection {
+  label: string;
+  items: WorkItem[];
 }
 
-function getMergeCandidateGroups(sig: SignalCapture): MergeCandidateGroups {
-  const q = mergeSearch.value.trim().toLowerCase();
+function getMergeCandidateSections(sig: SignalCapture): {
+  sections: MergeCandidateSection[];
+  totalCount: number;
+  truncatedCount: number;
+} {
+  const terms = mergeSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const eligible = store.workItems.filter((w) => {
     if (!w.recurrence && w.status === '已终止') return false;
-    if (!q) return true;
+    if (terms.length === 0) return true;
     const projName = store.getProject(w.projectId)?.name.toLowerCase() ?? '';
-    return (
-      w.id.toLowerCase().includes(q) ||
-      w.title.toLowerCase().includes(q) ||
-      workItemStatusLabel(w).toLowerCase().includes(q) ||
-      projName.includes(q)
-    );
+    const hay = `${w.id} ${w.title} ${w.type} ${workItemStatusLabel(w)} ${projName}`.toLowerCase();
+    return terms.every((t) => hay.includes(t));
   });
 
   const sameProject: WorkItem[] = [];
@@ -50,7 +49,21 @@ function getMergeCandidateGroups(sig: SignalCapture): MergeCandidateGroups {
     }
   }
 
-  return { sameProject, otherProject };
+  const totalCount = sameProject.length + otherProject.length;
+  const cap = 60;
+  let remaining = cap;
+  const sections: MergeCandidateSection[] = [];
+  if (sameProject.length > 0 && remaining > 0) {
+    const slice = sameProject.slice(0, remaining);
+    remaining -= slice.length;
+    sections.push({ label: '同项目需求与任务', items: slice });
+  }
+  if (otherProject.length > 0 && remaining > 0) {
+    const slice = otherProject.slice(0, remaining);
+    sections.push({ label: '其他项目需求与任务', items: slice });
+  }
+  const shownCount = sections.reduce((sum, s) => sum + s.items.length, 0);
+  return { sections, totalCount, truncatedCount: Math.max(0, totalCount - shownCount) };
 }
 
 function openMergePicker(sig: SignalCapture): void {
@@ -61,25 +74,16 @@ function openMergePicker(sig: SignalCapture): void {
   }
   mergingSignalId.value = sig.id;
   mergeSearch.value = '';
-  const firstSameActive = sig.projectId
-    ? store.workItems.find(
-        (w) =>
-          isActiveWorkItem(w, store.currentDate) &&
-          (w.projectId === sig.projectId || w.relatedProjectIds.includes(sig.projectId))
-      )
-    : undefined;
-  mergeTargetId.value = firstSameActive ? firstSameActive.id : '';
 }
 
 function cancelMerge(): void {
   mergingSignalId.value = null;
-  mergeTargetId.value = '';
   mergeSearch.value = '';
 }
 
-function confirmMerge(signalId: string): void {
-  if (!mergeTargetId.value) return;
-  const merged = store.appendSignalToExistingItem(signalId, mergeTargetId.value);
+function mergeSignalIntoItem(signalId: string, targetItemId: string): void {
+  if (!targetItemId) return;
+  const merged = store.appendSignalToExistingItem(signalId, targetItemId);
   if (merged) {
     cancelMerge();
   }
@@ -89,22 +93,12 @@ function promoteSignal(sig: SignalCapture, targetType: CanonicalWorkItemType): v
   store.convertSignalToWorkItem(sig.id, targetType);
 }
 
-function formatMergeOption(w: WorkItem): string {
-  const projName = store.getProject(w.projectId)?.name;
-  const projSuffix = projName ? ` · ${projName}` : '';
-  return `[${workItemStatusLabel(w)}] ${w.id} · ${w.title}${projSuffix}`;
-}
-
-watch(mergeSearch, () => {
-  if (!mergingSignalId.value || !mergeTargetId.value) return;
-  const sig = store.signals.find((s) => s.id === mergingSignalId.value);
-  if (!sig) return;
-  const groups = getMergeCandidateGroups(sig);
-  const allVisible = [...groups.sameProject, ...groups.otherProject];
-  if (!allVisible.some((w) => w.id === mergeTargetId.value)) {
-    mergeTargetId.value = '';
+watch(
+  () => store.activeWorkspaceNamespace,
+  () => {
+    cancelMerge();
   }
-});
+);
 
 function parseRichText(text: string): RichSegment[] {
   const segments: RichSegment[] = [];
@@ -233,87 +227,96 @@ function submitInlineSignal(): void {
               >
                 <div class="signal-merge-head">
                   <span class="signal-merge-title">
-                    选择要并入的目标需求/任务（将作为推进记录与来源原文追加）
+                    选择要并入的目标需求/任务（点击即可作为推进记录与来源原文追加）
                   </span>
-                  <input
-                    v-if="store.workItems.length >= 4"
-                    v-model="mergeSearch"
-                    type="text"
-                    class="mini-input signal-merge-search"
-                    placeholder="筛选编号 / 标题 / 项目..."
-                    aria-label="筛选目标需求与任务"
-                  />
-                </div>
-                <div class="signal-merge-controls">
-                  <select
-                    v-model="mergeTargetId"
-                    class="mini-select signal-merge-select"
-                    aria-label="选择目标需求与任务"
-                  >
-                    <option value="">-- 请选择要并入的目标需求或任务 --</option>
-                    <optgroup
-                      v-if="getMergeCandidateGroups(sig).sameProject.length > 0"
-                      label="同项目需求与任务"
-                    >
-                      <option
-                        v-for="w in getMergeCandidateGroups(sig).sameProject"
-                        :key="w.id"
-                        :value="w.id"
-                      >
-                        {{ formatMergeOption(w) }}
-                      </option>
-                    </optgroup>
-                    <optgroup
-                      v-if="getMergeCandidateGroups(sig).otherProject.length > 0"
-                      label="其他项目需求与任务"
-                    >
-                      <option
-                        v-for="w in getMergeCandidateGroups(sig).otherProject"
-                        :key="w.id"
-                        :value="w.id"
-                      >
-                        {{ formatMergeOption(w) }}
-                      </option>
-                    </optgroup>
-                  </select>
                   <button
                     type="button"
-                    class="btn-primary btn-merge-action"
-                    :disabled="!mergeTargetId"
-                    @click="confirmMerge(sig.id)"
-                  >
-                    确认并入
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-ghost btn-merge-action"
+                    class="btn-ghost btn-merge-close"
                     @click="cancelMerge"
                   >
-                    取消
+                    收起
                   </button>
+                </div>
+                <div class="signal-merge-bar">
+                  <Search :size="12" class="signal-merge-bar__icon" />
+                  <input
+                    v-model="mergeSearch"
+                    type="search"
+                    class="mini-input signal-merge-bar__search"
+                    placeholder="输入编号、标题、状态或项目筛选，点击下方事项即可并入..."
+                    aria-label="搜索目标需求与任务"
+                  />
+                  <span class="signal-merge-bar__count mono tabular">
+                    可选 {{ getMergeCandidateSections(sig).totalCount }} 项
+                  </span>
+                </div>
+                <div
+                  v-if="getMergeCandidateSections(sig).sections.length > 0"
+                  class="signal-merge-list"
+                >
+                  <template
+                    v-for="sec in getMergeCandidateSections(sig).sections"
+                    :key="sec.label"
+                  >
+                    <div class="signal-merge-list__group">{{ sec.label }}</div>
+                    <button
+                      v-for="w in sec.items"
+                      :key="w.id"
+                      type="button"
+                      class="signal-merge-list__row"
+                      @click="mergeSignalIntoItem(sig.id, w.id)"
+                    >
+                      <span
+                        class="pill pill-square signal-merge-list__type"
+                        :class="w.type === '需求' ? 'accent' : 'slate'"
+                      >
+                        {{ w.type }}
+                      </span>
+                      <span class="pill slate pill-square signal-merge-list__status">
+                        {{ workItemStatusLabel(w) }}
+                      </span>
+                      <span class="mono signal-merge-list__id">{{ w.id }}</span>
+                      <span class="signal-merge-list__title">{{ w.title }}</span>
+                      <span v-if="store.getProject(w.projectId)?.name" class="signal-merge-list__proj">
+                        {{ store.getProject(w.projectId)?.name }}
+                      </span>
+                      <span class="signal-merge-list__action">并入此项</span>
+                    </button>
+                  </template>
+                  <div
+                    v-if="getMergeCandidateSections(sig).truncatedCount > 0"
+                    class="signal-merge-list__hint"
+                  >
+                    还有 {{ getMergeCandidateSections(sig).truncatedCount }} 项未显示，请输入关键字缩小范围
+                  </div>
+                </div>
+                <div v-else class="signal-merge-list__empty">
+                  {{
+                    mergeSearch.trim()
+                      ? `没有匹配「${mergeSearch}」的活跃需求或任务`
+                      : '当前暂无可并入的活跃需求或任务'
+                  }}
                 </div>
               </div>
             </div>
 
-            <div class="signal-actions-col">
-              <div class="signal-promote-row">
-                <button
-                  type="button"
-                  class="btn-primary btn-signal-action"
-                  title="转为任务并入需求与任务台账（默认）"
-                  @click="promoteSignal(sig, '任务')"
-                >
-                  转为任务
-                </button>
-                <button
-                  type="button"
-                  class="btn-secondary btn-signal-action"
-                  title="转为需求并入需求与任务台账"
-                  @click="promoteSignal(sig, '需求')"
-                >
-                  转为需求
-                </button>
-              </div>
+            <div class="signal-actions-grid">
+              <button
+                type="button"
+                class="btn-primary btn-signal-action"
+                title="转为任务并入需求与任务台账（默认）"
+                @click="promoteSignal(sig, '任务')"
+              >
+                转为任务
+              </button>
+              <button
+                type="button"
+                class="btn-secondary btn-signal-action"
+                title="转为需求并入需求与任务台账"
+                @click="promoteSignal(sig, '需求')"
+              >
+                转为需求
+              </button>
               <button
                 type="button"
                 class="btn-secondary btn-signal-action"
@@ -322,11 +325,11 @@ function submitInlineSignal(): void {
                 :title="store.workItems.length === 0 ? '暂无已有需求或任务，请先「转为任务」或「转为需求」' : '选择已有需求或任务并入记录'"
                 @click="openMergePicker(sig)"
               >
-                {{ mergingSignalId === sig.id ? '收起选择' : '并入已有需求与任务' }}
+                {{ mergingSignalId === sig.id ? '收起选择' : '并入已有' }}
               </button>
               <button
                 type="button"
-                class="btn-ghost btn-signal-drop"
+                class="btn-ghost btn-signal-action btn-signal-drop"
                 @click="store.dropSignal(sig.id)"
               >
                 忽略归档
@@ -401,13 +404,12 @@ function submitInlineSignal(): void {
 
 .signal-merge-box {
   margin-top: 10px;
-  padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
+  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  overflow: hidden;
 }
 
 .signal-merge-head {
@@ -415,7 +417,9 @@ function submitInlineSignal(): void {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .signal-merge-title {
@@ -424,45 +428,140 @@ function submitInlineSignal(): void {
   color: var(--text-secondary);
 }
 
-.signal-merge-search {
-  width: 200px;
-  height: 26px;
-  font-size: 11.5px;
+.btn-merge-close {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
 }
 
-.signal-merge-controls {
+.signal-merge-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  padding: 6px 8px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
 }
 
-.signal-merge-select {
-  flex: 1 1 280px;
-  min-width: 240px;
+.signal-merge-bar__icon {
+  position: absolute;
+  left: 16px;
+  color: var(--text-muted);
+  pointer-events: none;
 }
 
-.btn-merge-action {
-  height: 28px;
+.signal-merge-bar__search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 27px;
+  padding-left: 26px;
   font-size: 11.5px;
 }
 
-.signal-actions-col {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.signal-merge-bar__count {
   flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
-.signal-promote-row {
+.signal-merge-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.signal-merge-list__group {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.signal-merge-list__row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.signal-merge-list__row:last-child {
+  border-bottom: none;
+}
+
+.signal-merge-list__row:hover {
+  background: var(--bg-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.signal-merge-list__type,
+.signal-merge-list__status {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0 5px;
+}
+
+.signal-merge-list__id {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.signal-merge-list__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signal-merge-list__proj {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.signal-merge-list__action {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.signal-merge-list__hint,
+.signal-merge-list__empty {
+  padding: 9px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.signal-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 88px);
+  gap: 6px;
+  flex-shrink: 0;
+  align-self: flex-start;
 }
 
 .btn-signal-action {
-  height: 26px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
   font-size: 11.5px;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 .is-active-merge {
@@ -471,8 +570,8 @@ function submitInlineSignal(): void {
 }
 
 .btn-signal-drop {
-  height: 24px;
-  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid var(--border-hairline);
 }
 
 .empty-inbox {

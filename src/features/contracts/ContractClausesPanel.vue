@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { Check, Pencil, Plus, Trash2 } from 'lucide-vue-next';
+import SearchableSelect, { type SearchableSelectGroup } from '@/components/SearchableSelect';
 import { usePmBookStore } from '@/stores/pmbook';
 import type { Contract, ContractClause, WorkItem } from '@/types/pmbook';
 
@@ -132,6 +133,33 @@ function formatClauseItemOption(item: WorkItem): string {
   const refSuffix = item.contractRef ? ` [已关联 ${item.contractRef.clause}]` : '';
   return `${item.id} · ${item.title}${refSuffix}`;
 }
+
+const unlinkedItemGroupsByClause = computed<SearchableSelectGroup[][]>(() =>
+  unlinkedItemsByClause.value.map((bucket) => {
+    const groups: SearchableSelectGroup[] = [];
+    if (bucket.projectItems.length > 0) {
+      groups.push({
+        label: '本项目事项',
+        options: bucket.projectItems.map((item) => ({
+          value: item.id,
+          label: formatClauseItemOption(item),
+          keywords: `${item.id} ${item.title} ${item.type} ${store.getProject(item.projectId)?.name ?? ''}`,
+        })),
+      });
+    }
+    if (bucket.otherItems.length > 0) {
+      groups.push({
+        label: bucket.projectItems.length > 0 ? '其他项目事项' : '全部可关联事项',
+        options: bucket.otherItems.map((item) => ({
+          value: item.id,
+          label: formatClauseItemOption(item),
+          keywords: `${item.id} ${item.title} ${item.type} ${store.getProject(item.projectId)?.name ?? ''}`,
+        })),
+      });
+    }
+    return groups;
+  })
+);
 
 function handleLinkClauseItem(clauseIdx: number, event: Event): void {
   const ct = currentContract.value;
@@ -325,43 +353,19 @@ function handleLinkClauseItem(clauseIdx: number, event: Event): void {
           </span>
         </div>
 
-        <!-- 1-Click Link Unlinked Work Item Select (No Cap, Project Items First) -->
+        <!-- 1-Click Link Unlinked Work Item Select -->
         <div class="clause-link-footer">
-          <select
-            class="mini-select clause-link-select"
+          <SearchableSelect
+            action-mode
+            class="clause-link-select"
+            trigger-class="mini-select clause-link-trigger"
+            :menu-min-width="460"
             aria-label="关联事项至该合同条款"
+            search-placeholder="输入编号或标题搜索事项..."
+            :empty-option="{ value: '', label: '+ 关联事项...' }"
+            :groups="unlinkedItemGroupsByClause[clIdx] ?? []"
             @change="handleLinkClauseItem(clIdx, $event)"
-          >
-            <option value="">+ 关联事项...</option>
-            <optgroup
-              v-if="(unlinkedItemsByClause[clIdx]?.projectItems.length ?? 0) > 0"
-              label="本项目事项"
-            >
-              <option
-                v-for="item in unlinkedItemsByClause[clIdx]?.projectItems ?? []"
-                :key="item.id"
-                :value="item.id"
-              >
-                {{ formatClauseItemOption(item) }}
-              </option>
-            </optgroup>
-            <optgroup
-              v-if="(unlinkedItemsByClause[clIdx]?.otherItems.length ?? 0) > 0"
-              :label="
-                (unlinkedItemsByClause[clIdx]?.projectItems.length ?? 0) > 0
-                  ? '其他项目事项'
-                  : '全部可关联事项'
-              "
-            >
-              <option
-                v-for="item in unlinkedItemsByClause[clIdx]?.otherItems ?? []"
-                :key="item.id"
-                :value="item.id"
-              >
-                {{ formatClauseItemOption(item) }}
-              </option>
-            </optgroup>
-          </select>
+          />
         </div>
       </div>
     </div>
@@ -446,6 +450,7 @@ function handleLinkClauseItem(clauseIdx: number, event: Event): void {
 
 .clause-card {
   margin: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -540,6 +545,9 @@ function handleLinkClauseItem(clauseIdx: number, event: Event): void {
 
 .clause-link-select {
   width: 100%;
+}
+
+.clause-link-trigger {
   height: 27px;
   font-size: 11.5px;
 }

@@ -33,6 +33,7 @@ import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, ty
 import { resolveMeetingWorklog } from '@core/meetingSchedule';
 import MeetingMinutesEditor from '@/features/reports/MeetingMinutesEditor.vue';
 import NoteAssociations from '@/features/reports/NoteAssociations.vue';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import { useLongContentDraft } from '@/features/reports/useLongContentDraft';
 import { pendingNoteMediaKey, pendingNoteMediaPastes, type PendingNoteMediaPaste } from '@/features/reports/noteMediaPaste';
 
@@ -659,8 +660,9 @@ function noteRecoverySource(entry: ItemDraftRecovery): string {
 }
 
 const {
-  pendingCanvasDraft, canvasBaselineHtml, canvasSaveInFlight, canvasSubmittedHtml,
-  canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds, queueLongCanvas, flushPendingCanvas,
+  pendingCanvasDraft, canvasBaselineHtml, canvasSaveInFlight,
+  canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds,
+  recordSelfSubmission, isSelfSubmission, queueLongCanvas, flushPendingCanvas,
 } = useLongContentDraft({
   store, reports: props.reports, activeNote, activeNoteId,
   isMeeting: () => Boolean(activeMeetingReport.value),
@@ -1052,7 +1054,7 @@ watch(
     const joinedTags = note.tags.join(', ');
     if (pendingCanvasDraft.value?.id === note.id && pendingCanvasDraft.value.namespace === getActiveDraftNamespace()) {
       if ((pendingCanvasDraft.value.baseline === null || safeHtml !== pendingCanvasDraft.value.baseline) &&
-          !(canvasSaveInFlight.value && safeHtml === canvasSubmittedHtml.value)) {
+          !isSelfSubmission(note.id, getActiveDraftNamespace(), safeHtml)) {
         externalConflict.value = true;
         lastSavedLabel.value = '检测到外部修改，草稿已保留';
       }
@@ -1180,6 +1182,13 @@ function handleSelectNote(noteId: string): void {
 const availableNotesToLink = computed(() => props.meetingId
   ? store.notes.filter((note) => !(note.linkedMeetingIds ?? []).includes(props.meetingId))
   : []);
+const availableNoteLinkOptions = computed<SearchableSelectOption[]>(() =>
+  availableNotesToLink.value.map((note) => ({
+    value: note.id,
+    label: note.title || '未命名笔记',
+    keywords: `${note.id} ${note.title || ''} ${note.projectId || ''}`,
+  }))
+);
 function linkExistingNote(): void {
   if (!props.meetingId || !noteToLink.value || store.workspaceReadBlocked || store.workspaceTransitionLabel ||
       getActiveDraftNamespace() !== store.activeWorkspaceNamespace) return;
@@ -1376,6 +1385,7 @@ function saveCanvasContent(): void {
   if (html.length < 8192) {
     const cleanHtml = sanitizeRichHtml(html);
     plainTextLength.value = htmlToPlainText(cleanHtml).length;
+    recordSelfSubmission(activeNote.value.id, getActiveDraftNamespace(), cleanHtml);
     if (props.reports) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
     else store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
   }
@@ -2137,10 +2147,16 @@ function handleSendToAi(): void {
             </button>
           </div>
           <div v-if="props.meetingId" class="notes-filter-row">
-            <select v-model="noteToLink" class="mini-select notes-project-filter" aria-label="选择关联已有笔记">
-              <option value="">选择已有笔记</option>
-              <option v-for="note in availableNotesToLink" :key="note.id" :value="note.id">{{ note.title || '未命名笔记' }}</option>
-            </select>
+            <SearchableSelect
+              v-model="noteToLink"
+              class="notes-project-filter"
+              trigger-class="mini-select"
+              aria-label="选择关联已有笔记"
+              placeholder="选择已有笔记"
+              search-placeholder="搜索已有笔记标题..."
+              :empty-option="{ value: '', label: '选择已有笔记' }"
+              :options="availableNoteLinkOptions"
+            />
             <button type="button" class="btn-secondary" :disabled="!noteToLink" @click="linkExistingNote">关联已有</button>
           </div>
           <select v-if="props.reports" v-model="reportKindFilter" class="mini-select" aria-label="按类型筛选报告">

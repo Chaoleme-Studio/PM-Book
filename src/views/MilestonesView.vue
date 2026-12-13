@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import { flattenHierarchyTree, resolveItemAttribution } from '@core/hierarchyRollup';
 import { parseLocalDate } from '@core/week';
 import type { Milestone, MilestoneStatus, WorkItem } from '@/types/pmbook';
@@ -103,6 +104,22 @@ function handleAddEditFile(): void {
 function removeEditFile(fileId: string): void {
   editFileIds.value = editFileIds.value.filter((id) => id !== fileId);
 }
+
+function modulesForContractOptions(contractId: string): SearchableSelectOption[] {
+  return modulesForContract(contractId).map((mod) => ({
+    value: mod.id,
+    label: mod.label,
+    keywords: `${mod.id} ${mod.label}`,
+  }));
+}
+
+const editUnlinkedFileOptions = computed<SearchableSelectOption[]>(() =>
+  getUnlinkedProjectFiles(editProjectId.value).map((f) => ({
+    value: f.id,
+    label: `${f.folder} / ${f.name}`,
+    keywords: `${f.id} ${f.folder} ${f.name}`,
+  }))
+);
 
 const scopedProj = computed(() => store.scopedProject);
 const today = computed(() => store.currentDate);
@@ -586,10 +603,17 @@ async function copyCliCommand(): Promise<void> {
           <option value="ALL">全部合同</option>
           <option v-for="contract in contractsForProject(selectedProjectFilter === 'ALL' ? '' : selectedProjectFilter)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
         </select>
-        <select v-if="viewMode === 'contract' && selectedContractFilter !== 'ALL'" v-model="selectedModuleFilter" class="mini-select" aria-label="按功能模块筛选">
-          <option value="ALL">全部功能模块</option>
-          <option v-for="module in modulesForContract(selectedContractFilter)" :key="module.id" :value="module.id">{{ module.label }}</option>
-        </select>
+        <SearchableSelect
+          v-if="viewMode === 'contract' && selectedContractFilter !== 'ALL'"
+          v-model="selectedModuleFilter"
+          class="ms-module-filter"
+          trigger-class="mini-select"
+          aria-label="按功能模块筛选"
+          placeholder="全部功能模块"
+          search-placeholder="搜索功能模块..."
+          :empty-option="{ value: 'ALL', label: '全部功能模块' }"
+          :options="modulesForContractOptions(selectedContractFilter)"
+        />
       </div>
     </div>
 
@@ -658,10 +682,17 @@ async function copyCliCommand(): Promise<void> {
             <option value="">项目级里程碑</option>
             <option v-for="contract in contractsForProject(newProjectId)" :key="contract.id" :value="contract.id">{{ contract.name }}</option>
           </select>
-          <select v-if="newContractId" v-model="newModuleId" class="mini-select ms-create-module" aria-label="关联功能模块（可选）">
-            <option value="">合同整体</option>
-            <option v-for="module in modulesForContract(newContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
-          </select>
+          <SearchableSelect
+            v-if="newContractId"
+            v-model="newModuleId"
+            class="ms-create-module"
+            trigger-class="mini-select"
+            aria-label="关联功能模块（可选）"
+            placeholder="合同整体"
+            search-placeholder="搜索功能模块..."
+            :empty-option="{ value: '', label: '合同整体' }"
+            :options="modulesForContractOptions(newContractId)"
+          />
 
           <input
             v-model="newPhase"
@@ -1004,10 +1035,16 @@ async function copyCliCommand(): Promise<void> {
                       </div>
                       <div v-if="editContractId" class="field-group">
                         <span class="field-label">关联功能模块</span>
-                        <select v-model="editModuleId" class="field-select" aria-label="修改关联功能模块">
-                          <option value="">合同整体</option>
-                          <option v-for="module in modulesForContract(editContractId)" :key="module.id" :value="module.id">{{ module.label }}</option>
-                        </select>
+                        <SearchableSelect
+                          v-model="editModuleId"
+                          class="searchable-select--full"
+                          trigger-class="field-select"
+                          aria-label="修改关联功能模块"
+                          placeholder="合同整体"
+                          search-placeholder="搜索功能模块..."
+                          :empty-option="{ value: '', label: '合同整体' }"
+                          :options="modulesForContractOptions(editContractId)"
+                        />
                       </div>
                     </div>
 
@@ -1092,18 +1129,19 @@ async function copyCliCommand(): Promise<void> {
                             ×
                           </button>
                         </span>
-                        <select
-                          v-if="getUnlinkedProjectFiles(editProjectId).length > 0"
+                        <SearchableSelect
+                          v-if="editUnlinkedFileOptions.length > 0"
                           v-model="editFileToAdd"
-                          class="mini-select edit-file-select"
+                          action-mode
+                          class="edit-file-select"
+                          trigger-class="mini-select edit-file-trigger"
                           aria-label="关联验收文件"
+                          :placeholder="`+ 关联验收文件 (${editUnlinkedFileOptions.length})...`"
+                          search-placeholder="搜索文件目录或文件名..."
+                          :empty-option="{ value: '', label: `+ 关联验收文件 (${editUnlinkedFileOptions.length})...` }"
+                          :options="editUnlinkedFileOptions"
                           @change="handleAddEditFile"
-                        >
-                          <option value="">+ 关联验收文件 ({{ getUnlinkedProjectFiles(editProjectId).length }})...</option>
-                          <option v-for="f in getUnlinkedProjectFiles(editProjectId)" :key="f.id" :value="f.id">
-                            {{ f.folder }} / {{ f.name }}
-                          </option>
-                        </select>
+                        />
                       </div>
                     </div>
                   </div>
@@ -1433,9 +1471,12 @@ async function copyCliCommand(): Promise<void> {
 }
 
 .edit-file-select {
+  max-width: 220px;
+}
+
+:deep(.edit-file-trigger) {
   height: 26px;
   font-size: 11px;
-  max-width: 220px;
 }
 
 .cell-id-col {

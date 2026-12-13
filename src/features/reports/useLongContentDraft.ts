@@ -34,10 +34,30 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
   const canvasBaselineHtml = ref<string | null>(null);
   const canvasSaveInFlight = ref(false);
   const canvasSubmittedHtml = ref<string | null>(null);
+  const selfSubmittedHtmls = new Map<string, Set<string>>();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let version = 0;
   let remapEpoch = 0;
   let inFlightNoteId = '';
+
+  function submissionKey(namespace: string, id: string): string {
+    return `${namespace}::${id}`;
+  }
+
+  function recordSelfSubmission(id: string, namespace: string, cleanHtml: string): void {
+    const key = submissionKey(namespace, id);
+    let set = selfSubmittedHtmls.get(key);
+    if (!set) {
+      set = new Set();
+      selfSubmittedHtmls.set(key, set);
+    }
+    set.add(cleanHtml);
+  }
+
+  function isSelfSubmission(id: string, namespace: string, cleanHtml: string): boolean {
+    if (canvasSaveInFlight.value && cleanHtml === canvasSubmittedHtml.value) return true;
+    return Boolean(selfSubmittedHtmls.get(submissionKey(namespace, id))?.has(cleanHtml));
+  }
 
   function canvasDraftKey(id: string, reports = options.reports): string {
     return `${reports ? 'report' : 'note'}-content:${id}`;
@@ -46,6 +66,7 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
   function resetPendingDraft(): void {
     pendingCanvasDraft.value = null;
     canvasBaselineHtml.value = null;
+    selfSubmittedHtmls.clear();
     version += 1;
   }
 
@@ -60,6 +81,21 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
     const draft = pendingCanvasDraft.value;
     const mapped = draft ? remaps[draft.id] : undefined;
     const movedInFlight = Boolean(inFlightNoteId && remaps[inFlightNoteId]);
+    for (const [oldId, newId] of Object.entries(remaps)) {
+      for (const key of Array.from(selfSubmittedHtmls.keys())) {
+        const suffix = `::${oldId}`;
+        if (!key.endsWith(suffix)) continue;
+        const namespace = key.slice(0, key.length - suffix.length);
+        const entries = selfSubmittedHtmls.get(key);
+        selfSubmittedHtmls.delete(key);
+        if (entries?.size) {
+          const targetKey = submissionKey(namespace, newId);
+          const targetSet = selfSubmittedHtmls.get(targetKey) ?? new Set<string>();
+          for (const entry of entries) targetSet.add(entry);
+          selfSubmittedHtmls.set(targetKey, targetSet);
+        }
+      }
+    }
     if (mapped && draft) pendingCanvasDraft.value = { ...draft, id: mapped, version: ++version };
     if (mapped || movedInFlight) remapEpoch += 1;
     if (movedInFlight) inFlightNoteId = remaps[inFlightNoteId]!;
@@ -108,6 +144,7 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
     const epoch = remapEpoch;
     inFlightNoteId = draft.reports ? '' : draft.id;
     canvasSubmittedHtml.value = cleanHtml;
+    recordSelfSubmission(draft.id, draft.namespace, cleanHtml);
     options.textLength.value = options.plainTextLength(cleanHtml);
     if (latest !== cleanHtml) {
       if (draft.reports) store.updateReport(draft.id, { contentHtml: cleanHtml });
@@ -131,7 +168,10 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
       }
       const savedDraft = loadFormDraft<{ text?: string }>(canvasDraftKey(draft.id, draft.reports));
       if (savedDraft?.text === draft.html) clearFormDraft(canvasDraftKey(draft.id, draft.reports));
-      if (currentDraft?.version === draft.version) pendingCanvasDraft.value = null;
+      if (currentDraft?.version === draft.version) {
+        pendingCanvasDraft.value = null;
+        selfSubmittedHtmls.delete(submissionKey(draft.namespace, draft.id));
+      }
       if (options.activeNoteId.value === draft.id) {
         canvasBaselineHtml.value = cleanHtml;
         options.status.value = `已保存 · ${options.displayTime(currentNote.updatedAt)}`;
@@ -152,6 +192,7 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
 
   return {
     pendingCanvasDraft, canvasBaselineHtml, canvasSaveInFlight, canvasSubmittedHtml,
-    canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds, queueLongCanvas, flushPendingCanvas,
+    canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds,
+    recordSelfSubmission, isSelfSubmission, queueLongCanvas, flushPendingCanvas,
   };
 }

@@ -10,10 +10,12 @@ import {
   Link2,
   Pencil,
   Plus,
+  Search,
   Trash2,
   Upload,
   X,
 } from 'lucide-vue-next';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import { usePmBookStore, type AmbiguousModuleDraftCandidate } from '@/stores/pmbook';
 import { workItemStatusLabel } from '@/utils/workItemDisplay';
 import MentionEditor from '@/components/MentionEditor.vue';
@@ -69,6 +71,9 @@ interface ModuleDraft {
 
 const collapsedModuleIds = ref<Set<string>>(new Set());
 const expandedLinkedModuleIds = ref<Set<string>>(new Set());
+const expandedDescModuleIds = ref<Set<string>>(new Set());
+const moduleSearchQuery = ref('');
+const drawerSearchByModule = ref<Record<string, string>>({});
 const addingModuleParentId = ref<string | null | undefined>(undefined);
 const newModCode = ref('');
 const newModName = ref('');
@@ -124,6 +129,8 @@ watch(
   () => {
     collapsedModuleIds.value = new Set();
     expandedLinkedModuleIds.value = new Set();
+    expandedDescModuleIds.value = new Set();
+    moduleSearchQuery.value = '';
     addingModuleParentId.value = undefined;
     creatingWorkItemForModuleId.value = null;
   }
@@ -149,7 +156,26 @@ const allFlattenedModules = computed(() => {
 
 const flattenedModules = computed(() => {
   const mods = currentContract.value.modules ?? [];
-  return flattenHierarchyTree(mods, (m) => m.name, collapsedModuleIds.value);
+  const terms = moduleSearchQuery.value
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (terms.length === 0) {
+    return flattenHierarchyTree(mods, (m) => m.name, collapsedModuleIds.value);
+  }
+  const byId = new Map(mods.map((m) => [m.id, m]));
+  const visibleIds = new Set<string>();
+  for (const mod of mods) {
+    const haystack = `${mod.code} ${mod.name} ${mod.description ?? ''}`.toLowerCase();
+    if (!terms.every((t) => haystack.includes(t))) continue;
+    let cursor: ContractModule | undefined = mod;
+    while (cursor && !visibleIds.has(cursor.id)) {
+      visibleIds.add(cursor.id);
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+    }
+  }
+  return allFlattenedModules.value.filter((row) => visibleIds.has(row.node.id));
 });
 
 const moduleScopeCounts = computed(() => {
@@ -304,6 +330,61 @@ function toggleLinkedItemsDrawer(moduleId: string): void {
   expandedLinkedModuleIds.value = next;
 }
 
+function toggleModuleDesc(moduleId: string): void {
+  const next = new Set(expandedDescModuleIds.value);
+  if (next.has(moduleId)) next.delete(moduleId);
+  else next.add(moduleId);
+  expandedDescModuleIds.value = next;
+}
+
+interface ParsedModuleDescription {
+  seq: string;
+  completion: string;
+  workload: string;
+  body: string;
+  collapsible: boolean;
+}
+
+/** Extracts leading metadata tags (seq, completion status, workload) from module descriptions. */
+function parseModuleDescription(description?: string): ParsedModuleDescription {
+  let rest = (description ?? '').trim();
+  let seq = '';
+  let completion = '';
+  let workload = '';
+
+  const seqMatch = /^\[序号\s+([^\]]+)\]\s*/.exec(rest);
+  if (seqMatch) {
+    seq = `#${seqMatch[1].trim()}`;
+    rest = rest.slice(seqMatch[0].length);
+  }
+  const doneMatch = /^\[完成情况:\s*([^\]]+)\]\s*/.exec(rest);
+  if (doneMatch) {
+    completion = doneMatch[1].trim();
+    rest = rest.slice(doneMatch[0].length);
+  }
+  const daysMatch = /^\[评估工作量:\s*([^\]]+)\]\s*/.exec(rest);
+  if (daysMatch) {
+    workload = daysMatch[1].trim();
+    rest = rest.slice(daysMatch[0].length);
+  }
+
+  return {
+    seq,
+    completion,
+    workload,
+    body: rest,
+    collapsible: rest.length > 72 || rest.includes('\n'),
+  };
+}
+
+const parsedDescByModuleId = computed<Map<string, ParsedModuleDescription>>(() => {
+  const map = new Map<string, ParsedModuleDescription>();
+  for (const mod of currentContract.value.modules ?? []) {
+    if (mod.description) map.set(mod.id, parseModuleDescription(mod.description));
+  }
+  return map;
+});
+
 function suggestNextModuleCode(parentId: string | null): string {
   const mods = currentContract.value.modules ?? [];
   const usedCodes = new Set(mods.map((m) => m.code.trim()).filter(Boolean));
@@ -385,6 +466,14 @@ const editModuleParentOptions = computed(() => {
   if (!editingId) return [];
   return allFlattenedModules.value.filter((row) => canSetParent(mods, editingId, row.node.id));
 });
+
+const editModuleParentSelectOptions = computed<SearchableSelectOption[]>(() =>
+  editModuleParentOptions.value.map((opt) => ({
+    value: opt.node.id,
+    label: `${opt.depth > 0 ? `${'-- '.repeat(opt.depth - 1)}└ ` : ''}${opt.node.code ? `${opt.node.code} ` : ''}${opt.node.name}`,
+    keywords: `${opt.node.code} ${opt.node.name} ${opt.node.description ?? ''}`,
+  }))
+);
 
 const isEditModuleDirty = computed<boolean>(() => {
   if (!editModuleModalOpen.value || !editModuleBaseline.value) return false;
@@ -537,15 +626,47 @@ function getLinkableItemsForModule(moduleId: string): {
   return { projectItems, otherItems };
 }
 
-function formatModuleItemOption(item: WorkItem): string {
-  const modSuffix = item.contractModuleId ? ' [已属其他模块]' : '';
-  return `${item.id} · [${item.type}] ${item.title}${modSuffix}`;
+function getFilteredLinkableItemsForModule(moduleId: string): {
+  sections: Array<{ label: string; items: WorkItem[] }>;
+  totalCount: number;
+  truncatedCount: number;
+} {
+  const { projectItems, otherItems } = getLinkableItemsForModule(moduleId);
+  const terms = (drawerSearchByModule.value[moduleId] ?? '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const matches = (item: WorkItem): boolean => {
+    if (terms.length === 0) return true;
+    const projName = store.getProject(item.projectId)?.name ?? '';
+    const hay = `${item.id} ${item.title} ${item.type} ${item.status} ${projName}`.toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  };
+  const filteredProj = projectItems.filter(matches);
+  const filteredOther = otherItems.filter(matches);
+  const totalCount = filteredProj.length + filteredOther.length;
+  const cap = 60;
+  let remaining = cap;
+  const sections: Array<{ label: string; items: WorkItem[] }> = [];
+  if (filteredProj.length > 0 && remaining > 0) {
+    const slice = filteredProj.slice(0, remaining);
+    remaining -= slice.length;
+    sections.push({ label: '本项目需求与任务', items: slice });
+  }
+  if (filteredOther.length > 0 && remaining > 0) {
+    const slice = filteredOther.slice(0, remaining);
+    sections.push({
+      label: filteredProj.length > 0 ? '其他项目事项' : '全部可关联事项',
+      items: slice,
+    });
+  }
+  const shownCount = sections.reduce((sum, sec) => sum + sec.items.length, 0);
+  return { sections, totalCount, truncatedCount: Math.max(0, totalCount - shownCount) };
 }
 
-function handleLinkExistingItemToModule(mod: ContractModule, event: Event): void {
+function linkExistingWorkItemToModule(mod: ContractModule, itemId: string): void {
   const ct = currentContract.value;
-  const select = event.target as HTMLSelectElement | null;
-  const itemId = select?.value ?? '';
   if (!itemId) return;
   store.updateWorkItem(itemId, {
     attributionMode: 'custom',
@@ -553,7 +674,6 @@ function handleLinkExistingItemToModule(mod: ContractModule, event: Event): void
     contractModuleId: mod.id,
   });
   store.pushToast(`已将事项 ${itemId} 关联至模块「${mod.name}」`, 'success');
-  if (select) select.value = '';
 }
 
 function unlinkWorkItemFromModule(item: WorkItem): void {
@@ -963,8 +1083,27 @@ function submitBatchImportModules(): void {
           </span>
         </div>
         <div class="module-toolbar">
+          <div v-if="moduleScopeCounts.total > 0" class="module-search-wrap">
+            <Search :size="12" class="module-search-icon" />
+            <input
+              v-model="moduleSearchQuery"
+              type="text"
+              class="mini-input module-search-input"
+              placeholder="筛选模块编码 / 名称 / 说明..."
+              aria-label="筛选合同功能模块"
+            />
+            <button
+              v-if="moduleSearchQuery"
+              type="button"
+              class="module-search-clear"
+              aria-label="清空模块搜索"
+              @click="moduleSearchQuery = ''"
+            >
+              <X :size="11" />
+            </button>
+          </div>
           <button
-            v-if="hasAnyParentModules"
+            v-if="hasAnyParentModules && !moduleSearchQuery.trim()"
             type="button"
             class="btn-ghost ctrl-sm"
             @click="toggleCollapseAllModules"
@@ -1064,7 +1203,7 @@ function submitBatchImportModules(): void {
       </form>
 
       <div
-        v-if="flattenedModules.length === 0 && addingModuleParentId !== null"
+        v-if="moduleScopeCounts.total === 0 && addingModuleParentId !== null"
         class="panel-body padded empty-panel-body empty-panel-body--compact"
       >
         <div class="empty-panel-title empty-panel-title--sm">
@@ -1085,8 +1224,30 @@ function submitBatchImportModules(): void {
         </div>
       </div>
 
+      <div
+        v-else-if="flattenedModules.length === 0 && addingModuleParentId !== null"
+        class="panel-body padded empty-panel-body empty-panel-body--compact"
+      >
+        <div class="empty-panel-title empty-panel-title--sm">
+          没有匹配「{{ moduleSearchQuery }}」的功能模块
+        </div>
+        <div class="empty-panel-actions">
+          <button type="button" class="btn-secondary" @click="moduleSearchQuery = ''">
+            清空模块搜索
+          </button>
+        </div>
+      </div>
+
       <div v-else-if="flattenedModules.length > 0" class="dense-table-wrap">
-        <table class="dense-table">
+        <table class="dense-table module-tree-table">
+          <colgroup>
+            <col class="module-col-name" />
+            <col class="module-col-scope" />
+            <col class="module-col-links" />
+            <col class="module-col-hours" />
+            <col class="module-col-days" />
+            <col class="module-col-actions" />
+          </colgroup>
           <thead>
             <tr>
               <th class="cell-wrap">功能模块（编码 · 名称 · 说明）</th>
@@ -1145,11 +1306,56 @@ function submitBatchImportModules(): void {
                     </span>
                   </div>
                   <div
-                    v-if="row.node.description"
-                    class="module-tree-desc"
+                    v-if="parsedDescByModuleId.get(row.node.id)"
+                    class="module-tree-desc-wrap"
                     :style="{ paddingLeft: `${row.depth * 18 + 24}px` }"
                   >
-                    {{ row.node.description }}
+                    <div
+                      class="module-tree-desc"
+                      :class="{ expanded: expandedDescModuleIds.has(row.node.id) }"
+                    >
+                      <span
+                        v-if="
+                          parsedDescByModuleId.get(row.node.id)!.seq ||
+                          parsedDescByModuleId.get(row.node.id)!.completion ||
+                          parsedDescByModuleId.get(row.node.id)!.workload
+                        "
+                        class="module-desc-meta-tags"
+                      >
+                        <span
+                          v-if="parsedDescByModuleId.get(row.node.id)!.seq"
+                          class="module-desc-tag"
+                        >
+                          {{ parsedDescByModuleId.get(row.node.id)!.seq }}
+                        </span>
+                        <span
+                          v-if="parsedDescByModuleId.get(row.node.id)!.completion"
+                          class="module-desc-tag"
+                          :class="
+                            parsedDescByModuleId.get(row.node.id)!.completion === '已完成'
+                              ? 'is-done'
+                              : 'is-partial'
+                          "
+                        >
+                          {{ parsedDescByModuleId.get(row.node.id)!.completion }}
+                        </span>
+                        <span
+                          v-if="parsedDescByModuleId.get(row.node.id)!.workload"
+                          class="module-desc-tag"
+                        >
+                          {{ parsedDescByModuleId.get(row.node.id)!.workload }}
+                        </span>
+                      </span>
+                      <span>{{ parsedDescByModuleId.get(row.node.id)!.body }}</span>
+                    </div>
+                    <button
+                      v-if="parsedDescByModuleId.get(row.node.id)!.collapsible"
+                      type="button"
+                      class="text-btn module-desc-toggle"
+                      @click.stop="toggleModuleDesc(row.node.id)"
+                    >
+                      {{ expandedDescModuleIds.has(row.node.id) ? '收起说明' : '展开全文' }}
+                    </button>
                   </div>
                 </td>
 
@@ -1514,42 +1720,59 @@ function submitBatchImportModules(): void {
                       </span>
                     </div>
 
-                    <div class="module-linked-list">
-                      <select
-                        class="mini-select module-link-select"
-                        aria-label="关联已有需求或任务到该功能模块"
-                        @change="handleLinkExistingItemToModule(row.node, $event)"
+                    <div class="module-inline-linker">
+                      <div class="module-inline-linker__bar">
+                        <Search :size="12" class="module-inline-linker__icon" />
+                        <input
+                          v-model="drawerSearchByModule[row.node.id]"
+                          type="search"
+                          class="mini-input module-inline-linker__search"
+                          aria-label="搜索待关联的需求或任务"
+                          placeholder="输入编号、标题或项目直接搜索，点击下方事项即可关联..."
+                        />
+                        <span class="module-inline-linker__count mono tabular">
+                          可选 {{ getFilteredLinkableItemsForModule(row.node.id).totalCount }} 项
+                        </span>
+                      </div>
+                      <div
+                        v-if="getFilteredLinkableItemsForModule(row.node.id).sections.length > 0"
+                        class="module-inline-linker__list"
                       >
-                        <option value="">+ 关联已有需求 / 任务到该模块...</option>
-                        <optgroup
-                          v-if="getLinkableItemsForModule(row.node.id).projectItems.length > 0"
-                          label="本项目需求与任务"
+                        <template
+                          v-for="sec in getFilteredLinkableItemsForModule(row.node.id).sections"
+                          :key="sec.label"
                         >
-                          <option
-                            v-for="item in getLinkableItemsForModule(row.node.id).projectItems"
-                            :key="item.id"
-                            :value="item.id"
+                          <div class="module-inline-linker__group">{{ sec.label }}</div>
+                          <button
+                            v-for="cand in sec.items"
+                            :key="cand.id"
+                            type="button"
+                            class="module-inline-linker__row"
+                            @click="linkExistingWorkItemToModule(row.node, cand.id)"
                           >
-                            {{ formatModuleItemOption(item) }}
-                          </option>
-                        </optgroup>
-                        <optgroup
-                          v-if="getLinkableItemsForModule(row.node.id).otherItems.length > 0"
-                          :label="
-                            getLinkableItemsForModule(row.node.id).projectItems.length > 0
-                              ? '其他项目事项'
-                              : '全部可关联事项'
-                          "
+                            <span class="pill pill-square module-item-chip-type" :class="cand.type === '需求' ? 'accent' : 'slate'">
+                              {{ cand.type }}
+                            </span>
+                            <span class="mono module-inline-linker__id">{{ cand.id }}</span>
+                            <span class="module-inline-linker__title">{{ cand.title }}</span>
+                            <span v-if="cand.contractModuleId" class="module-inline-linker__meta">[已属其他模块]</span>
+                            <span class="module-inline-linker__action">+ 关联</span>
+                          </button>
+                        </template>
+                        <div
+                          v-if="getFilteredLinkableItemsForModule(row.node.id).truncatedCount > 0"
+                          class="module-inline-linker__hint"
                         >
-                          <option
-                            v-for="item in getLinkableItemsForModule(row.node.id).otherItems"
-                            :key="item.id"
-                            :value="item.id"
-                          >
-                            {{ formatModuleItemOption(item) }}
-                          </option>
-                        </optgroup>
-                      </select>
+                          还有 {{ getFilteredLinkableItemsForModule(row.node.id).truncatedCount }} 项未显示，请输入关键字缩小范围
+                        </div>
+                      </div>
+                      <div v-else class="module-inline-linker__empty">
+                        {{
+                          (drawerSearchByModule[row.node.id] ?? '').trim()
+                            ? `没有匹配「${drawerSearchByModule[row.node.id]}」的可关联事项`
+                            : '当前暂无更多可关联的未绑定事项'
+                        }}
+                      </div>
                     </div>
                   </div>
                 </td>
@@ -1612,16 +1835,15 @@ function submitBatchImportModules(): void {
 
         <div class="field-group">
           <label class="field-label" for="edit-mod-parent">上级功能模块（自动过滤自身及子孙防循环）</label>
-          <select id="edit-mod-parent" v-model="editModParentId" class="field-select">
-            <option value="">（无上级 · 作为一级模块）</option>
-            <option
-              v-for="opt in editModuleParentOptions"
-              :key="opt.node.id"
-              :value="opt.node.id"
-            >
-              {{ opt.depth > 0 ? `${'-- '.repeat(opt.depth - 1)}└ ` : '' }}{{ opt.node.code ? `${opt.node.code} ` : '' }}{{ opt.node.name }}
-            </option>
-          </select>
+          <SearchableSelect
+            v-model="editModParentId"
+            class="searchable-select--full"
+            trigger-class="field-select"
+            aria-label="上级功能模块"
+            search-placeholder="搜索上级模块编码或名称..."
+            :empty-option="{ value: '', label: '（无上级 · 作为一级模块）' }"
+            :options="editModuleParentSelectOptions"
+          />
         </div>
 
         <div class="field-group">
@@ -2013,6 +2235,41 @@ function submitBatchImportModules(): void {
   flex-wrap: wrap;
 }
 
+.module-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.module-search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.module-search-input {
+  width: 220px;
+  max-width: 100%;
+  height: 27px;
+  padding: 0 22px 0 26px;
+  font-size: 11.5px;
+}
+
+.module-search-clear {
+  position: absolute;
+  right: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+}
+
 .module-add-bar {
   flex-wrap: wrap;
   gap: 8px;
@@ -2051,6 +2308,39 @@ function submitBatchImportModules(): void {
   padding: 0 10px;
 }
 
+.module-tree-table {
+  table-layout: fixed;
+  min-width: 1060px;
+}
+
+.module-col-name {
+  width: auto;
+}
+
+.module-col-scope {
+  width: 82px;
+}
+
+.module-col-links {
+  width: 172px;
+}
+
+.module-col-hours {
+  width: 96px;
+}
+
+.module-col-days {
+  width: 96px;
+}
+
+.module-col-actions {
+  width: 256px;
+}
+
+.module-tree-table td {
+  vertical-align: top;
+}
+
 .module-row {
   cursor: default;
 }
@@ -2059,11 +2349,13 @@ function submitBatchImportModules(): void {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .module-collapse-btn {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
 }
 
 .module-collapse-spacer {
@@ -2074,22 +2366,80 @@ function submitBatchImportModules(): void {
 
 .module-code-pill {
   font-size: 10.5px;
+  flex-shrink: 0;
 }
 
 .module-node-name {
   font-weight: 600;
   color: var(--text-primary);
+  min-width: 0;
+  word-break: break-word;
 }
 
 .module-child-count {
   font-size: 10.5px;
   color: var(--text-faint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.module-tree-desc-wrap {
+  margin-top: 3px;
 }
 
 .module-tree-desc {
   font-size: 11px;
+  line-height: 1.5;
   color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.module-tree-desc.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.module-desc-meta-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+  vertical-align: baseline;
+}
+
+.module-desc-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.module-desc-tag.is-done {
+  background: var(--ok-soft, rgba(22, 163, 74, 0.1));
+  border-color: rgba(22, 163, 74, 0.2);
+  color: var(--ok);
+}
+
+.module-desc-tag.is-partial {
+  background: var(--warn-soft, rgba(217, 119, 6, 0.1));
+  border-color: rgba(217, 119, 6, 0.22);
+  color: var(--warn);
+}
+
+.module-desc-toggle {
   margin-top: 2px;
+  padding: 0;
+  font-size: 11px;
+  color: var(--accent);
 }
 
 .module-link-toggle {
@@ -2098,7 +2448,8 @@ function submitBatchImportModules(): void {
   padding: 3px 7px;
   font-size: 11.5px;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   text-align: left;
   color: var(--text-muted);
 }
@@ -2115,24 +2466,27 @@ function submitBatchImportModules(): void {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
 }
 
 .module-link-pills {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
 
 .module-link-pill {
   font-size: 10.5px;
   padding: 1px 5px;
+  white-space: nowrap;
 }
 
 .module-link-direct {
   font-size: 10px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .module-hours-cell {
@@ -2166,7 +2520,7 @@ function submitBatchImportModules(): void {
 }
 
 .module-actions-td {
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .module-row-actions {
@@ -2174,7 +2528,7 @@ function submitBatchImportModules(): void {
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .mod-action-btn {
@@ -2263,10 +2617,120 @@ function submitBatchImportModules(): void {
   opacity: 0.8;
 }
 
-.module-link-select {
+.module-inline-linker {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  overflow: hidden;
+  max-width: min(760px, 100%);
+}
+
+.module-inline-linker__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.module-inline-linker__icon {
+  position: absolute;
+  left: 16px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.module-inline-linker__search {
+  flex: 1 1 auto;
+  min-width: 0;
   height: 27px;
+  padding-left: 26px;
   font-size: 11.5px;
-  max-width: 380px;
+}
+
+.module-inline-linker__count {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.module-inline-linker__list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.module-inline-linker__group {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.module-inline-linker__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.module-inline-linker__row:last-child {
+  border-bottom: none;
+}
+
+.module-inline-linker__row:hover {
+  background: var(--bg-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.module-inline-linker__id {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.module-inline-linker__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module-inline-linker__meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.module-inline-linker__action {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.module-inline-linker__hint,
+.module-inline-linker__empty {
+  padding: 8px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .modal-sm-md {

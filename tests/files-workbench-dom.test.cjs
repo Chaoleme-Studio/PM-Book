@@ -231,9 +231,9 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
     ct.attachments = [
       {
         id: 'CATT-TEST-1',
-        name: '人保e采二期技术开发合同_V2.1_盖章版.pdf',
+        name: '城市大脑二期技术开发合同_V2.1_盖章版.pdf',
         category: '合同扫描件',
-        path: '02 合同材料/人保e采二期技术开发合同_V2.1_盖章版.pdf',
+        path: '02 合同材料/城市大脑二期技术开发合同_V2.1_盖章版.pdf',
         verified: true,
       },
     ];
@@ -292,18 +292,18 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
     const rowFor = (namePart) => rows().find((tr) => (tr.textContent || '').includes(namePart));
 
     // WorkItem attribution (WI-001)
-    const wiRow = rowFor('外部数据采购_服务商需求与报价对比_v2.xlsx');
+    const wiRow = rowFor('外部数据接入_服务商需求与报价对比_v2.xlsx');
     assert.ok(wiRow, 'F-004 row must exist');
     assert.match(wiRow.textContent, /WI-001/);
 
-    // Meeting attribution (MTG-001 for 外部数据采购专题会_录音.m4a)
-    const mtgRow = rowFor('外部数据采购专题会_录音.m4a');
+    // Meeting attribution (MTG-001 for 外部感知数据专题会_录音.m4a)
+    const mtgRow = rowFor('外部感知数据专题会_录音.m4a');
     assert.ok(mtgRow, 'F-006 row must exist');
     assert.match(mtgRow.textContent, /WI-001/);
-    assert.match(mtgRow.textContent, /会议资料\s*·\s*外部数据采购与初验推进专题会/);
+    assert.match(mtgRow.textContent, /会议资料\s*·\s*外部感知数据与初验推进专题会/);
 
     // Contract attribution (02 合同材料 + CT-001 contract & installment match)
-    const contractRow = rowFor('人保e采二期技术开发合同_V2.1_盖章版.pdf');
+    const contractRow = rowFor('城市大脑二期技术开发合同_V2.1_盖章版.pdf');
     assert.ok(contractRow, 'F-008 row must exist');
     assert.match(contractRow.textContent, /合同主件/);
 
@@ -312,7 +312,7 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
     assert.match(installmentRow.textContent, /第二期.*付款|发票凭证/);
 
     // Unlinked staging file (F-011 in 99-未归档)
-    const stagingRow = rowFor('数聚通_补充报价单_微信接收.pdf');
+    const stagingRow = rowFor('智通数联_补充报价单_微信接收.pdf');
     assert.ok(stagingRow, 'F-011 row must exist');
     assert.match(stagingRow.textContent, /未关联业务对象/);
     assert.match(stagingRow.textContent, /归档移动/);
@@ -348,7 +348,7 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
 
     await clickSmartView('待归档暂存');
     assert.equal(rows().length, 2, 'staging view should show F-011 and F-012');
-    assert.ok(rowFor('数聚通_补充报价单_微信接收.pdf'));
+    assert.ok(rowFor('智通数联_补充报价单_微信接收.pdf'));
     assert.ok(rowFor('临时_二期付款开票信息核对截图.png'));
 
     await clickSmartView('游离未关联文件');
@@ -356,16 +356,16 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
 
     await clickSmartView('合同与收付款材料');
     assert.equal(rows().length, 2, 'contracts view should show 02 合同材料 file and installment-matched file');
-    assert.ok(rowFor('人保e采二期技术开发合同_V2.1_盖章版.pdf'));
+    assert.ok(rowFor('城市大脑二期技术开发合同_V2.1_盖章版.pdf'));
     assert.ok(rowFor('13_试运行计划与保障方案_已审批.docx'));
 
     await clickSmartView('会议录音与纪要资料');
     assert.equal(rows().length, 1, 'meetings view should show F-006');
-    assert.ok(rowFor('外部数据采购专题会_录音.m4a'));
+    assert.ok(rowFor('外部感知数据专题会_录音.m4a'));
 
     await clickSmartView('路径失联待修复');
     assert.equal(rows().length, 2, 'missing view should show F-003 and F-012');
-    assert.ok(rowFor('09_人保e采二期_软件测试报告_初稿.docx'));
+    assert.ok(rowFor('09_城市大脑二期_软件测试报告_初稿.docx'));
     assert.ok(rowFor('临时_二期付款开票信息核对截图.png'));
 
     await clickSmartView('全部项目资料');
@@ -374,13 +374,13 @@ test('FilesView renders 2-pane workbench without 17-item checklist UI and shows 
     // Search by meeting title / contract name / workitem ID
     const searchInput = target.querySelector('[aria-label="搜索项目资料"]');
     assert.ok(searchInput);
-    searchInput.value = '外部数据采购与初验推进专题会';
+    searchInput.value = '外部感知数据与初验推进专题会';
     searchInput.dispatchEvent(new browser.Event('input', { bubbles: true }));
     await vue.nextTick();
     assert.equal(rows().length, 1, 'searching by meeting title should find F-006');
-    assert.ok(rowFor('外部数据采购专题会_录音.m4a'));
+    assert.ok(rowFor('外部感知数据专题会_录音.m4a'));
 
-    searchInput.value = '人保 e采商城二期研发与集成技术服务合同';
+    searchInput.value = '城市大脑综合治理平台二期研发与集成技术服务合同';
     searchInput.dispatchEvent(new browser.Event('input', { bubbles: true }));
     await vue.nextTick();
     assert.equal(rows().length, 2, 'searching by contract name should find contract-linked files');

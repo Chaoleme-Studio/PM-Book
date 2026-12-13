@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Check, Pencil, Trash2, X } from 'lucide-vue-next';
+import { Check, Pencil, Search, Trash2, X } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import MentionEditor from '@/components/MentionEditor.vue';
+import SearchableSelect, { type SearchableSelectGroup, type SearchableSelectOption } from '@/components/SearchableSelect';
 import { displayMentionText } from '@/utils/mentions';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import { getWeekRange, isDateInWeek } from '@core/week';
@@ -53,6 +54,7 @@ const note = ref<string>('');
 // Period & preview state
 const statPeriod = ref<StatPeriod>('week');
 const filterPersonId = ref<string>('ALL');
+const worklogSearchQuery = ref<string>('');
 
 // Inline editing state
 const editingId = ref<string | null>(null);
@@ -101,6 +103,13 @@ watch(
     } else if (projectId.value && !store.projects.some((p) => p.id === projectId.value)) {
       projectId.value = '';
     }
+  }
+);
+
+watch(
+  () => store.activeWorkspaceNamespace,
+  () => {
+    worklogSearchQuery.value = '';
   }
 );
 
@@ -280,6 +289,103 @@ const editModuleGroups = computed(() =>
       ? editModuleSelection.value
       : undefined
   )
+);
+
+function buildModuleSelectGroups(moduleGroups: ModuleOptionGroup[]): SearchableSelectGroup[] {
+  return [
+    {
+      label: '',
+      options: [
+        {
+          value: '__UNASSIGNED__',
+          label: '明确不关联合同模块（单独归入未关联工作）',
+          keywords: '明确不关联合同模块 未关联 工作',
+        },
+      ],
+    },
+    ...moduleGroups.map((grp) => ({
+      label: `${grp.contract.name} (${grp.contract.code})`,
+      options: grp.options.map((opt) => ({
+        value: opt.id,
+        label: opt.label,
+        keywords: `${grp.contract.name} ${grp.contract.code} ${opt.label} ${opt.id}`,
+      })),
+    })),
+  ];
+}
+
+function buildTargetSelectGroups(
+  activeItems: WorkItem[],
+  closedItems: WorkItem[],
+  meetings: typeof selectableMeetings.value,
+  extraOptions: SearchableSelectOption[] = []
+): SearchableSelectGroup[] {
+  const groups: SearchableSelectGroup[] = [];
+  if (extraOptions.length > 0) {
+    groups.push({ label: '', options: extraOptions });
+  }
+  if (activeItems.length > 0) {
+    groups.push({
+      label: '需求、任务与周期任务',
+      options: activeItems.map((w) => ({
+        value: w.id,
+        label: formatWorkItemOptionLabel(w),
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  if (closedItems.length > 0) {
+    groups.push({
+      label: '已完成 / 已终止（可补录历史工时）',
+      options: closedItems.map((w) => ({
+        value: w.id,
+        label: formatWorkItemOptionLabel(w, true),
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  if (meetings.length > 0) {
+    groups.push({
+      label: '会议',
+      options: meetings.map((meeting) => ({
+        value: `meeting:${meeting.id}`,
+        label: `${meeting.date.slice(0, 10)} · ${meeting.title}${meeting.recurrence ? '（系列）' : ''}`,
+        keywords: `${meeting.id} ${meeting.date} ${meeting.title}`,
+      })),
+    });
+  }
+  return groups;
+}
+
+const composerTargetGroups = computed<SearchableSelectGroup[]>(() =>
+  buildTargetSelectGroups(activeSelectableItems.value, closedSelectableItems.value, selectableMeetings.value)
+);
+
+const editTargetGroups = computed<SearchableSelectGroup[]>(() => {
+  const extras: SearchableSelectOption[] = [];
+  if (editItemId.value && !store.workItems.some((item) => item.id === editItemId.value)) {
+    extras.push({ value: editItemId.value, label: `${editItemId.value}（已删除）` });
+  }
+  if (editMeetingId.value && !store.meetings.some((meeting) => meeting.id === editMeetingId.value)) {
+    extras.push({
+      value: `meeting:${editMeetingId.value}`,
+      label: `${editingWorklog.value?.meetingTitle || editMeetingId.value}（已删除）`,
+    });
+  }
+  return buildTargetSelectGroups(
+    editActiveSelectableItems.value,
+    editClosedSelectableItems.value,
+    editSelectableMeetings.value,
+    extras
+  );
+});
+
+const composerModuleSelectGroups = computed<SearchableSelectGroup[]>(() =>
+  buildModuleSelectGroups(composerModuleGroups.value)
+);
+
+const editModuleSelectGroups = computed<SearchableSelectGroup[]>(() =>
+  buildModuleSelectGroups(editModuleGroups.value)
 );
 
 const composerInheritedAttr = computed(() => {
@@ -490,9 +596,35 @@ watch(historyFilterPersonOptions, (opts) => {
 });
 
 const visibleLogs = computed<Worklog[]>(() => {
+  const terms = worklogSearchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return scopedLogs.value.filter((wl) => {
     if (!matchesPeriod(wl.date, statPeriod.value, today.value)) return false;
     if (filterPersonId.value !== 'ALL' && wl.personId !== filterPersonId.value) return false;
+    if (terms.length > 0) {
+      const personName = store.getPerson(wl.personId)?.name ?? '';
+      const projName = wl.projectId ? (store.getProject(wl.projectId)?.name ?? '') : '跨项目';
+      const item = wl.itemId ? workItemById.value.get(wl.itemId) : undefined;
+      const meeting = wl.meetingId ? store.meetings.find((m) => m.id === wl.meetingId) : undefined;
+      const attr = resolveWorklogAttribution(wl, workItemById.value, store.contracts);
+      const { contract, module } = findContractAndModule(store.contracts, attr.contractId, attr.contractModuleId);
+      const haystack = [
+        wl.date,
+        personName,
+        projName,
+        wl.itemId ?? '',
+        item?.title ?? '',
+        wl.meetingId ?? '',
+        wl.meetingTitle ?? meeting?.title ?? '',
+        contract?.name ?? '',
+        module?.code ?? '',
+        module?.name ?? '',
+        wl.workCategory ?? '',
+        wl.note ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!terms.every((t) => haystack.includes(t))) return false;
+    }
     return true;
   }).sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
 });
@@ -825,29 +957,16 @@ function removeWorklog(wl: Worklog): void {
           </select>
 
 
-          <select
+          <SearchableSelect
             v-model="targetSelection"
-            class="mini-select worklog-target-select"
+            class="worklog-target-select"
+            trigger-class="mini-select"
             aria-label="关联事项或会议"
-          >
-            <option value="">请选择需求、任务或会议</option>
-            <optgroup v-if="activeSelectableItems.length > 0" label="需求、任务与周期任务">
-              <option v-for="w in activeSelectableItems" :key="w.id" :value="w.id">
-                {{ formatWorkItemOptionLabel(w) }}
-              </option>
-            </optgroup>
-            <optgroup
-              v-if="closedSelectableItems.length > 0"
-              label="已完成 / 已终止（可补录历史工时）"
-            >
-              <option v-for="w in closedSelectableItems" :key="w.id" :value="w.id">
-                {{ formatWorkItemOptionLabel(w, true) }}
-              </option>
-            </optgroup>
-            <optgroup v-if="selectableMeetings.length" label="会议">
-              <option v-for="meeting in selectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
-            </optgroup>
-          </select>
+            placeholder="请选择需求、任务或会议"
+            search-placeholder="搜索需求/任务/会议标题或编码..."
+            :empty-option="{ value: '', label: '请选择需求、任务或会议' }"
+            :groups="composerTargetGroups"
+          />
           <input v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" v-model="meetingOccurrenceDate" type="date" class="mini-input" aria-label="会议场次日期" title="填写该场会议的原始日期" />
           <span v-if="meetingId && store.meetings.find((meeting) => meeting.id === meetingId)?.recurrence" class="worklog-helper-hint">请选择该系列的场次原始日期</span>
           <RecurringOccurrenceInput v-if="composerRecurringItem" v-model="recurringOccurrenceDate" :item="composerRecurringItem" :anchor-date="logDate" label="工作期次" />
@@ -897,26 +1016,16 @@ function removeWorklog(wl: Worklog): void {
               {{ composerArchivedProject.name }} (已归档)
             </option>
           </select>
-          <select
+          <SearchableSelect
             v-model="moduleSelection"
-            class="mini-select worklog-module-select"
+            class="worklog-module-select"
+            trigger-class="mini-select"
             aria-label="所属合同功能模块"
             title="默认自动继承所选需求/任务的模块归属；可明确不关联合同模块或指定具体功能模块"
-          >
-            <option value="__INHERIT__">{{ composerInheritLabel }}</option>
-            <option value="__UNASSIGNED__">
-              明确不关联合同模块（单独归入未关联工作）
-            </option>
-            <optgroup
-              v-for="grp in composerModuleGroups"
-              :key="grp.contract.id"
-              :label="`${grp.contract.name} (${grp.contract.code})`"
-            >
-              <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
-                {{ opt.label }}
-              </option>
-            </optgroup>
-          </select>
+            :empty-option="{ value: '__INHERIT__', label: composerInheritLabel }"
+            search-placeholder="搜索合同或模块编码/名称..."
+            :groups="composerModuleSelectGroups"
+          />
 
           <select
             v-model="scopeSelection"
@@ -986,10 +1095,23 @@ function removeWorklog(wl: Worklog): void {
                 {{ opt.label }}
               </option>
             </select>
+            <label class="worklog-search-box">
+              <Search :size="13" />
+              <input
+                v-model="worklogSearchQuery"
+                type="search"
+                class="mini-input worklog-search-input"
+                aria-label="搜索工时流水"
+                placeholder="搜索内容 / 事项 / 人员 / 模块..."
+              />
+            </label>
           </div>
           <span class="mono tabular worklog-summary-stats">
             {{ periodLabel }}实际工时 <strong>{{ visibleTotalHours.toFixed(1) }}h</strong> · 计划 {{ visiblePlannedHours.toFixed(1) }}h ·
             {{ store.hoursToManDays(visibleTotalHours).toFixed(2) }} 人天（按 {{ store.hoursPerDay }}h/人天）
+            <span v-if="filterPersonId !== 'ALL' || worklogSearchQuery.trim()" class="pill slate worklog-pending-pill">
+              已按条件筛选
+            </span>
             <span v-if="visiblePendingCount > 0" class="pill warn worklog-pending-pill">
               {{ visiblePendingCount }} 条待补工时
             </span>
@@ -1047,31 +1169,16 @@ function removeWorklog(wl: Worklog): void {
                           {{ p.label }}
                         </option>
                       </select>
-                      <select
+                      <SearchableSelect
                         v-model="editTargetSelection"
-                        class="mini-select worklog-edit-ctrl worklog-edit-full"
+                        class="worklog-edit-full"
+                        trigger-class="mini-select worklog-edit-ctrl"
                         aria-label="编辑关联事项或会议"
-                      >
-                        <option value="">无关联（历史记录）</option>
-                        <option v-if="editItemId && !store.workItems.some((item) => item.id === editItemId)" :value="editItemId">{{ editItemId }}（已删除）</option>
-                        <option v-if="editMeetingId && !store.meetings.some((meeting) => meeting.id === editMeetingId)" :value="`meeting:${editMeetingId}`">{{ editingWorklog?.meetingTitle || editMeetingId }}（已删除）</option>
-                        <optgroup v-if="editActiveSelectableItems.length > 0" label="需求、任务与周期任务">
-                          <option v-for="w in editActiveSelectableItems" :key="w.id" :value="w.id">
-                            {{ formatWorkItemOptionLabel(w) }}
-                          </option>
-                        </optgroup>
-                        <optgroup
-                          v-if="editClosedSelectableItems.length > 0"
-                          label="已完成 / 已终止（可补录历史工时）"
-                        >
-                          <option v-for="w in editClosedSelectableItems" :key="w.id" :value="w.id">
-                            {{ formatWorkItemOptionLabel(w, true) }}
-                          </option>
-                        </optgroup>
-                        <optgroup v-if="editSelectableMeetings.length" label="会议">
-                          <option v-for="meeting in editSelectableMeetings" :key="meeting.id" :value="`meeting:${meeting.id}`">{{ meeting.date.slice(0, 10) }} · {{ meeting.title }}{{ meeting.recurrence ? '（系列）' : '' }}</option>
-                        </optgroup>
-                      </select>
+                        placeholder="无关联（历史记录）"
+                        search-placeholder="搜索需求/任务/会议..."
+                        :empty-option="{ value: '', label: '无关联（历史记录）' }"
+                        :groups="editTargetGroups"
+                      />
                       <input v-if="editMeetingId && store.meetings.find((meeting) => meeting.id === editMeetingId)?.recurrence" v-model="editMeetingOccurrenceDate" type="date" class="mini-input worklog-edit-ctrl worklog-edit-full" aria-label="编辑会议场次日期" />
                       <RecurringOccurrenceInput v-if="editRecurringItem" v-model="editRecurringOccurrenceDate" :item="editRecurringItem" :anchor-date="editDate" label="编辑工作期次" />
                       <div
@@ -1083,26 +1190,16 @@ function removeWorklog(wl: Worklog): void {
                         <span>{{ displayMentionText(editTargetLatestActivity.text, store.people) }}</span>
                       </div>
                       <div class="worklog-edit-subrow">
-                        <select
+                        <SearchableSelect
                           v-model="editModuleSelection"
                           @change="editModuleTouched = true"
-                          class="mini-select worklog-edit-ctrl worklog-edit-module"
+                          class="worklog-edit-module"
+                          trigger-class="mini-select worklog-edit-ctrl"
                           aria-label="编辑所属合同功能模块"
-                        >
-                          <option value="__INHERIT__">{{ editInheritLabel }}</option>
-                          <option value="__UNASSIGNED__">
-                            明确不关联合同模块（单独归入未关联工作）
-                          </option>
-                          <optgroup
-                            v-for="grp in editModuleGroups"
-                            :key="grp.contract.id"
-                            :label="`${grp.contract.name} (${grp.contract.code})`"
-                          >
-                            <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
-                              {{ opt.label }}
-                            </option>
-                          </optgroup>
-                        </select>
+                          :empty-option="{ value: '__INHERIT__', label: editInheritLabel }"
+                          search-placeholder="搜索合同或模块编码/名称..."
+                          :groups="editModuleSelectGroups"
+                        />
                         <select
                           v-model="editScopeSelection"
                           class="mini-select worklog-edit-ctrl worklog-edit-scope"
@@ -1317,7 +1414,19 @@ function removeWorklog(wl: Worklog): void {
                   colspan="6"
                   class="worklog-empty-cell"
                 >
-                  {{ periodLabel }}（{{ periodRangeHint }}）暂无工作流水，可在上方登记任意日期记录或切换统计周期。
+                  <template v-if="worklogSearchQuery.trim() || filterPersonId !== 'ALL'">
+                    当前筛选或搜索条件下没有匹配的工作流水。
+                    <button
+                      type="button"
+                      class="text-btn"
+                      @click="worklogSearchQuery = ''; filterPersonId = 'ALL'"
+                    >
+                      清空筛选条件
+                    </button>
+                  </template>
+                  <template v-else>
+                    {{ periodLabel }}（{{ periodRangeHint }}）暂无工作流水，可在上方登记任意日期记录或切换统计周期。
+                  </template>
                 </td>
               </tr>
             </tbody>
@@ -1355,7 +1464,12 @@ function removeWorklog(wl: Worklog): void {
               v-if="byProjectRows.length === 0"
               class="worklog-summary-empty"
             >
-              {{ periodLabel }}暂无已登记工时记录，可切换「全部历史」或先在上方填报。
+              <template v-if="worklogSearchQuery.trim() || filterPersonId !== 'ALL'">
+                当前筛选或搜索条件下无匹配的工时汇总记录。
+              </template>
+              <template v-else>
+                {{ periodLabel }}暂无已登记工时记录，可切换「全部历史」或先在上方填报。
+              </template>
             </div>
             <div v-for="row in byProjectRows" :key="row.key">
               <div class="worklog-project-row-head">
@@ -1496,6 +1610,22 @@ function removeWorklog(wl: Worklog): void {
 
 .worklog-filter-person-select {
   width: 164px;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.worklog-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-muted);
+}
+
+.worklog-search-input {
+  width: 210px;
+  max-width: 100%;
   height: 27px;
   font-size: 11.5px;
 }

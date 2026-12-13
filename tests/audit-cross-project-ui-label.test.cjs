@@ -129,7 +129,7 @@ test('cross-project form describes the actual inherited module and scope', { tim
     if (!/合同外/.test(composerScope)) issues.push('composerScope');
     if (!/未关联合同模块|未归属|不属于/.test(editModule)) issues.push('editModule');
     if (!/合同外/.test(editScope)) issues.push('editScope');
-    if (!/商品价格监控/.test(matchingModule)) issues.push('matchingModule');
+    if (!/路网运行态势实时监测/.test(matchingModule)) issues.push('matchingModule');
     if (!/合同内/.test(matchingScope)) issues.push('matchingScope');
     if (!/未关联合同模块|未归属|不属于/.test(contractModule)) issues.push('contractModule');
     if (!/合同内/.test(contractScope)) issues.push('contractScope');

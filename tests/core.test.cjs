@@ -148,7 +148,7 @@ test('deep recursive FS scan, whole-folder batch relocation, hash candidate matc
     assert.ok(subdirs.includes('09-空目录'), 'listProjectSubfolders must discover empty folders');
     assert.ok(subdirs.includes('02-交付物/终验材料'), 'listProjectSubfolders must discover nested subfolders');
 
-    const nestedDir = path.join(oldRoot, '04 工作记录', '商城建设合同', '01 商品管理');
+    const nestedDir = path.join(oldRoot, '04 工作记录', '智慧城市建设合同', '01 感知管理');
     fs.mkdirSync(nestedDir, { recursive: true });
     fs.writeFileSync(path.join(nestedDir, '方案_v1.docx'), 'unique-proposal-payload-content-2026');
     fs.writeFileSync(path.join(oldRoot, '02 合同材料', '章程.pdf'), 'charter-content');
@@ -156,15 +156,15 @@ test('deep recursive FS scan, whole-folder batch relocation, hash candidate matc
     const scanned = scanProjectDirectory(oldRoot);
     assert.equal(scanned.length, 2, 'must recursively scan nested subfolders');
     const nestedFile = scanned.find((f) => f.name === '方案_v1.docx');
-    assert.equal(nestedFile.relativePath, '04 工作记录/商城建设合同/01 商品管理/方案_v1.docx');
+    assert.equal(nestedFile.relativePath, '04 工作记录/智慧城市建设合同/01 感知管理/方案_v1.docx');
     assert.ok(nestedFile.sha256Prefix.length > 0);
 
     // Move entire project to newRoot and rename the nested file in a new subfolder
     const newRoot = path.join(base, 'moved_project');
     fs.mkdirSync(path.join(newRoot, '02 合同材料'), { recursive: true });
-    fs.mkdirSync(path.join(newRoot, '04 工作记录', '消费帮扶专项'), { recursive: true });
+    fs.mkdirSync(path.join(newRoot, '04 工作记录', '智慧交通专项'), { recursive: true });
     fs.writeFileSync(path.join(newRoot, '02 合同材料', '章程.pdf'), 'charter-content');
-    fs.writeFileSync(path.join(newRoot, '04 工作记录', '消费帮扶专项', '方案_终版.docx'), 'unique-proposal-payload-content-2026');
+    fs.writeFileSync(path.join(newRoot, '04 工作记录', '智慧交通专项', '方案_终版.docx'), 'unique-proposal-payload-content-2026');
 
     const tracked = scanned.map((f, idx) => ({
       id: `F-00${idx + 1}`,
@@ -1881,7 +1881,7 @@ test('V2 ~/.pmbook unified layout initializes directories, imports DBs safely, a
     const sourceDb = openDatabase(sourceDbPath);
     try {
       writeWorkspaceToDb(sourceDb, {
-        projects: [{ id: 'P-001', code: 'PRJ-01', name: '旧库迁移项目', client: '人保', myRole: '项目经理', phase: '实施', progress: 50, health: '正常', pinned: true, color: '#3B5BDB', rootPath: '', budgetDays: 10, usedDays: 0, nextMilestone: '', members: [] }],
+        projects: [{ id: 'P-001', code: 'PRJ-01', name: '旧库迁移项目', client: '城运中心', myRole: '项目经理', phase: '实施', progress: 50, health: '正常', pinned: true, color: '#3B5BDB', rootPath: '', budgetDays: 10, usedDays: 0, nextMilestone: '', members: [] }],
         people: [{ id: 'U-ME', name: '我自己', short: '我', title: 'PM', dept: 'PMO', capacityHours: 40, tags: [] }],
         workItems: [
           {
@@ -2018,7 +2018,7 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
     const dbInfo = JSON.parse(execFileSync('node', [cliScript, 'db', 'path', '--json'], { encoding: 'utf8', env }));
     assert.equal(dbInfo.dbPath, path.join(pmbookHome, 'pmbook.db'));
 
-    const pRes = JSON.parse(execFileSync('node', [cliScript, 'projects', 'create', '--name', '人保e采商城', '--json'], { encoding: 'utf8', env }));
+    const pRes = JSON.parse(execFileSync('node', [cliScript, 'projects', 'create', '--name', '智慧城市平台', '--json'], { encoding: 'utf8', env }));
     const pid = pRes.project.id;
     const u1 = JSON.parse(execFileSync('node', [cliScript, 'people', 'create', '--name', '王翔', '--json'], { encoding: 'utf8', env })).person.id;
     const u2 = JSON.parse(execFileSync('node', [cliScript, 'people', 'create', '--name', '张勇', '--json'], { encoding: 'utf8', env })).person.id;
@@ -2043,8 +2043,8 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
           direction: 'receivable',
           code: 'HT-2026-01',
           version: 'V1.0',
-          name: '商城系统持续建设合同',
-          vendor: '人保',
+          name: '智慧城市持续建设合同',
+          vendor: '城运中心',
           totalAmount: 1000000,
           paidAmount: 0,
           signDate: '2026-01-10',
@@ -2176,9 +2176,9 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
     }
 
     // 6. On-demand work folder creation on first pasted screenshot / copied external file + directory relocation
-    const projRoot = path.join(dir, '人保e采商城');
+    const projRoot = path.join(dir, '智慧城市平台');
     fs.mkdirSync(projRoot, { recursive: true });
-    const relWorkDir = '04 工作记录/商城系统持续建设合同/01 商品管理/01.01 商品标准化/商品标准化需求确认';
+    const relWorkDir = '04 工作记录/智慧城市持续建设合同/01 商品管理/01.01 商品标准化/商品标准化需求确认';
     assert.equal(fs.existsSync(path.join(projRoot, relWorkDir)), false, 'no empty folder created before first attachment');
 
     const onePixelPng =
@@ -2193,7 +2193,7 @@ test('V2 multi-level requirement/task conversion, @mention personal todos separa
     assert.equal(fs.existsSync(copiedExt.absolutePath), true);
     assert.ok(copiedExt.absolutePath.startsWith(projRoot));
 
-    const newRelWorkDir = '04 工作记录/商城系统持续建设合同/02 订单管理/商品标准化需求确认';
+    const newRelWorkDir = '04 工作记录/智慧城市持续建设合同/02 订单管理/商品标准化需求确认';
     const movedDir = relocateWorkSubdirectory(projRoot, relWorkDir, newRelWorkDir);
     assert.equal(movedDir.moved, true);
     assert.equal(fs.existsSync(path.join(projRoot, newRelWorkDir, path.basename(savedImg.absolutePath))), true);
@@ -2272,7 +2272,7 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
         projectId: 'P-1',
         code: 'HT-1',
         version: 'V1',
-        name: '商城建设合同',
+        name: '智慧城市建设合同',
         vendor: '甲方',
         totalAmount: 100,
         paidAmount: 0,
@@ -2382,7 +2382,7 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
       {
         name: 'xl/sharedStrings.xml',
         content:
-          '<?xml version="1.0"?><sst><si><t>一级模块</t></si><si><t>二级模块</t></si><si><t>需求内容</t></si><si><t>消费帮扶</t></si><si><t>选品专题</t></si><si><t>结算专题</t></si><si><t>完成选品台账</t></si><si><t>核对结算清单</t></si></sst>',
+          '<?xml version="1.0"?><sst><si><t>一级模块</t></si><si><t>二级模块</t></si><si><t>需求内容</t></si><si><t>智慧交通</t></si><si><t>配时专题</t></si><si><t>评估专题</t></si><si><t>完成配时台账</t></si><si><t>核对评估清单</t></si></sst>',
       },
       {
         name: 'xl/worksheets/sheet1.xml',
@@ -2396,9 +2396,9 @@ test('V2 audit edge cases: explicit DB import, tree collapse, scope/unassigned/p
     ]);
     const xlsxRows = await parseXlsxBufferToRows(new Uint8Array(xlsxBuf));
     assert.equal(xlsxRows.length, 3);
-    assert.equal(xlsxRows[2][0], '消费帮扶', 'merged cell A2:A3 must propagate to row 3');
+    assert.equal(xlsxRows[2][0], '智慧交通', 'merged cell A2:A3 must propagate to row 3');
     const xlsxDrafts = parseContractModuleRows(xlsxRows);
-    assert.equal(xlsxDrafts.length, 3, '消费帮扶 + 选品专题 + 结算专题');
+    assert.equal(xlsxDrafts.length, 3, '智慧交通 + 配时专题 + 评估专题');
 
     // 8. CLI clearing `--due none` removes the item deadline
     const fakeHomeCli = path.join(dir, 'cliHome');
@@ -2865,7 +2865,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       );
 
       // Setup clean projects, people, and contract in real Store
-      const pMain = await store.createProject({ name: '二期商城主项目', code: 'MALL-2', rootPath: projDiskRoot, skipInitialScan: true });
+      const pMain = await store.createProject({ name: '智慧城市二期主项目', code: 'CITY-2', rootPath: projDiskRoot, skipInitialScan: true });
       const pOnlyPlanned = await store.createProject({ name: '仅计划工时项目', code: 'PLAN-ONLY', skipInitialScan: true });
       const pTargetSync = await store.createProject({ name: '迁移目标项目', code: 'SYNC-2', skipInitialScan: true });
       const uWang = store.createPerson({ name: '王翔', dept: '研发部', title: '架构师' });
@@ -2875,7 +2875,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
 
       const ctMain = store.createContract({
         projectId: pMain.id,
-        name: '商城二期建设合同',
+        name: '智慧城市二期建设合同',
         totalAmount: 500000,
       });
 
@@ -3097,7 +3097,7 @@ test('Codex Round 1 comprehensive regression: in-place DB import with live conne
       })
     );
     assert.equal(cliProjects.find((p) => p.code === 'PLAN-ONLY').usedDays, 0, 'CLI usedDays for planned-only project must be 0');
-    assert.equal(cliProjects.find((p) => p.code === 'MALL-2').usedDays, 2.5, 'CLI usedDays for main project must be 2.5');
+    assert.equal(cliProjects.find((p) => p.code === 'CITY-2').usedDays, 2.5, 'CLI usedDays for main project must be 2.5');
 
     // -------------------------------------------------------------------------
     // 5. Async draft hydration race protection + Deep 4-level module dir + UNC path idempotency

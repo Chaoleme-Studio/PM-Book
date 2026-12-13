@@ -4,6 +4,7 @@ import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import RecurringTaskModal from '@/components/RecurringTaskModal.vue';
+import SearchableSelect, { type SearchableSelectGroup } from '@/components/SearchableSelect';
 import {
   AlertTriangle,
   BarChart3,
@@ -595,6 +596,52 @@ const batchClosedSelectableItems = computed<WorkItem[]>(() =>
 );
 const batchEndedRecurringItems = computed<WorkItem[]>(() =>
   batchSelectableItems.value.filter((w) => w.recurrence && !isActiveItem(w))
+);
+
+const batchItemGroups = computed<SearchableSelectGroup[]>(() => {
+  const groups: SearchableSelectGroup[] = [];
+  if (batchActiveSelectableItems.value.length > 0) {
+    groups.push({
+      label: '活跃需求与任务',
+      options: batchActiveSelectableItems.value.map((w) => ({
+        value: w.id,
+        label: `${w.id} · ${w.recurrence ? '[周期任务] ' : ''}${w.title.slice(0, 20)}`,
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  if (batchEndedRecurringItems.value.length > 0) {
+    groups.push({
+      label: '周期已结束（可补录历史工时）',
+      options: batchEndedRecurringItems.value.map((w) => ({
+        value: w.id,
+        label: `${w.id} · [周期任务] ${w.title.slice(0, 20)}`,
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  if (batchClosedSelectableItems.value.length > 0) {
+    groups.push({
+      label: '已完成 / 已终止（可补录历史工时）',
+      options: batchClosedSelectableItems.value.map((w) => ({
+        value: w.id,
+        label: `${w.id} · [${w.status}] ${w.title.slice(0, 18)}`,
+        keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+      })),
+    });
+  }
+  return groups;
+});
+
+const availableContractSelectGroups = computed<SearchableSelectGroup[]>(() =>
+  availableContractGroups.value.map((grp) => ({
+    label: grp.groupLabel,
+    options: grp.options.map((opt) => ({
+      value: opt.id,
+      label: opt.label,
+      keywords: `${grp.groupLabel} ${opt.label} ${opt.id}`,
+    })),
+  }))
 );
 
 watch(batchProjectId, () => {
@@ -1800,31 +1847,16 @@ function submitReminderComplete(): void {
             </option>
           </select>
 
-          <select
+          <SearchableSelect
             v-model="batchItemId"
-            class="mini-select batch-item-select"
+            class="batch-item-select"
+            trigger-class="mini-select"
             aria-label="选择关联事项"
-          >
-            <option value="">请选择需求或任务</option>
-            <optgroup v-if="batchActiveSelectableItems.length > 0" label="活跃需求与任务">
-              <option v-for="w in batchActiveSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.recurrence ? '[周期任务] ' : '' }}{{ w.title.slice(0, 20) }}
-              </option>
-            </optgroup>
-            <optgroup v-if="batchEndedRecurringItems.length > 0" label="周期已结束（可补录历史工时）">
-              <option v-for="w in batchEndedRecurringItems" :key="w.id" :value="w.id">
-                {{ w.id }} · [周期任务] {{ w.title.slice(0, 20) }}
-              </option>
-            </optgroup>
-            <optgroup
-              v-if="batchClosedSelectableItems.length > 0"
-              label="已完成 / 已终止（可补录历史工时）"
-            >
-              <option v-for="w in batchClosedSelectableItems" :key="w.id" :value="w.id">
-                {{ w.id }} · [{{ w.status }}] {{ w.title.slice(0, 18) }}
-              </option>
-            </optgroup>
-          </select>
+            placeholder="请选择需求或任务"
+            search-placeholder="搜索事项编号或标题..."
+            :empty-option="{ value: '', label: '请选择需求或任务' }"
+            :groups="batchItemGroups"
+          />
 
           <RecurringOccurrenceInput
             v-if="batchSelectedItem?.recurrence"
@@ -1912,23 +1944,17 @@ function submitReminderComplete(): void {
             <option v-for="t in createTypeOptions" :key="t" :value="t">{{ t }}</option>
           </select>
           <template v-if="newItemType !== '会议'">
-            <select
+            <SearchableSelect
               v-model="newItemModuleId"
-              class="mini-select quick-create-ctrl quick-create-module"
+              class="quick-create-ctrl quick-create-module"
+              trigger-class="mini-select"
               aria-label="所属合同功能模块"
               title="选择所属合同功能模块（可留空，选中后自动带出合同内外标记）"
-            >
-              <option value="">未关联合同模块（合同外/日常）</option>
-              <optgroup
-                v-for="grp in availableContractGroups"
-                :key="grp.contractId"
-                :label="grp.groupLabel"
-              >
-                <option v-for="opt in grp.options" :key="opt.id" :value="opt.id">
-                  {{ opt.label }}
-                </option>
-              </optgroup>
-            </select>
+              placeholder="未关联合同模块（合同外/日常）"
+              search-placeholder="搜索合同或模块编码/名称..."
+              :empty-option="{ value: '', label: '未关联合同模块（合同外/日常）' }"
+              :groups="availableContractSelectGroups"
+            />
             <select
               v-model="newItemScope"
               class="mini-select quick-create-ctrl"

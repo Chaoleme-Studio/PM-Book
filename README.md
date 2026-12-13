@@ -10,9 +10,13 @@
 
 ![多项目指挥中心](./public/screenshots/cockpit.png)
 
-| 事项台账与详情 | 工作与工时 |
+| 事项台账与详情 | 合同多级功能模块树 |
 | --- | --- |
-| ![事项台账与详情](./public/screenshots/items.png) | ![工作与工时](./public/screenshots/worklogs.png) |
+| ![事项台账与详情](./public/screenshots/items.png) | ![合同多级功能模块树](./public/screenshots/contracts.png) |
+
+| 信息收件箱与速记梳理 | 工作与工时 |
+| --- | --- |
+| ![信息收件箱与速记梳理](./public/screenshots/inbox.png) | ![工作与工时](./public/screenshots/worklogs.png) |
 
 | 项目与人员多维分析 | 个人日历 |
 | --- | --- |
@@ -87,3 +91,7 @@ Agent 可以使用 CLI 读取或写入本地工作库。存在多个候选库时
 
 - **[软件与 CLI 使用手册](./docs/user-guide.md)** · [文档索引](./docs/README.md) · [产品需求](./docs/01-product-prd.md) · [模块与交互](./docs/05-modules-spec.md) · [本地资料](./docs/03-local-filesystem-spec.md)
 - 本项目采用 [Apache-2.0](./LICENSE)；第三方依赖遵循各自许可。Highcharts 有独立许可条款，请根据实际用途核对 [Highcharts 许可](https://www.highcharts.com/license)及其[终端用户许可](https://www.highcharts.com/license-eula)。
+
+## 社区
+
+[LINUX DO](https://linux.do/)

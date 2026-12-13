@@ -486,6 +486,19 @@ async function handleClearWorkspace(): Promise<void> {
   confirmClear.value = false;
 }
 
+function handleResetSampleWorkspace(): void {
+  if (!store.isSampleMode || store.workspaceTransitionLabel) return;
+  store.openConfirmDialog({
+    title: '重置示例隔离工作区？',
+    message: '将使用最新内置智慧城市演示数据重建 pmbook-sample.db（不会影响正式生产数据库 pmbook.db）。确定继续吗？',
+    confirmText: '确认重置示例数据',
+    danger: true,
+    onConfirm: () => {
+      void store.resetSampleWorkspace();
+    },
+  });
+}
+
 function handleImportDatabase(): void {
   if (store.workspaceTransitionLabel) {
     store.pushToast(`正在${store.workspaceTransitionLabel}，请等待完成后再操作`, 'warn');
@@ -1288,6 +1301,23 @@ function handleImportDatabase(): void {
               @click="store.supplementSampleTimeline()"
             >
               补充示例
+            </button>
+          </div>
+
+          <div v-if="store.isSampleMode" class="setting-row">
+            <div>
+              <div class="setting-title">重置为最新内置示例数据</div>
+              <div class="setting-desc">
+                用最新内置智慧城市演示数据重建隔离示例库 <code>pmbook-sample.db</code>，不影响正式生产数据库。
+              </div>
+            </div>
+            <button
+              type="button"
+              class="btn-secondary"
+              :disabled="Boolean(store.workspaceTransitionLabel)"
+              @click="handleResetSampleWorkspace"
+            >
+              重置示例数据
             </button>
           </div>
 

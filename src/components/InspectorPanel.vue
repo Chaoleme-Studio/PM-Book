@@ -4,6 +4,7 @@ import { useInspectorFieldDrafts } from '@/composables/useInspectorFieldDrafts';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
+import SearchableSelect, { type SearchableSelectGroup, type SearchableSelectOption } from '@/components/SearchableSelect';
 import RecurringItemEditor from '@/features/inspector/RecurringItemEditor.vue';
 import { usePersonInspector } from '@/composables/usePersonInspector';
 import { FolderOpen, Paperclip, Pencil, Plus } from 'lucide-vue-next';
@@ -335,6 +336,13 @@ const parentRequirementOptions = computed<Array<{ id: string; label: string }>>(
   }));
 });
 
+const parentRequirementSelectOptions = computed<SearchableSelectOption[]>(() =>
+  parentRequirementOptions.value.map((opt) => ({
+    value: opt.id,
+    label: opt.label,
+  }))
+);
+
 const availableProjectContracts = computed<Contract[]>(() => {
   const item = activeItem.value;
   if (!item) return [];
@@ -367,6 +375,26 @@ const contractModuleSelectGroups = computed<
       })),
     };
   });
+});
+
+const contractModuleSearchGroups = computed<SearchableSelectGroup[]>(() => {
+  const groups: SearchableSelectGroup[] = [];
+  if (activeItem.value?.parentId) {
+    groups.push({
+      label: '',
+      options: [{ value: '__INHERIT__', label: '跟随上级需求继承功能模块' }],
+    });
+  }
+  for (const grp of contractModuleSelectGroups.value) {
+    groups.push({
+      label: grp.contractLabel,
+      options: [
+        { value: `${grp.contractId}\u0000`, label: '仅关联合同（未指定功能模块）' },
+        ...grp.modules.map((mod) => ({ value: mod.value, label: mod.label })),
+      ],
+    });
+  }
+  return groups;
 });
 
 const selectedContractModuleKey = computed<string>(() => {
@@ -446,6 +474,27 @@ const availableFilesToLinkForItem = computed<LocalFileRef[]>(() => {
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
 });
+
+const availableFileSelectOptions = computed<SearchableSelectOption[]>(() => {
+  const item = activeItem.value;
+  return availableFilesToLinkForItem.value.map((f) => ({
+    value: f.id,
+    label: `${
+      f.projectId && item && f.projectId !== item.projectId
+        ? `[${store.getProject(f.projectId)?.name || f.projectId}] `
+        : ''
+    }${f.relativePath || `${f.folder}/${f.name}`}`,
+    keywords: `${f.name} ${f.folder} ${f.relativePath || ''}`,
+  }));
+});
+
+const availableItemSelectOptionsForFile = computed<SearchableSelectOption[]>(() =>
+  availableItemsToLinkForFile.value.map((w) => ({
+    value: w.id,
+    label: `${w.id} · ${w.title}`,
+    keywords: `${w.id} ${w.title} ${w.type} ${store.getProject(w.projectId)?.name ?? ''}`,
+  }))
+);
 
 // Editor drafts are kept separately from the current database values. A
 // refresh can update clean fields without touching an in-progress input.
@@ -788,6 +837,14 @@ const availableLinkedItems = computed<WorkItem[]>(() => {
   return store.workItems.filter((w) => !existing.has(w.id));
 });
 
+const availableLinkedItemOptions = computed<SearchableSelectOption[]>(() =>
+  availableLinkedItems.value.map((w) => ({
+    value: w.id,
+    label: `${w.id} · ${w.title.slice(0, 14)}`,
+    keywords: `${w.id} ${w.title} ${w.type} ${store.getProject(w.projectId)?.name ?? ''}`,
+  }))
+);
+
 const contractClauseOptions = computed(() => {
   const item = activeItem.value;
   const list: Array<{
@@ -815,6 +872,23 @@ const contractClauseOptions = computed(() => {
     }
   }
   return list.sort((a, b) => Number(b.isSameProject) - Number(a.isSameProject));
+});
+
+const contractClauseSelectOptions = computed<SearchableSelectOption[]>(() => {
+  const list = contractClauseOptions.value.map((opt) => ({
+    value: opt.key,
+    label: opt.label,
+  }));
+  if (
+    activeItem.value?.contractRef &&
+    !contractClauseOptions.value.some((o) => o.key === selectedContractClauseKey.value)
+  ) {
+    list.unshift({
+      value: selectedContractClauseKey.value,
+      label: activeContractSummary.value,
+    });
+  }
+  return list;
 });
 
 const selectedContractClauseKey = computed<string>(() => {
@@ -853,6 +927,21 @@ const sortedFilesForSource = computed(() => {
     return String(a.name || '').localeCompare(String(b.name || ''));
   });
 });
+
+const sourceMeetingOptions = computed<SearchableSelectOption[]>(() =>
+  sortedMeetingsForSource.value.map((m) => ({
+    value: m.id,
+    label: `${m.date} · ${m.title}`,
+  }))
+);
+
+const sourceFileOptions = computed<SearchableSelectOption[]>(() =>
+  sortedFilesForSource.value.map((f) => ({
+    value: f.id,
+    label: `${f.folder}/${f.name}`,
+    keywords: `${f.relativePath || ''} ${f.name} ${f.folder}`,
+  }))
+);
 
 watch(
   () => activeItem.value?.id,
@@ -2088,17 +2177,15 @@ onUnmounted(() => {
             <div class="insp-stack-md">
               <label class="insp-field">
                 <span class="kv-label">上级需求（支持无限父子层级，仅可选需求节点）</span>
-                <select
-                  :value="activeItem.parentId ?? ''"
-                  class="mini-select insp-ctrl-sm"
+                <SearchableSelect
+                  :model-value="activeItem.parentId ?? ''"
+                  class="insp-ctrl-sm"
                   aria-label="上级需求"
+                  search-placeholder="输入需求编号或标题搜索..."
+                  :empty-option="{ value: '', label: '无上级（顶层独立）' }"
+                  :options="parentRequirementSelectOptions"
                   @change="handleParentChange"
-                >
-                  <option value="">无上级（顶层独立）</option>
-                  <option v-for="opt in parentRequirementOptions" :key="opt.id" :value="opt.id">
-                    {{ opt.label }}
-                  </option>
-                </select>
+                />
               </label>
 
               <div
@@ -2299,27 +2386,15 @@ onUnmounted(() => {
             <div class="insp-stack-md">
               <label class="insp-field">
                 <span class="kv-label">合同 / 多级功能模块</span>
-                <select
-                  :value="selectedContractModuleKey"
-                  class="mini-select insp-ctrl-sm"
+                <SearchableSelect
+                  :model-value="selectedContractModuleKey"
+                  class="insp-ctrl-sm"
                   aria-label="合同功能模块"
+                  search-placeholder="搜索合同或模块编码/名称..."
+                  :empty-option="{ value: '', label: '未关联合同功能模块' }"
+                  :groups="contractModuleSearchGroups"
                   @change="handleContractModuleChange"
-                >
-                  <option value="">未关联合同功能模块</option>
-                  <option v-if="activeItem.parentId" value="__INHERIT__">跟随上级需求继承功能模块</option>
-                  <optgroup
-                    v-for="grp in contractModuleSelectGroups"
-                    :key="grp.contractId"
-                    :label="grp.contractLabel"
-                  >
-                    <option :value="`${grp.contractId}\u0000`">
-                      仅关联合同（未指定功能模块）
-                    </option>
-                    <option v-for="mod in grp.modules" :key="mod.value" :value="mod.value">
-                      {{ mod.label }}
-                    </option>
-                  </optgroup>
-                </select>
+                />
               </label>
 
               <!-- Module Change Directory Migration Prompt -->
@@ -2835,18 +2910,16 @@ onUnmounted(() => {
                   ×
                 </button>
               </span>
-              <select
+              <SearchableSelect
                 v-if="availableLinkedItems.length > 0"
                 v-model="linkedItemToAdd"
-                class="mini-select insp-header-select-wide"
+                class="insp-header-select-wide"
                 aria-label="关联其他事项"
+                search-placeholder="搜索编号或标题..."
+                :empty-option="{ value: '', label: '+ 关联依赖/同源事项...' }"
+                :options="availableLinkedItemOptions"
                 @change="handleAddLinkedItem"
-              >
-                <option value="">+ 关联依赖/同源事项...</option>
-                <option v-for="w in availableLinkedItems" :key="w.id" :value="w.id">
-                  {{ w.id }} · {{ w.title.slice(0, 14) }}
-                </option>
-              </select>
+              />
             </div>
           </div>
 
@@ -2896,28 +2969,18 @@ onUnmounted(() => {
               📄 {{ activeContractSummary }}
             </div>
             <template v-if="contractClauseOptions.length > 0">
-              <select
-                class="mini-select insp-ctrl-sm"
-                :value="selectedContractClauseKey"
+              <SearchableSelect
+                :model-value="selectedContractClauseKey"
+                class="insp-ctrl-sm"
                 aria-label="关联合同条款"
+                search-placeholder="搜索条款编号或标题..."
+                :empty-option="{
+                  value: '',
+                  label: activeItem.contractRef ? '不关联合同条款（清除）' : '+ 选择要关联的合同条款...',
+                }"
+                :options="contractClauseSelectOptions"
                 @change="handleContractClauseChange"
-              >
-                <option value="">
-                  {{ activeItem.contractRef ? '不关联合同条款（清除）' : '+ 选择要关联的合同条款...' }}
-                </option>
-                <option
-                  v-if="
-                    activeItem.contractRef &&
-                    !contractClauseOptions.some((o) => o.key === selectedContractClauseKey)
-                  "
-                  :value="selectedContractClauseKey"
-                >
-                  {{ activeContractSummary }}
-                </option>
-                <option v-for="opt in contractClauseOptions" :key="opt.key" :value="opt.key">
-                  {{ opt.label }}
-                </option>
-              </select>
+              />
             </template>
             <div
               v-else
@@ -2973,30 +3036,26 @@ onUnmounted(() => {
                 v-if="isMeetingSourceType(sourceTypeDraft) || sourceTypeDraft === '本地文件'"
                 class="insp-source-picker-row"
               >
-                <select
+                <SearchableSelect
                   v-if="isMeetingSourceType(sourceTypeDraft)"
                   v-model="sourceRefIdDraft"
-                  class="mini-select insp-ctrl-sm"
+                  class="insp-ctrl-sm"
                   aria-label="关联已有会议"
+                  search-placeholder="搜索日期或会议标题..."
+                  :empty-option="{ value: '', label: '不关联具体会议（仅手工文字来源）' }"
+                  :options="sourceMeetingOptions"
                   @change="handleNewSourceObjectPick"
-                >
-                  <option value="">不关联具体会议（仅手工文字来源）</option>
-                  <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
-                    {{ m.date }} · {{ m.title }}
-                  </option>
-                </select>
-                <select
+                />
+                <SearchableSelect
                   v-else
                   v-model="sourceRefIdDraft"
-                  class="mini-select insp-ctrl-sm"
+                  class="insp-ctrl-sm"
                   aria-label="关联已有本地文件"
+                  search-placeholder="搜索文件名或目录..."
+                  :empty-option="{ value: '', label: '不关联具体文件（仅手工文字来源）' }"
+                  :options="sourceFileOptions"
                   @change="handleNewSourceObjectPick"
-                >
-                  <option value="">不关联具体文件（仅手工文字来源）</option>
-                  <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
-                    {{ f.folder }}/{{ f.name }}
-                  </option>
-                </select>
+                />
               </div>
               <div class="insp-source-actions-row">
                 <input
@@ -3042,30 +3101,26 @@ onUnmounted(() => {
                           aria-label="编辑来源标题"
                         />
                       </div>
-                      <select
+                      <SearchableSelect
                         v-if="isMeetingSourceType(editSourceType)"
                         v-model="editSourceRefId"
-                        class="mini-select insp-ctrl-sm"
+                        class="insp-ctrl-sm"
                         aria-label="编辑关联会议"
+                        search-placeholder="搜索日期或会议标题..."
+                        :empty-option="{ value: '', label: '不关联具体会议' }"
+                        :options="sourceMeetingOptions"
                         @change="handleEditSourceObjectPick"
-                      >
-                        <option value="">不关联具体会议</option>
-                        <option v-for="m in sortedMeetingsForSource" :key="m.id" :value="m.id">
-                          {{ m.date }} · {{ m.title }}
-                        </option>
-                      </select>
-                      <select
+                      />
+                      <SearchableSelect
                         v-else-if="editSourceType === '本地文件'"
                         v-model="editSourceRefId"
-                        class="mini-select insp-ctrl-sm"
+                        class="insp-ctrl-sm"
                         aria-label="编辑关联文件"
+                        search-placeholder="搜索文件名或目录..."
+                        :empty-option="{ value: '', label: '不关联具体文件' }"
+                        :options="sourceFileOptions"
                         @change="handleEditSourceObjectPick"
-                      >
-                        <option value="">不关联具体文件</option>
-                        <option v-for="f in sortedFilesForSource" :key="f.id" :value="f.id">
-                          {{ f.folder }}/{{ f.name }}
-                        </option>
-                      </select>
+                      />
                       <div class="insp-source-actions-row">
                         <input
                           v-model="editSourceQuote"
@@ -3492,21 +3547,15 @@ onUnmounted(() => {
               </button>
             </div>
             <div v-if="availableFilesToLinkForItem.length > 0" class="insp-mb-8">
-              <select
+              <SearchableSelect
                 v-model="fileToLink"
-                class="mini-select insp-ctrl-sm"
+                class="insp-ctrl-sm"
                 aria-label="关联本地文件"
+                search-placeholder="搜索文件名或相对路径..."
+                :empty-option="{ value: '', label: `+ 选择要关联的本地资料 (${availableFilesToLinkForItem.length})...` }"
+                :options="availableFileSelectOptions"
                 @change="handleLinkFileToItem"
-              >
-                <option value="">+ 选择要关联的本地资料 ({{ availableFilesToLinkForItem.length }})...</option>
-                <option v-for="f in availableFilesToLinkForItem" :key="f.id" :value="f.id">
-                  {{
-                    f.projectId && f.projectId !== activeItem.projectId
-                      ? `[${store.getProject(f.projectId)?.name || f.projectId}] `
-                      : ''
-                  }}{{ f.relativePath || `${f.folder}/${f.name}` }}
-                </option>
-              </select>
+              />
             </div>
             <div class="source-chip-list">
               <template v-if="itemLinkedFiles.length > 0">
@@ -3879,17 +3928,15 @@ onUnmounted(() => {
             <span>关联业务事项 ({{ fileLinkedWorkItems.length }})</span>
           </div>
           <div v-if="availableItemsToLinkForFile.length > 0" class="insp-mb-8">
-            <select
+            <SearchableSelect
               v-model="itemToLinkForFile"
-              class="mini-select insp-ctrl-sm"
+              class="insp-ctrl-sm"
               aria-label="关联业务事项"
+              search-placeholder="搜索事项编号、标题或项目..."
+              :empty-option="{ value: '', label: `+ 选择要关联的事项 (${availableItemsToLinkForFile.length})...` }"
+              :options="availableItemSelectOptionsForFile"
               @change="handleLinkItemToFile"
-            >
-              <option value="">+ 选择要关联的事项 ({{ availableItemsToLinkForFile.length }})...</option>
-              <option v-for="w in availableItemsToLinkForFile" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.title }}
-              </option>
-            </select>
+            />
           </div>
           <div class="source-chip-list">
             <template v-if="fileLinkedWorkItems.length > 0">
@@ -4260,6 +4307,11 @@ onUnmounted(() => {
 
 .insp-ctrl-sm {
   width: 100%;
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.insp-ctrl-sm :deep(.searchable-select__trigger.mini-select) {
   height: 27px;
   font-size: 11.5px;
 }
@@ -4728,6 +4780,11 @@ onUnmounted(() => {
   font-size: 11px;
   min-width: 150px;
   max-width: 210px;
+}
+
+.insp-header-select-wide :deep(.searchable-select__trigger.mini-select) {
+  height: 25px;
+  font-size: 11px;
 }
 
 .insp-count-muted {

@@ -102,7 +102,7 @@ test('quick capture preserves unassigned, recognized, selected and contextual pr
 
     await open();
     await choose('选择录入类型', '任务');
-    await typeText('请处理 #集团数据治理平台');
+    await typeText('请处理 #城市时空数据治理平台');
     assert.equal(select('选择归属项目').value, 'P-003', '#项目名称应识别项目');
     item = await submit();
     assert.equal(item.projectId, 'P-003');

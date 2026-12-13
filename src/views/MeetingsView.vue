@@ -4,6 +4,7 @@ import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
 import MeetingChaptersPanel from '@/features/meetings/MeetingChaptersPanel.vue';
 import NotesView from '@/views/NotesView.vue';
+import SearchableSelect, { type SearchableSelectGroup, type SearchableSelectOption } from '@/components/SearchableSelect';
 import {
   Check,
   ExternalLink,
@@ -12,6 +13,7 @@ import {
   FolderSearch,
   Pencil,
   Plus,
+  Search,
   Trash2,
   Video,
   Volume2,
@@ -74,6 +76,7 @@ onBeforeUnmount(() => {
 const selectedProjectFilter = ref<string>(store.activeTab.projectId ?? 'ALL');
 const selectedWorkItemFilter = ref('');
 const includeFilteredItemChildren = ref(true);
+const meetingSearchQuery = ref('');
 const meetingItemToLink = ref('');
 
 const showCreateForm = ref(false);
@@ -372,6 +375,16 @@ const currentMeeting = computed<Meeting | null>(() => {
   );
 });
 
+const visibleMeetings = computed<Meeting[]>(() => {
+  const terms = meetingSearchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return scopedMeetings.value;
+  return scopedMeetings.value.filter((m) => {
+    const projName = store.getProject(m.projectId)?.name || '未归属项目';
+    const haystack = `${m.id} ${m.title} ${m.date} ${m.location ?? ''} ${m.summary ?? ''} ${projName}`.toLowerCase();
+    return terms.every((t) => haystack.includes(t));
+  });
+});
+
 const allMeetingItemLinks = computed(() => linkedMeetingsForItems(store.meetings, store.workItems));
 const currentMeetingItemLinks = computed(() => {
   const meeting = currentMeeting.value;
@@ -385,9 +398,24 @@ const availableMeetingItems = computed(() => {
   const linked = new Set(currentMeetingItems.value.map((item) => item.id));
   return store.workItems.filter((item) => !linked.has(item.id));
 });
+const workItemFilterOptions = computed<SearchableSelectOption[]>(() =>
+  store.workItems.map((item) => ({
+    value: item.id,
+    label: `${item.type} · ${item.title} · ${store.getProject(item.projectId)?.name || '未归属项目'}`,
+    keywords: `${item.id} ${item.type} ${item.title} ${store.getProject(item.projectId)?.name || ''}`,
+  }))
+);
+const availableMeetingItemOptions = computed<SearchableSelectOption[]>(() =>
+  availableMeetingItems.value.map((item) => ({
+    value: item.id,
+    label: `${item.type} · ${item.title} · ${store.getProject(item.projectId)?.name || '未归属项目'}`,
+    keywords: `${item.id} ${item.type} ${item.title} ${store.getProject(item.projectId)?.name || ''}`,
+  }))
+);
 const selectedFilterItem = computed(() => store.workItems.find((item) => item.id === selectedWorkItemFilter.value));
 watch(selectedWorkItemFilter, () => { includeFilteredItemChildren.value = true; });
 watch(() => currentMeeting.value?.id, () => { meetingItemToLink.value = ''; });
+watch(() => store.activeWorkspaceNamespace, () => { meetingSearchQuery.value = ''; });
 
 function meetingItemLinkLabels(itemId: string): string[] {
   const kinds = new Set(currentMeetingItemLinks.value?.evidence.filter((entry) => entry.itemId === itemId).map((entry) => entry.kind));
@@ -506,6 +534,33 @@ function contractModuleGroupsForProject(projectId: string): Array<{
 const selectableWorkItems = computed(() => selectableWorkItemsForProject(candProjectId.value));
 const inlineParentOptions = computed(() => parentOptionsForProject(candProjectId.value));
 const inlineContractModuleGroups = computed(() => contractModuleGroupsForProject(candProjectId.value));
+
+function workItemSelectOptionsForProject(projectId: string, labelPrefix = ''): SearchableSelectOption[] {
+  return selectableWorkItemsForProject(projectId).map((item) => ({
+    value: item.id,
+    label: `${labelPrefix}[${item.type}] ${item.id} · ${item.title.slice(0, 20)}`,
+    keywords: `${item.id} ${item.type} ${item.status} ${item.title}`,
+  }));
+}
+
+function parentSelectOptionsForProject(projectId: string): SearchableSelectOption[] {
+  return parentOptionsForProject(projectId).map((opt) => ({
+    value: opt.id,
+    label: opt.label,
+    keywords: opt.label,
+  }));
+}
+
+function contractModuleSelectGroupsForProject(projectId: string): SearchableSelectGroup[] {
+  return contractModuleGroupsForProject(projectId).map((grp) => ({
+    label: grp.contractLabel,
+    options: grp.modules.map((mod) => ({
+      value: mod.id,
+      label: mod.label,
+      keywords: `${grp.contractLabel} ${mod.label} ${mod.id}`,
+    })),
+  }));
+}
 
 function detectMediaKind(fileNameOrPath: string): MeetingMediaFile['kind'] {
   const clean = fileNameOrPath.split(/[?#]/)[0];
@@ -1350,12 +1405,16 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             {{ p.name }}
           </option>
         </select>
-        <select v-model="selectedWorkItemFilter" class="mini-select" aria-label="按需求或任务筛选会议">
-          <option value="">全部需求 / 任务</option>
-          <option v-for="item in store.workItems" :key="item.id" :value="item.id">
-            {{ item.type }} · {{ item.title }} · {{ store.getProject(item.projectId)?.name || '未归属项目' }}
-          </option>
-        </select>
+        <SearchableSelect
+          v-model="selectedWorkItemFilter"
+          class="meeting-toolbar-item-filter"
+          trigger-class="mini-select"
+          aria-label="按需求或任务筛选会议"
+          placeholder="全部需求 / 任务"
+          search-placeholder="搜索需求或任务..."
+          :empty-option="{ value: '', label: '全部需求 / 任务' }"
+          :options="workItemFilterOptions"
+        />
         <label v-if="selectedFilterItem?.type === '需求'" class="meeting-filter-children">
           <input v-model="includeFilteredItemChildren" type="checkbox" />包含子项
         </label>
@@ -1525,10 +1584,31 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
       <!-- Left: Meeting List Card -->
       <div class="meeting-list-card">
         <div class="panel-head">
-          <span class="panel-title">会议列表 ({{ scopedMeetings.length }})</span>
+          <span class="panel-title">会议列表 ({{ visibleMeetings.length }}<template v-if="visibleMeetings.length !== scopedMeetings.length">/{{ scopedMeetings.length }}</template>)</span>
+        </div>
+        <div class="meeting-list-search">
+          <Search :size="13" />
+          <input
+            v-model="meetingSearchQuery"
+            type="search"
+            class="mini-input meeting-list-search-input"
+            aria-label="搜索会议列表"
+            placeholder="搜索会议标题、日期、地点..."
+          />
+        </div>
+        <div v-if="visibleMeetings.length === 0" class="meeting-list-empty">
+          <div>没有匹配的会议，请调整搜索关键词</div>
+          <button
+            v-if="meetingSearchQuery.trim()"
+            type="button"
+            class="text-btn"
+            @click="meetingSearchQuery = ''"
+          >
+            清空搜索
+          </button>
         </div>
         <div
-          v-for="m in scopedMeetings"
+          v-for="m in visibleMeetings"
           :key="m.id"
           class="meeting-list-item"
           :class="{ active: currentMeeting?.id === m.id }"
@@ -1864,12 +1944,16 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                   @click="unlinkManualMeetingItem(item.id)">解除手工关联</button>
               </div>
               <div class="meeting-associated-picker">
-                <select v-model="meetingItemToLink" class="mini-select" aria-label="选择关联需求或任务">
-                  <option value="">选择需求 / 任务</option>
-                  <option v-for="item in availableMeetingItems" :key="item.id" :value="item.id">
-                    {{ item.type }} · {{ item.title }} · {{ store.getProject(item.projectId)?.name || '未归属项目' }}
-                  </option>
-                </select>
+                <SearchableSelect
+                  v-model="meetingItemToLink"
+                  class="meeting-associated-select"
+                  trigger-class="mini-select"
+                  aria-label="选择关联需求或任务"
+                  placeholder="选择需求 / 任务"
+                  search-placeholder="搜索需求或任务..."
+                  :empty-option="{ value: '', label: '选择需求 / 任务' }"
+                  :options="availableMeetingItemOptions"
+                />
                 <button type="button" class="btn-secondary meeting-mini-btn" :disabled="!meetingItemToLink" @click="linkMeetingItem">关联</button>
               </div>
             </section>
@@ -2140,21 +2224,17 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     </select>
 
                     <template v-if="cand.mode === 'append'">
-                      <select
-                        :value="cand.targetItemId || ''"
-                        class="mini-select meeting-cand-ctrl meeting-cand-target"
+                      <SearchableSelect
+                        :model-value="cand.targetItemId || ''"
+                        class="meeting-cand-target"
+                        trigger-class="mini-select meeting-cand-ctrl"
                         aria-label="选择要追加推进的已有需求或任务"
+                        placeholder="请选择已有需求 / 任务..."
+                        search-placeholder="搜索已有需求或任务..."
+                        :empty-option="{ value: '', label: '请选择已有需求 / 任务...' }"
+                        :options="workItemSelectOptionsForProject(resolvedCandidateProjectId(cand))"
                         @change="onCandidateTargetItemChange(currentMeeting.id, cand.id, $event)"
-                      >
-                        <option value="">请选择已有需求 / 任务...</option>
-                        <option
-                          v-for="item in selectableWorkItemsForProject(resolvedCandidateProjectId(cand))"
-                          :key="item.id"
-                          :value="item.id"
-                        >
-                          [{{ item.type }}] {{ item.id }} · {{ item.title.slice(0, 20) }}
-                        </option>
-                      </select>
+                      />
                     </template>
                     <template v-else>
                       <select
@@ -2187,39 +2267,29 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         @change="onCandidateDueDateChange(currentMeeting.id, cand.id, $event)"
                       />
 
-                      <select
-                        :value="cand.parentId || ''"
-                        class="mini-select meeting-cand-ctrl meeting-cand-parent"
+                      <SearchableSelect
+                        :model-value="cand.parentId || ''"
+                        class="meeting-cand-parent"
+                        trigger-class="mini-select meeting-cand-ctrl"
                         aria-label="所属上级需求（可选）"
+                        placeholder="上级需求：无"
+                        search-placeholder="搜索上级需求..."
+                        :empty-option="{ value: '', label: '上级需求：无' }"
+                        :options="parentSelectOptionsForProject(resolvedCandidateProjectId(cand))"
                         @change="onCandidateParentChange(currentMeeting.id, cand.id, $event)"
-                      >
-                        <option value="">上级需求：无</option>
-                        <option
-                          v-for="opt in parentOptionsForProject(resolvedCandidateProjectId(cand))"
-                          :key="opt.id"
-                          :value="opt.id"
-                        >
-                          {{ opt.label }}
-                        </option>
-                      </select>
+                      />
 
-                      <select
-                        :value="cand.contractModuleId || ''"
-                        class="mini-select meeting-cand-ctrl meeting-cand-module"
+                      <SearchableSelect
+                        :model-value="cand.contractModuleId || ''"
+                        class="meeting-cand-module"
+                        trigger-class="mini-select meeting-cand-ctrl"
                         aria-label="合同功能模块（可选）"
+                        placeholder="合同模块：不挂载"
+                        search-placeholder="搜索合同或模块..."
+                        :empty-option="{ value: '', label: '合同模块：不挂载' }"
+                        :groups="contractModuleSelectGroupsForProject(resolvedCandidateProjectId(cand))"
                         @change="onCandidateContractModuleChange(currentMeeting.id, cand.id, $event)"
-                      >
-                        <option value="">合同模块：不挂载</option>
-                        <optgroup
-                          v-for="grp in contractModuleGroupsForProject(resolvedCandidateProjectId(cand))"
-                          :key="grp.contractId"
-                          :label="grp.contractLabel"
-                        >
-                          <option v-for="mod in grp.modules" :key="mod.id" :value="mod.id">
-                            {{ mod.label }}
-                          </option>
-                        </optgroup>
-                      </select>
+                      />
                     </template>
                   </div>
                 </div>
@@ -2241,20 +2311,16 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 />
                 <div class="meeting-composer-foot">
                   <div class="meeting-composer-controls">
-                    <select
+                    <SearchableSelect
                       v-model="candTargetItemId"
-                      class="mini-select meeting-composer-target"
+                      class="meeting-composer-target"
+                      trigger-class="mini-select"
                       aria-label="关联已有事项"
-                    >
-                      <option value="">确认后：生成新工作项</option>
-                      <option
-                        v-for="item in selectableWorkItems"
-                        :key="item.id"
-                        :value="item.id"
-                      >
-                        追加至 [{{ item.type }}] {{ item.id }} · {{ item.title.slice(0, 18) }}
-                      </option>
-                    </select>
+                      placeholder="确认后：生成新工作项"
+                      search-placeholder="搜索已有需求或任务..."
+                      :empty-option="{ value: '', label: '确认后：生成新工作项' }"
+                      :options="workItemSelectOptionsForProject(candProjectId, '追加至 ')"
+                    />
                     <select
                       v-if="!candTargetItemId"
                       v-model="candItemType"
@@ -2301,34 +2367,28 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       title="截止日期（可空）"
                       aria-label="新行动项截止日期"
                     />
-                    <select
+                    <SearchableSelect
                       v-if="!candTargetItemId"
                       v-model="candParentId"
-                      class="mini-select meeting-composer-parent"
+                      class="meeting-composer-parent"
+                      trigger-class="mini-select"
                       aria-label="新行动项上级需求"
-                    >
-                      <option value="">上级需求：无</option>
-                      <option v-for="opt in inlineParentOptions" :key="opt.id" :value="opt.id">
-                        {{ opt.label }}
-                      </option>
-                    </select>
-                    <select
+                      placeholder="上级需求：无"
+                      search-placeholder="搜索上级需求..."
+                      :empty-option="{ value: '', label: '上级需求：无' }"
+                      :options="parentSelectOptionsForProject(candProjectId)"
+                    />
+                    <SearchableSelect
                       v-if="!candTargetItemId"
                       v-model="candContractModuleId"
-                      class="mini-select meeting-composer-module"
+                      class="meeting-composer-module"
+                      trigger-class="mini-select"
                       aria-label="新行动项合同模块"
-                    >
-                      <option value="">合同模块：不挂载</option>
-                      <optgroup
-                        v-for="grp in inlineContractModuleGroups"
-                        :key="grp.contractId"
-                        :label="grp.contractLabel"
-                      >
-                        <option v-for="mod in grp.modules" :key="mod.id" :value="mod.id">
-                          {{ mod.label }}
-                        </option>
-                      </optgroup>
-                    </select>
+                      placeholder="合同模块：不挂载"
+                      search-placeholder="搜索合同或模块..."
+                      :empty-option="{ value: '', label: '合同模块：不挂载' }"
+                      :groups="contractModuleSelectGroupsForProject(candProjectId)"
+                    />
                   </div>
                   <button
                     type="submit"
@@ -2463,7 +2523,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 .meeting-associated-items { margin: 0 0 12px; }
 .meeting-associated-row { padding: 4px 0; }
 .meeting-associated-picker { margin-top: 8px; }
-.meeting-associated-picker select { flex: 1; min-width: 180px; }
+.meeting-associated-select { flex: 1 1 180px; min-width: 0; }
 .meeting-form-body {
   display: flex;
   flex-direction: column;
@@ -2539,6 +2599,40 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.meeting-toolbar-item-filter {
+  min-width: 190px;
+  max-width: 260px;
+}
+
+.meeting-associated-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.meeting-list-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+}
+
+.meeting-list-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 25px;
+  font-size: 11.5px;
+}
+
+.meeting-list-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .meeting-list-item {

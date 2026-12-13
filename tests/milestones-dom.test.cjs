@@ -73,10 +73,10 @@ test('milestone contract and module selectors render and filter in both views', 
     assert.ok(contractSelect(), '模块时间轴视图仍应显示合同筛选');
     assert.ok(moduleSelect(), '选中合同后应显示模块筛选');
     const findModuleRow = (name) => [...target.querySelectorAll('.module-gantt__name')].find((row) => row.querySelector('.module-gantt__module')?.textContent.trim() === name);
-    const goodsRow = findModuleRow('商品标准化');
+    const goodsRow = findModuleRow('感知设备标准化');
     assert.ok(goodsRow, '功能模块名应作为主要内容显示');
-    assert.match(goodsRow.querySelector('.module-gantt__path').textContent, /商品管理\s*\/\s*商品标准化/);
-    assert.match(goodsRow.title, /人保 e采商城二期研发与集成技术服务合同.*商品管理.*商品标准化/);
+    assert.match(goodsRow.querySelector('.module-gantt__path').textContent, /城市体征感知\s*\/\s*感知设备标准化/);
+    assert.match(goodsRow.title, /城市大脑综合治理平台二期研发与集成技术服务合同.*城市体征感知.*感知设备标准化/);
     assert.equal(goodsRow.querySelector('.module-gantt__contract'), null, '选定合同后不重复合同名');
     await choose(moduleSelect(), 'MOD-001');
     assert.match(target.textContent, /商品模块上线/);
@@ -86,10 +86,10 @@ test('milestone contract and module selectors render and filter in both views', 
     assert.doesNotMatch(target.textContent, /商品模块上线/);
     await choose(contractSelect(), 'ALL');
     assert.equal(moduleSelect(), null, '全部合同时模块筛选应隐藏');
-    const globalGoodsRow = findModuleRow('商品标准化');
+    const globalGoodsRow = findModuleRow('感知设备标准化');
     assert.ok(globalGoodsRow);
-    assert.match(globalGoodsRow.querySelector('.module-gantt__contract').textContent, /HT-2026-ECAI-002/);
-    assert.match(globalGoodsRow.querySelector('.module-gantt__contract').textContent, /人保 e采商城/);
+    assert.match(globalGoodsRow.querySelector('.module-gantt__contract').textContent, /HT-2026-CITY-002/);
+    assert.match(globalGoodsRow.querySelector('.module-gantt__contract').textContent, /城市大脑综合治理平台/);
   } finally {
     app?.unmount();
     if (store) await store.flushPendingPersistence();

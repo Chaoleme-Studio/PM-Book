@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
 import MentionText from '@/components/MentionText.vue';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import {
   AlertTriangle,
   Check,
@@ -133,6 +134,22 @@ const editSelectableWorkItems = computed<WorkItem[]>(() => {
   }
   return list;
 });
+
+const selectableWorkItemOptions = computed<SearchableSelectOption[]>(() =>
+  selectableWorkItems.value.map((w) => ({
+    value: w.id,
+    label: `${w.id} · ${w.title.slice(0, 14)}`,
+    keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+  }))
+);
+
+const editSelectableWorkItemOptions = computed<SearchableSelectOption[]>(() =>
+  editSelectableWorkItems.value.map((w) => ({
+    value: w.id,
+    label: `${w.id} · ${w.title}`,
+    keywords: `${w.id} ${w.type} ${w.status} ${w.title}`,
+  }))
+);
 
 watch(newProjectId, () => {
   if (newLinkedItemId.value && !selectableWorkItems.value.some((w) => w.id === newLinkedItemId.value)) {
@@ -520,12 +537,16 @@ function confirmDelete(r: RiskItem): void {
 
           <div class="field-group">
             <span class="field-label">关联事项</span>
-            <select v-model="newLinkedItemId" class="field-select" aria-label="关联事项（可选）">
-              <option value="">不关联特定事项</option>
-              <option v-for="w in selectableWorkItems" :key="w.id" :value="w.id">
-                {{ w.id }} · {{ w.title.slice(0, 14) }}
-              </option>
-            </select>
+            <SearchableSelect
+              v-model="newLinkedItemId"
+              class="searchable-select--full"
+              trigger-class="field-select"
+              aria-label="关联事项（可选）"
+              placeholder="不关联特定事项"
+              search-placeholder="搜索事项编号或标题..."
+              :empty-option="{ value: '', label: '不关联特定事项' }"
+              :options="selectableWorkItemOptions"
+            />
           </div>
         </div>
 
@@ -697,12 +718,16 @@ function confirmDelete(r: RiskItem): void {
 
                       <div class="field-group">
                         <span class="field-label">关联事项</span>
-                        <select v-model="editLinkedItemId" class="field-select" aria-label="关联事项">
-                          <option value="">不关联事项</option>
-                          <option v-for="w in editSelectableWorkItems" :key="w.id" :value="w.id">
-                            {{ w.id }} · {{ w.title }}
-                          </option>
-                        </select>
+                        <SearchableSelect
+                          v-model="editLinkedItemId"
+                          class="searchable-select--full"
+                          trigger-class="field-select"
+                          aria-label="关联事项"
+                          placeholder="不关联事项"
+                          search-placeholder="搜索事项编号或标题..."
+                          :empty-option="{ value: '', label: '不关联事项' }"
+                          :options="editSelectableWorkItemOptions"
+                        />
                       </div>
                     </div>
 

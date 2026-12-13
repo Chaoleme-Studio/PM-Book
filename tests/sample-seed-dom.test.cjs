@@ -139,11 +139,11 @@ test('new sample has calendar spans and module milestones without changing the e
     await mount('CalendarView');
     assert.ok(target.querySelector('textarea[aria-label="工作内容说明"]'), 'the real mention editor must render its textarea');
     assert.deepEqual(vueWarnings, [], 'mounting the calendar must not emit Vue warnings');
-    assert.ok([...target.querySelectorAll('[title]')].some((element) => element.title.includes('价格监控接口联调与验收准备（示例排期）') && element.title.includes(' ~ ')), 'default month should render the explicit multiday item');
+    assert.ok([...target.querySelectorAll('[title]')].some((element) => element.title.includes('路网监测接口联调与验收准备（示例排期）') && element.title.includes(' ~ ')), 'default month should render the explicit multiday item');
     assert.match(target.textContent, /直接关联二期付款 35% 节点/, 'WI-009 summary should display on calendar today view');
     const fixedWeek = target.querySelector('[aria-label="本周固定事项"]');
     assert.ok(fixedWeek);
-    for (const title of ['每周四商品标准化定量分析', '每周五项目风险回顾', '每月投入与人天复核']) {
+    for (const title of ['每周四设备标准化定量分析', '每周五项目风险回顾', '每月投入与人天复核']) {
       assert.ok(fixedWeek.textContent.includes(title), `默认日历未显示周期示例 ${title}`);
     }
     const projectFilter = target.querySelector('[aria-label="筛选项目"]');
@@ -153,15 +153,15 @@ test('new sample has calendar spans and module milestones without changing the e
     await vue.nextTick();
     assert.equal(fixedWeek.querySelectorAll('button.source-row').length, 3, '本人及示例项目筛选下仍显示三条周期示例');
     await mount('MilestonesView');
-    assert.match(target.textContent, /二期核心需求与外部比价方案终审/);
+    assert.match(target.textContent, /二期核心需求与外部感知数据方案终审/);
     const button = [...target.querySelectorAll('button')].find((element) => element.textContent.trim() === '合同功能时间轴');
     assert.ok(button);
     button.click();
     await vue.nextTick();
-    for (const title of ['价格监控功能试运行', '价格监控功能上线', '价格监控功能验收', '助农选品与结算试运行', '助农选品与结算上线', '助农选品与结算验收']) {
+    for (const title of ['路网监测功能试运行', '路网监测功能上线', '路网监测功能验收', '信号配时与效果评估试运行', '信号配时与效果评估上线', '信号配时与效果评估验收']) {
       assert.ok([...target.querySelectorAll('.module-gantt__point')].some((point) => point.title.includes(title)), `missing milestone ${title}`);
     }
-    assert.ok([...target.querySelectorAll('.module-gantt__range')].some((bar) => bar.title.includes('价格监控接口联调与验收准备')));
+    assert.ok([...target.querySelectorAll('.module-gantt__range')].some((bar) => bar.title.includes('路网监测接口联调与验收准备')));
     assert.deepEqual(vueWarnings, [], 'mounting the milestone view must not emit Vue warnings');
   } finally {
     app?.unmount();

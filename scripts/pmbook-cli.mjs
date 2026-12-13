@@ -1405,6 +1405,16 @@ function parseArgs(argv) {
     module: null,
     scope: null,
     risk: null,
+    code: null,
+    version: null,
+    vendor: null,
+    direction: 'receivable',
+    total: null,
+    paid: null,
+    'sign-date': null,
+    file: null,
+    replace: null,
+    'installments-file': null,
     actor: 'CLI',
     source: 'cli',
   };
@@ -1470,6 +1480,16 @@ function parseArgs(argv) {
     '--contract',
     '--module',
     '--scope',
+    '--code',
+    '--version',
+    '--vendor',
+    '--direction',
+    '--total',
+    '--paid',
+    '--sign-date',
+    '--file',
+    '--replace',
+    '--installments-file',
     '--actor',
     '--source',
   ]);
@@ -1692,6 +1712,9 @@ function printHelp() {
   items progress --id <WI-001> --text <进展说明> [--json]
                                                进展中的 @人员 会加入任务参与人
   items status --id <WI-001> --status <状态> [--reason <终止原因>] [--json]
+  contracts create --project <P-001> --name <名称> [--code <编号>] [--vendor <对方>] [--direction receivable|payable] [--total <总额>] [--paid <已付>] [--sign-date YYYY-MM-DD] [--version V1.0] [--json]
+  contracts update --id <CT-001> [--project P-001] [--name <名称>] [--code <编号>] [--vendor <对方>] [--direction receivable|payable] [--total <总额>] [--paid <已付>] [--sign-date YYYY-MM-DD] [--version V1.0] [--installments-file <路径>] [--json]
+  contracts modules-import --contract <CT-001> --file <modules.json> [--replace true|false] [--json]
   milestones create --project <P-001> --title <标题> [--contract CT-001] [--module MOD-001] [--phase <阶段>] [--date YYYY-MM-DD] [--owner U-ME] [--deliverables <交付物>] [--note <备注>] [--json]
   milestones update --id <MS-001> [--contract CT-001|none] [--module MOD-001|none] [--title ...] [--status 未开始|进行中|已完成|已延期] [--date YYYY-MM-DD] [--phase ...] [--deliverables ...] [--note ...] [--json]
   risks create --project <P-001> --title <标题> [--kind 风险|问题|决策] [--level 高|中|低] [--probability 高|中|低] [--mitigation <应对措施>] [--owner U-ME] [--item WI-001] [--due YYYY-MM-DD] [--json]
@@ -1792,6 +1815,9 @@ function main() {
     'items progress',
     'items status',
     'items complete',
+    'contracts create',
+    'contracts update',
+    'contracts modules-import',
     'milestones create',
     'milestones update',
     'risks create',
@@ -2520,6 +2546,182 @@ function main() {
             console.log(`${indent}- ${m.id} [${m.code || '-'}] ${m.name} (${m.scope === 'out' ? '合同外' : '合同内'})`);
           });
         }
+      );
+    } else if (cmd === 'contracts create') {
+      const name = String(flags.name || '').trim();
+      if (!name) throw new Error('请提供 --name <合同名称>');
+      if (!Array.isArray(data.contracts)) data.contracts = [];
+      const projectId = provided.has('project') ? String(flags.project || '').trim() : (data.projects[0]?.id || '');
+      if (projectId && !(data.projects || []).some((p) => p.id === projectId)) {
+        throw new Error(`项目不存在: ${projectId}`);
+      }
+      const direction = assertOneOf(String(flags.direction || 'receivable').trim(), ['receivable', 'payable'], '--direction');
+      const totalAmount = provided.has('total') ? Number(flags.total) : 0;
+      const paidAmount = provided.has('paid') ? Number(flags.paid) : 0;
+      if (!Number.isFinite(totalAmount) || totalAmount < 0) throw new Error(`无效参数 --total: ${flags.total}`);
+      if (!Number.isFinite(paidAmount) || paidAmount < 0) throw new Error(`无效参数 --paid: ${flags.paid}`);
+      const id = allocateId(data, 'CT', data.contracts);
+      const contract = {
+        id,
+        projectId,
+        direction,
+        code: String(flags.code || '').trim(),
+        version: String(flags.version || 'V1.0').trim(),
+        name,
+        vendor: String(flags.vendor || '').trim(),
+        totalAmount,
+        paidAmount,
+        signDate: String(flags['sign-date'] || '').trim(),
+        createdBy: actor,
+        updatedBy: actor,
+        source,
+        modules: [],
+        clauses: [],
+        teams: [],
+        attachments: [],
+        installments: [],
+      };
+      data.contracts.push(contract);
+      commitSqliteMutation(ctx, { contracts: [contract], sequences: ['CT'] });
+      output({ ok: true, contract }, flags, () =>
+        console.log(`已创建合同 ${contract.id} [${contract.code || '-'}] ${contract.name}（项目: ${contract.projectId || '未归属'}）`)
+      );
+    } else if (cmd === 'contracts update') {
+      const contractId = String(flags.id || flags.contract || '').trim();
+      if (!contractId) throw new Error('请提供 --id <CT-001>');
+      const contract = (data.contracts || []).find((c) => c.id === contractId);
+      if (!contract) throw new Error(`未找到合同: ${contractId}`);
+      if (provided.has('project')) {
+        const nextProject = String(flags.project || '').trim();
+        if (nextProject && nextProject !== 'none' && !(data.projects || []).some((p) => p.id === nextProject)) {
+          throw new Error(`项目不存在: ${nextProject}`);
+        }
+        contract.projectId = nextProject === 'none' ? '' : nextProject;
+      }
+      if (provided.has('name')) {
+        const nextName = String(flags.name || '').trim();
+        if (!nextName) throw new Error('合同名称不能为空');
+        contract.name = nextName;
+      }
+      if (provided.has('code')) contract.code = String(flags.code || '').trim();
+      if (provided.has('version')) contract.version = String(flags.version || '').trim();
+      if (provided.has('vendor')) contract.vendor = String(flags.vendor || '').trim();
+      if (provided.has('direction')) {
+        contract.direction = assertOneOf(String(flags.direction || '').trim(), ['receivable', 'payable'], '--direction');
+      }
+      if (provided.has('total')) {
+        const totalAmount = Number(flags.total);
+        if (!Number.isFinite(totalAmount) || totalAmount < 0) throw new Error(`无效参数 --total: ${flags.total}`);
+        contract.totalAmount = totalAmount;
+      }
+      if (provided.has('paid')) {
+        const paidAmount = Number(flags.paid);
+        if (!Number.isFinite(paidAmount) || paidAmount < 0) throw new Error(`无效参数 --paid: ${flags.paid}`);
+        contract.paidAmount = paidAmount;
+      }
+      if (provided.has('sign-date')) contract.signDate = String(flags['sign-date'] || '').trim();
+      if (provided.has('installments-file')) {
+        const filePath = String(flags['installments-file'] || '').trim();
+        if (!filePath) throw new Error('请提供 --installments-file <路径>');
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        if (!Array.isArray(parsed)) throw new Error('付款批次文件必须是 JSON 数组');
+        contract.installments = parsed;
+      }
+      if (!contract.createdBy) contract.createdBy = actor;
+      contract.updatedBy = actor;
+      if (provided.has('source') || !contract.source) contract.source = source;
+      commitSqliteMutation(ctx, { contracts: [contract] });
+      output({ ok: true, contract }, flags, () =>
+        console.log(`已更新合同 ${contract.id} [${contract.code || '-'}] ${contract.name}`)
+      );
+    } else if (cmd === 'contracts modules-import') {
+      const contractId = String(flags.contract || flags.id || '').trim();
+      if (!contractId) throw new Error('请提供 --contract <CT-001>');
+      const contract = (data.contracts || []).find((c) => c.id === contractId);
+      if (!contract) throw new Error(`未找到合同: ${contractId}`);
+      const filePath = String(flags.file || flags['content-file'] || '').trim();
+      if (!filePath) throw new Error('请提供 --file <modules.json>');
+      const drafts = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (!Array.isArray(drafts) || drafts.length === 0) throw new Error('模块导入文件必须是非空 JSON 数组');
+      const replace = provided.has('replace') ? parseBooleanFlag(flags.replace, '--replace') : false;
+
+      const existingModules = Array.isArray(contract.modules) ? contract.modules : [];
+      const baseModules = replace ? [] : [...existingModules];
+      const allKnownModules = [
+        ...(data.contracts || []).filter((c) => c.id !== contract.id).flatMap((c) => c.modules || []),
+        ...baseModules,
+      ];
+      const refToId = new Map();
+      const imported = [];
+      const siblingCounters = new Map();
+      for (const existing of baseModules) {
+        const key = existing.parentId || '__root__';
+        siblingCounters.set(key, Math.max(siblingCounters.get(key) || 0, Number(existing.sortOrder) || 0));
+      }
+
+      for (const draft of drafts) {
+        if (!draft || typeof draft !== 'object' || Array.isArray(draft)) {
+          throw new Error('模块导入条目必须是对象');
+        }
+        const modName = String(draft.name || '').trim();
+        if (!modName) throw new Error('模块导入条目缺少 name');
+        const id = typeof draft.id === 'string' && draft.id.trim()
+          ? draft.id.trim()
+          : allocateId(data, 'MOD', [...allKnownModules, ...imported]);
+        if (allKnownModules.some((m) => m.id === id) || imported.some((m) => m.id === id)) {
+          throw new Error(`模块 ID 重复: ${id}`);
+        }
+        let parentId = null;
+        if (typeof draft.parentRef === 'string' && draft.parentRef.trim()) {
+          parentId = refToId.get(draft.parentRef.trim()) || null;
+          if (!parentId) throw new Error(`模块「${modName}」的上级引用不存在或顺序晚于子模块: ${draft.parentRef}`);
+        } else if (typeof draft.parentId === 'string' && draft.parentId.trim()) {
+          parentId = draft.parentId.trim();
+        }
+        const siblingKey = parentId || '__root__';
+        const nextOrder = (siblingCounters.get(siblingKey) || 0) + 1;
+        siblingCounters.set(siblingKey, nextOrder);
+        const modCode = String(draft.code || '').trim();
+        const mod = {
+          id,
+          contractId: contract.id,
+          parentId,
+          code: modCode,
+          codeSource: draft.codeSource === 'auto' || !modCode ? 'auto' : 'explicit',
+          name: modName,
+          scope: draft.scope === 'out' ? 'out' : 'in',
+          description: String(draft.description || '').trim(),
+          sortOrder: typeof draft.sortOrder === 'number' && Number.isFinite(draft.sortOrder) ? draft.sortOrder : nextOrder,
+        };
+        if (typeof draft.ref === 'string' && draft.ref.trim()) {
+          const refKey = draft.ref.trim();
+          if (refToId.has(refKey)) throw new Error(`模块导入 ref 重复: ${refKey}`);
+          refToId.set(refKey, mod.id);
+        }
+        imported.push(mod);
+      }
+
+      const nextModules = [...baseModules, ...imported];
+      if (replace && existingModules.length) {
+        const nextIds = new Set(nextModules.map((m) => m.id));
+        const referenced = new Set([
+          ...(data.workItems || []).filter((i) => i.contractId === contract.id && i.contractModuleId).map((i) => i.contractModuleId),
+          ...(data.worklogs || []).filter((w) => w.contractId === contract.id && w.contractModuleId).map((w) => w.contractModuleId),
+          ...(data.milestones || []).filter((m) => m.contractId === contract.id && m.contractModuleId).map((m) => m.contractModuleId),
+        ]);
+        const orphaned = [...referenced].filter((id) => !nextIds.has(id));
+        if (orphaned.length) {
+          throw new Error(`替换模块会孤立已关联事项/工时/里程碑的模块: ${orphaned.join(', ')}`);
+        }
+      }
+
+      contract.modules = nextModules;
+      if (!contract.createdBy) contract.createdBy = actor;
+      contract.updatedBy = actor;
+      if (provided.has('source') || !contract.source) contract.source = source;
+      commitSqliteMutation(ctx, { contracts: [contract], sequences: ['MOD'] });
+      output({ ok: true, contractId: contract.id, importedCount: imported.length, totalModules: nextModules.length, modules: imported }, flags, () =>
+        console.log(`已为合同 ${contract.id} 导入 ${imported.length} 个功能模块（当前共 ${nextModules.length} 个）`)
       );
     } else if (cmd === 'milestones list') {
       const list = (data.milestones || [])

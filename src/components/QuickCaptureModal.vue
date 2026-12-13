@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import MentionEditor from '@/components/MentionEditor.vue';
+import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
 import { usePmBookStore } from '@/stores/pmbook';
 import { clearFormDraft, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import { findContractAndModule, flattenHierarchyTree } from '@core/hierarchyRollup';
@@ -203,6 +204,10 @@ const selectableModules = computed<Array<{ id: string; label: string }>>(() => {
   }
   return list;
 });
+
+const selectableModuleOptions = computed<SearchableSelectOption[]>(() =>
+  selectableModules.value.map((m) => ({ value: m.id, label: m.label }))
+);
 
 watch(parsedProject, (proj) => {
   if (proj) {
@@ -463,16 +468,14 @@ function handlePrimaryClick(): void {
               title="可选截止日期（可留空）"
               aria-label="截止日期（可选）"
             />
-            <select
+            <SearchableSelect
               v-model="selectedModuleId"
-              class="mini-select qc-module-select"
+              class="qc-module-select"
               aria-label="关联合同功能模块（可选）"
-            >
-              <option value="">合同模块（可选/不绑定）</option>
-              <option v-for="m in selectableModules" :key="m.id" :value="m.id">
-                {{ m.label }}
-              </option>
-            </select>
+              search-placeholder="搜索模块编码或名称..."
+              :empty-option="{ value: '', label: '合同模块（可选/不绑定）' }"
+              :options="selectableModuleOptions"
+            />
           </template>
         </div>
 

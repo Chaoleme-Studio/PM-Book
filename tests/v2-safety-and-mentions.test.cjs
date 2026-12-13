@@ -375,7 +375,7 @@ test('mention picker disambiguates identical names and milestone links survive S
     store.addMeetingCandidate(separateMeeting.id, wang.id, `请 ${mentionToken(wang)} 核实数据`);
     store.confirmMeetingCandidate(separateMeeting.id, separateMeeting.candidates[0].id);
     assert.notEqual(separateMeeting.candidates[0].targetItemId, meetingTask.id);
-    const contract = store.createContract({ projectId: project.id, name: '商城合同', totalAmount: 1 });
+    const contract = store.createContract({ projectId: project.id, name: '智慧城市二期合同', totalAmount: 1 });
     const module = store.addContractModule(contract.id, { name: '商品标准化' });
     const milestone = store.createMilestone({ projectId: project.id, contractId: contract.id, contractModuleId: module.id, phase: '上线', title: '开始试运行', targetDate: '2027-03-01' });
     assert.equal(milestone.contractModuleId, module.id);
