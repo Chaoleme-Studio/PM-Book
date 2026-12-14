@@ -39,7 +39,7 @@ function parseArgs(argv) {
 
 function inferPlatformArch(filename) {
   const lower = filename.toLowerCase();
-  if (lower.endsWith('.sha256') || lower === 'update.json') return null;
+  if (lower.endsWith('.sha256') || lower === 'update.json' || lower.includes('-cli-') || lower.includes('-cli.')) return null;
   if (lower.includes('macos') || lower.includes('darwin')) {
     return { platform: 'darwin', arch: lower.includes('x64') ? 'x64' : 'arm64' };
   }

@@ -769,7 +769,9 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-update-'));
   try {
     const fakeSha = 'a'.repeat(64);
+    const cliSha = 'b'.repeat(64);
     fs.writeFileSync(path.join(dir, 'PM-Book-v0.2.0+build.1-macos-arm64.zip.sha256'), `${fakeSha}  PM-Book-v0.2.0+build.1-macos-arm64.zip\n`);
+    fs.writeFileSync(path.join(dir, 'PM-Book-v0.2.0+build.1-cli-macos-arm64.zip.sha256'), `${cliSha}  PM-Book-v0.2.0+build.1-cli-macos-arm64.zip\n`);
     const outJson = path.join(dir, 'update.json');
     execFileSync('node', [
       path.resolve(__dirname, '..', 'scripts', 'generate-update-manifest.mjs'),
@@ -783,6 +785,8 @@ test('updater enforces strict SemVer, blocks URL traversal & invalid manifests, 
     const manifest = validateUpdateManifest(JSON.parse(fs.readFileSync(outJson, 'utf8')), { expectedTag: 'v0.2.0+build.1' });
     assert.equal(manifest.version, '0.2.0+build.1');
     assert.equal(manifest.prerelease, true, '--prerelease true must produce boolean true');
+    assert.equal(manifest.assets.length, 1, 'CLI release checksums must not pollute desktop update.json');
+    assert.equal(manifest.assets[0].name, 'PM-Book-v0.2.0+build.1-macos-arm64.zip');
     assert.equal(manifest.assets[0].platform, 'darwin');
     assert.equal(manifest.assets[0].sha256, fakeSha);
 

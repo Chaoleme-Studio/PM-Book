@@ -1294,10 +1294,11 @@ export const usePmBookStore = defineStore('pmbook', () => {
       if (workspaceTransitionLabel.value !== null) pendingExternalChangeModes.add(sampleMode ? 'sample' : 'prod');
       else void handleExternalWorkspaceSync();
     };
-    if (window.desktop?.loadWorkspace) {
+    const desktopBridge = typeof window !== 'undefined' ? window.desktop : undefined;
+    if (desktopBridge?.loadWorkspace) {
       let loaded: Awaited<ReturnType<NonNullable<Window['desktop']>['loadWorkspace']>>;
       try {
-        loaded = await window.desktop.loadWorkspace({ sampleMode });
+        loaded = await desktopBridge.loadWorkspace({ sampleMode });
       } catch (err) {
         if (options?.autoRefresh && (workspaceTransitionEpoch !== startTransitionEpoch ||
             successfulDesktopReadEpoch !== startReadEpoch || isSampleMode.value !== sampleMode ||
@@ -1363,7 +1364,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
 
       if (!listenersBound) {
         listenersBound = true;
-        window.desktop.onExternalWorkspaceChange?.((info) => {
+        desktopBridge.onExternalWorkspaceChange?.((info) => {
           const eventMode: 'prod' | 'sample' = info?.sampleMode ? 'sample' : 'prod';
           if (workspaceTransitionLabel.value !== null) {
             pendingExternalChangeModes.add(eventMode);
@@ -1372,7 +1373,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
           if (Boolean(info?.sampleMode) !== isSampleMode.value) return;
           void handleExternalWorkspaceSync(info);
         });
-        window.desktop.onProjectDirChanged?.((info) => {
+        desktopBridge.onProjectDirChanged?.((info) => {
           if (workspaceTransitionLabel.value !== null || workspaceReadBlocked.value) return;
           void syncProjectFilesFromDisk(info.projectId);
         });
@@ -6110,7 +6111,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     cleanText: string,
     options?: { attachmentFileIds?: string[]; actor?: string; date?: string }
   ): void {
-    const actDate = options?.date && isStrictYmd(options.date) ? options.date.trim() : todayStr();
+    const actDate = options?.date && isStrictYmd(options.date) ? options.date.trim() : currentDate.value;
     const actActor = options?.actor?.trim() || getPerson('U-ME').name;
     const actId = createActivityId();
     const attachmentFileIds = (options?.attachmentFileIds ?? []).filter(Boolean);

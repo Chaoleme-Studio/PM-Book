@@ -1,7 +1,7 @@
 {
   "name": "pm-book",
   "productName": "PM Book",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "面向项目经理的本地优先综合项目管理工作台 (Electron + Vue 3 + TypeScript + Vite + Tailwind CSS)",
