@@ -108,7 +108,8 @@ if (process.isMainFrame) {
         return '';
       }
     },
-    selectDirectory: (): Promise<string | null> => ipcRenderer.invoke('fs:select-directory'),
+    selectDirectory: (defaultPath?: string): Promise<string | null> =>
+      ipcRenderer.invoke('fs:select-directory', defaultPath),
     selectFiles: (): Promise<SelectedDiskFile[]> => ipcRenderer.invoke('fs:select-files'),
     scanDirectory: (rootPath: string): Promise<ScannedDiskFile[]> => ipcRenderer.invoke('fs:scan-directory', rootPath),
     scanDirectoryWithStats: (rootPath: string): Promise<ScanDirectoryResult> =>
@@ -129,6 +130,8 @@ if (process.isMainFrame) {
       ipcRenderer.invoke('fs:watch-project', projectId, rootPath),
     initProjectFolders: (rootPath: string, customFolders?: string[]): Promise<{ created: string[] }> =>
       ipcRenderer.invoke('fs:init-folders', rootPath, customFolders),
+    ensureProjectSubdir: (parentDir: string, folderName: string): Promise<string> =>
+      ipcRenderer.invoke('fs:ensure-project-subdir', parentDir, folderName),
     checkPathsExist: (paths: string[]): Promise<Record<string, boolean>> => ipcRenderer.invoke('fs:check-paths', paths),
     openLocalPath: (targetPath: string): Promise<string> => ipcRenderer.invoke('fs:open-path', targetPath),
     revealLocalPath: (targetPath: string): Promise<void> => ipcRenderer.invoke('fs:reveal-path', targetPath),

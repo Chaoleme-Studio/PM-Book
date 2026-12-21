@@ -257,6 +257,59 @@ test('project root binding waits for media relocation before scanning or initial
     assert.equal(real.store.newProjectModalOpen, false);
     assert.equal(persisted.projects.filter((entry) => entry.name === '实际保存项目').length, 1);
     assert.equal(real.store.projects.filter((entry) => entry.name === '实际保存项目').length, 1);
+
+    // Total directory (projectBaseDir) auto-creates a dedicated subfolder in FilesView and scans on root switch
+    const { store: filesStore, project: filesProject, target: filesTarget } = await mount('src/views/FilesView.vue');
+    filesProject.code = 'PRJ-003';
+    filesProject.name = '老王的个人事项';
+    filesProject.rootPath = '';
+    const ensuredCalls = [];
+    let filesScanCount = 0;
+    const filesMoveCalls = [];
+    browser.desktop = {
+      platform: 'win32',
+      getSettings: async () => ({ projectBaseDir: 'D:\\TotalProjects' }),
+      selectDirectory: async () => 'D:\\TotalProjects',
+      ensureProjectSubdir: async (parentDir, folderName) => {
+        ensuredCalls.push({ parentDir, folderName });
+        return `${parentDir}\\${folderName}`;
+      },
+      batchRelocate: async (newRoot) => ({
+        newRootPath: newRoot,
+        matchedExact: [],
+        unresolved: [],
+        truncated: false,
+        truncationReasons: [],
+      }),
+      scanDirectory: async () => ({}),
+    };
+    filesStore.relocateProjectRoot = async (id, root) => {
+      filesMoveCalls.push({ id, root });
+      filesProject.rootPath = root;
+      return { newRootPath: root, matchedExact: [], unresolved: [], truncated: false, truncationReasons: [] };
+    };
+    filesStore.syncProjectFilesFromDisk = async () => {
+      filesScanCount += 1;
+      return scanResult;
+    };
+    await filesTarget.querySelector('button[aria-label="切换资料库所属项目"]')?.dispatchEvent(new browser.Event('change'));
+    await settle();
+    const bindBtn = [...filesTarget.querySelectorAll('button')].find((entry) => entry.textContent.includes('绑定/重定位根目录'));
+    assert.ok(bindBtn);
+    bindBtn.click();
+    await settle();
+    assert.deepEqual(ensuredCalls, [{ parentDir: 'D:\\TotalProjects', folderName: 'PRJ-003 老王的个人事项' }]);
+    assert.deepEqual(filesMoveCalls, [{ id: filesProject.id, root: 'D:\\TotalProjects\\PRJ-003 老王的个人事项' }]);
+    assert.equal(filesScanCount, 1);
+
+    // Switching an already-bound project to another directory also rescans the new folder
+    browser.desktop.selectDirectory = async () => 'D:\\AnotherProjectFolder';
+    const switchBtn = [...filesTarget.querySelectorAll('button')].find((entry) => entry.textContent.includes('更换 / 重定位根目录'));
+    assert.ok(switchBtn);
+    switchBtn.click();
+    await settle();
+    assert.equal(filesProject.rootPath, 'D:\\AnotherProjectFolder');
+    assert.equal(filesScanCount, 2, 'switching from an existing folder must scan the new folder');
   } finally {
     for (const app of apps.reverse()) app.unmount();
     for (const store of stores) store.$dispose();

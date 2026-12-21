@@ -29,6 +29,7 @@ import { sumActualProjectHours, hoursToPersonDays } from '@core/worklogTotals';
 import { applyWorkItemStatusTransition } from '@core/workItemStatus';
 import { createActivityId, createChildId } from '@core/activityId';
 import { findProjectDirectoryConflict, projectDirectoryKey } from '@core/projectDirectories';
+import { buildProjectSubfolderName, isSameProjectDirectory, joinDirectoryPath, parentDirectoryPath } from '@/utils/projectFolder';
 import { applyWorkItemPriority, isPriorityLevel } from '@core/workItemPriority';
 import { createPersonRecord, updatePersonRecord, selectPeople, personRemoval, setPersonArchived, type PersonInput, type PersonPatch } from '@core/people';
 import type {
@@ -2432,7 +2433,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     let base = '';
     try { base = (await window.desktop?.getSettings?.())?.projectBaseDir || ''; } catch { /* a missing preference does not alter project ownership */ }
     if (base && projectDirectoryKey(root, ignoreCase) === projectDirectoryKey(base, ignoreCase)) {
-      pushToast('请选择上级目录中的独立项目文件夹，不能直接使用项目上级目录', 'warn');
+      pushToast(`请选择上级总目录（${base}）下的独立项目文件夹，不能直接使用项目上级目录`, 'warn');
       return false;
     }
     const conflict = findProjectDirectoryConflict(root, projects.value, projectId, ignoreCase);
@@ -2441,6 +2442,44 @@ export const usePmBookStore = defineStore('pmbook', () => {
       return false;
     }
     return true;
+  }
+
+  /**
+   * When a user picks the configured parent directory (`projectBaseDir`) itself,
+   * automatically derive and create a dedicated subfolder for the project inside it.
+   */
+  async function resolveProjectFolderSelection(
+    projectId: string,
+    selectedDir: string,
+    meta?: { code?: string; name?: string; createIfNeeded?: boolean }
+  ): Promise<{ dir: string; autoSubdir: boolean } | null> {
+    const cleanSelected = selectedDir.trim();
+    if (!cleanSelected) return null;
+    const ignoreCase = window.desktop?.platform === 'win32' || window.desktop?.platform === 'darwin';
+    let base = '';
+    try { base = (await window.desktop?.getSettings?.())?.projectBaseDir?.trim() || ''; } catch { /* ignore */ }
+    if (!base || !isSameProjectDirectory(cleanSelected, base, ignoreCase)) {
+      return { dir: cleanSelected, autoSubdir: false };
+    }
+    const proj = projectId ? getProject(projectId) : undefined;
+    const baseFolder = buildProjectSubfolderName(meta?.code ?? proj?.code, meta?.name ?? proj?.name, projectId);
+    let candidateName = baseFolder;
+    let suffix = 2;
+    while (findProjectDirectoryConflict(joinDirectoryPath(base, candidateName), projects.value, projectId, ignoreCase)) {
+      candidateName = suffix === 2 && projectId ? `${baseFolder} ${projectId}` : `${baseFolder}-${suffix}`;
+      suffix += 1;
+    }
+    if (meta?.createIfNeeded !== false && window.desktop?.ensureProjectSubdir) {
+      try {
+        const created = await window.desktop.ensureProjectSubdir(base, candidateName);
+        return { dir: created, autoSubdir: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '无法在总目录下创建项目子文件夹';
+        pushToast(msg, 'error');
+        return null;
+      }
+    }
+    return { dir: joinDirectoryPath(base, candidateName), autoSubdir: true };
   }
 
   async function createProject(input: {
@@ -2496,6 +2535,20 @@ export const usePmBookStore = defineStore('pmbook', () => {
         let initFailedMsg = '';
         let truncationNote = '';
         if (project.rootPath && window.desktop && !input.skipInitialScan) {
+          if (window.desktop.ensureProjectSubdir) {
+            try {
+              const settings = await window.desktop.getSettings?.();
+              const base = settings?.projectBaseDir?.trim() || '';
+              const ignoreCase = window.desktop.platform === 'win32' || window.desktop.platform === 'darwin';
+              const parent = parentDirectoryPath(project.rootPath);
+              const folderName = project.rootPath.slice(parent.replace(/[/\\]+$/, '').length).replace(/^[/\\]+/, '');
+              if (base && folderName && isSameProjectDirectory(parent, base, ignoreCase)) {
+                project.rootPath = await window.desktop.ensureProjectSubdir(base, folderName);
+              }
+            } catch {
+              // Fall through to normal init/scan error handling
+            }
+          }
           if (input.initFolders) {
             try {
               await window.desktop.initProjectFolders(project.rootPath, [...workspaceConfig.value.folderTemplates]);
@@ -8245,6 +8298,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     toggleInstallmentAttachmentVerified,
     removeInstallmentAttachment,
     checkProjectFilePaths,
+    resolveProjectFolderSelection,
     relocateProjectRoot,
     applyRelocationCandidate,
     batchRelocateSubfolder,

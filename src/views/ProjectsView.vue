@@ -15,6 +15,7 @@ import {
 } from 'lucide-vue-next';
 import { usePmBookStore } from '@/stores/pmbook';
 import { isActiveWorkItem } from '@/utils/workItemDisplay';
+import { parentDirectoryPath } from '@/utils/projectFolder';
 import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
 import type { Project, ProjectHealth, ProjectRole, WorkItem } from '@/types/pmbook';
 
@@ -176,10 +177,21 @@ async function bindFolder(projectId: string, currentPath: string): Promise<void>
     return;
   }
   try {
-    const selected = await window.desktop.selectDirectory();
+    const selected = await window.desktop.selectDirectory(currentPath ? parentDirectoryPath(currentPath) : undefined);
     if (!selected) return;
-    const relocated = await store.relocateProjectRoot(projectId, selected);
-    if (!relocated || currentPath || !window.desktop?.scanDirectory) return;
+    const proj = store.getProject(projectId);
+    const resolved = await store.resolveProjectFolderSelection(projectId, selected, {
+      code: proj?.code,
+      name: proj?.name,
+      createIfNeeded: true,
+    });
+    if (!resolved) return;
+    const relocated = await store.relocateProjectRoot(projectId, resolved.dir);
+    if (!relocated) return;
+    if (resolved.autoSubdir) {
+      store.pushToast(`已在总目录下自动创建并绑定项目子目录：${resolved.dir}`, 'success');
+    }
+    if ((currentPath && resolved.dir === currentPath) || !window.desktop?.scanDirectory) return;
     const res = await store.syncProjectFilesFromDisk(projectId);
     if (!res.ok) {
       store.pushToast(`已绑定目录，但扫描失败：${res.scanError || '路径无效或不可读'}`, 'error');

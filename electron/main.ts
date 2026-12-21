@@ -27,6 +27,7 @@ import {
 import {
   batchRelocateProjectFiles,
   checkPathsExist,
+  ensureProjectSubdir,
   importFileToWorkDir,
   initProjectFolders,
   listProjectSubfolders,
@@ -872,11 +873,22 @@ function registerIpc(): void {
   });
 
   // Real Local Filesystem Mapping & Relocation
-  ipcMain.handle('fs:select-directory', async (event) => {
+  ipcMain.handle('fs:select-directory', async (event, defaultPath?: unknown) => {
     if (!isMainFrame(event) || !mainWindow) throw new Error('未授权调用。');
+    let startDir = settings.projectBaseDir || undefined;
+    if (typeof defaultPath === 'string' && defaultPath.trim()) {
+      try {
+        const candidate = path.resolve(defaultPath.trim());
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          startDir = candidate;
+        }
+      } catch {
+        // Ignore invalid defaultPath hints and keep settings.projectBaseDir
+      }
+    }
     const result = await dialog.showOpenDialog(mainWindow, {
       title: '选择项目本地根目录',
-      ...(settings.projectBaseDir ? { defaultPath: settings.projectBaseDir } : {}),
+      ...(startDir ? { defaultPath: startDir } : {}),
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
@@ -985,6 +997,13 @@ function registerIpc(): void {
       ? customFolders.filter((f): f is string => typeof f === 'string')
       : undefined;
     return initProjectFolders(rootPath, folders);
+  });
+
+  ipcMain.handle('fs:ensure-project-subdir', (event, parentDir: unknown, folderName: unknown) => {
+    if (!isMainFrame(event) || typeof parentDir !== 'string' || typeof folderName !== 'string') {
+      throw new Error('非法子目录参数。');
+    }
+    return ensureProjectSubdir(parentDir, folderName);
   });
 
   ipcMain.handle('fs:check-paths', (event, paths: unknown) => {

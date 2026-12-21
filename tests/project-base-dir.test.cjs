@@ -80,3 +80,18 @@ test('projects cannot share or nest a root, and the parent directory is not used
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ensureProjectSubdir creates a single direct child folder inside projectBaseDir safely', () => {
+  const { ensureProjectSubdir } = require('../build/dist-electron/filesystem.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmbook-subdir-'));
+  try {
+    const created = ensureProjectSubdir(dir, 'PRJ-003 老王的个人事项:v1');
+    assert.equal(fs.existsSync(created), true);
+    assert.equal(path.dirname(created), fs.realpathSync(dir));
+    assert.match(path.basename(created), /^PRJ-003 老王的个人事项_v1$/);
+    assert.throws(() => ensureProjectSubdir(dir, '..'), /无效/);
+    assert.throws(() => ensureProjectSubdir(path.join(dir, 'nonexistent'), 'child'), /不存在/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

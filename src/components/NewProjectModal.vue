@@ -4,6 +4,7 @@ import { FolderOpen } from 'lucide-vue-next';
 import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
 import { clearFormDraft, guardDirtyFormClose, loadFormDraft, saveFormDraft } from '@/utils/drafts';
+import { buildProjectSubfolderName, joinDirectoryPath } from '@/utils/projectFolder';
 import type { Project, ProjectRole } from '@/types/pmbook';
 
 interface NewProjectDraft {
@@ -37,6 +38,7 @@ const phase = ref('启动筹备');
 const budgetDaysInput = ref<string>('');
 const rootPath = ref('');
 const initFolders = ref(store.workspaceConfig.defaultAutoInitFolders);
+const configuredBaseDir = ref('');
 const submitting = ref(false);
 const retryingInit = ref(false);
 const pickingDir = ref(false);
@@ -174,6 +176,17 @@ function close(): void {
   });
 }
 
+watch(
+  () => store.newProjectModalOpen,
+  (isOpen) => {
+    if (!isOpen) return;
+    void window.desktop?.getSettings?.().then((settings) => {
+      configuredBaseDir.value = settings?.projectBaseDir?.trim() || '';
+    }).catch(() => {});
+  },
+  { immediate: true }
+);
+
 async function handleSelectDirectory(): Promise<void> {
   if (!window.desktop?.selectDirectory) {
     store.pushToast('当前为浏览器预览模式，请手动输入路径或在桌面端选择文件夹');
@@ -183,13 +196,28 @@ async function handleSelectDirectory(): Promise<void> {
   try {
     const selected = await window.desktop.selectDirectory();
     if (selected) {
-      rootPath.value = selected;
+      const resolved = await store.resolveProjectFolderSelection('', selected, {
+        code: code.value,
+        name: name.value,
+        createIfNeeded: false,
+      });
+      if (resolved) {
+        rootPath.value = resolved.dir;
+      }
     }
   } catch {
     formError.value = '无法打开系统文件夹选择器，请重试或手动填写路径。';
   } finally {
     pickingDir.value = false;
   }
+}
+
+function handleUseBaseSubdir(): void {
+  const base = configuredBaseDir.value.trim();
+  if (!base) return;
+  const fallbackNum = String(store.projects.length + 1).padStart(3, '0');
+  const folderName = buildProjectSubfolderName(code.value.trim() || `PRJ-${fallbackNum}`, name.value, fallbackNum);
+  rootPath.value = joinDirectoryPath(base, folderName);
 }
 
 async function runFolderInitForCreated(proj: Project, targetRoot: string): Promise<boolean> {
@@ -452,6 +480,15 @@ async function handleSubmit(): Promise<void> {
             >
               <FolderOpen :size="14" class="dir-picker-icon" />
               <span>{{ pickingDir ? '选择中...' : '选择目录' }}</span>
+            </button>
+            <button
+              v-if="configuredBaseDir"
+              type="button"
+              class="btn-secondary"
+              :title="`使用总目录（${configuredBaseDir}）下的专属子文件夹`"
+              @click="handleUseBaseSubdir"
+            >
+              <span>总目录下自动分目录</span>
             </button>
           </div>
         </div>

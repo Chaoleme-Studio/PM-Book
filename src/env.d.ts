@@ -83,7 +83,7 @@ declare global {
       saveNoteRecord(req: NoteSaveRequest): Promise<RecordMutationResult>;
       deleteNoteRecord(req: DeleteRecordRequest): Promise<RecordMutationResult>;
       getPathForFile(file: File): string;
-      selectDirectory(): Promise<string | null>;
+      selectDirectory(defaultPath?: string): Promise<string | null>;
       selectFiles(): Promise<SelectedDiskFile[]>;
       scanDirectory(rootPath: string): Promise<ScannedDiskFile[]>;
       scanDirectoryWithStats?(rootPath: string): Promise<ScanDirectoryResult>;
@@ -98,6 +98,7 @@ declare global {
       trashDiskFile(targetPath: string): Promise<{ ok: boolean }>;
       watchProjectDir(projectId: string, rootPath: string): Promise<void>;
       initProjectFolders(rootPath: string, customFolders?: string[]): Promise<{ created: string[] }>;
+      ensureProjectSubdir?(parentDir: string, folderName: string): Promise<string>;
       checkPathsExist(paths: string[]): Promise<Record<string, boolean>>;
       openLocalPath(targetPath: string): Promise<string>;
       revealLocalPath(targetPath: string): Promise<void>;

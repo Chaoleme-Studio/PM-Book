@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -23,6 +23,7 @@ import {
 import { PM_LIFECYCLE_FOLDERS } from '@/data/seed';
 import { usePmBookStore } from '@/stores/pmbook';
 import SearchableSelect, { type SearchableSelectOption } from '@/components/SearchableSelect';
+import { parentDirectoryPath } from '@/utils/projectFolder';
 import type {
   ActivityEntry,
   Contract,
@@ -84,6 +85,13 @@ const checkingMissing = ref(false);
 const diskSubfolders = ref<string[]>([]);
 const subfolderTruncationReasons = ref<string[]>([]);
 const subfolderScanError = ref<string>('');
+const configuredBaseDir = ref<string>('');
+
+onMounted(() => {
+  void window.desktop?.getSettings?.().then((settings) => {
+    configuredBaseDir.value = settings?.projectBaseDir?.trim() || '';
+  }).catch(() => {});
+});
 
 // Subfolder batch rename mapping bar
 const showSubfolderRelocate = ref(false);
@@ -789,52 +797,81 @@ async function handleCheckMissingFiles(): Promise<void> {
   }
 }
 
+async function bindOrRelocateToRawDirectory(proj: { id: string; code: string; name: string; rootPath: string }, rawDir: string): Promise<void> {
+  const wasBound = Boolean(proj.rootPath);
+  const oldRoot = proj.rootPath;
+  scanning.value = true;
+  try {
+    const resolved = await store.resolveProjectFolderSelection(proj.id, rawDir, {
+      code: proj.code,
+      name: proj.name,
+      createIfNeeded: true,
+    });
+    if (!resolved || activeProject.value?.id !== proj.id) return;
+    const relocated = await store.relocateProjectRoot(proj.id, resolved.dir);
+    if (!relocated || activeProject.value?.id !== proj.id) return;
+    if (resolved.autoSubdir) {
+      store.pushToast(`已在总目录下自动创建并绑定项目子目录：${resolved.dir}`, 'success');
+    }
+    if (wasBound && resolved.dir === oldRoot) {
+      await loadDiskSubfolders();
+      return;
+    }
+    const res = await store.syncProjectFilesFromDisk(proj.id);
+    if (activeProject.value?.id !== proj.id) return;
+    await loadDiskSubfolders();
+    if (!res.ok) {
+      const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
+      store.pushToast(`目录已绑定，但磁盘扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
+    } else if (!resolved.autoSubdir || res.added > 0 || res.missing > 0) {
+      const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
+      if (allReasons.length > 0) {
+        store.pushToast(
+          `目录已绑定，但扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${allReasons.join('；')}`,
+          'warn'
+        );
+      } else {
+        store.pushToast(`目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`, 'success');
+      }
+    }
+  } finally {
+    scanning.value = false;
+  }
+}
+
 async function handleBindOrRelocateDirectory(): Promise<void> {
   const proj = activeProject.value;
   if (!proj) return;
   if (window.desktop?.selectDirectory) {
     try {
-      const dir = await window.desktop.selectDirectory();
+      const dir = await window.desktop.selectDirectory(proj.rootPath ? parentDirectoryPath(proj.rootPath) : undefined);
       if (!dir) return;
       if (!window.desktop.batchRelocate) {
         store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
         return;
       }
-      const wasBound = Boolean(proj.rootPath);
-      scanning.value = true;
-      try {
-        const relocated = await store.relocateProjectRoot(proj.id, dir);
-        if (!relocated || activeProject.value?.id !== proj.id) return;
-        if (wasBound) {
-          await loadDiskSubfolders();
-          return;
-        }
-        const res = await store.syncProjectFilesFromDisk(proj.id);
-        if (activeProject.value?.id !== proj.id) return;
-        await loadDiskSubfolders();
-        if (!res.ok) {
-          const missingSuffix = res.missing > 0 ? `（既有映射中检测到 ${res.missing} 份路径失联）` : '';
-          store.pushToast(`目录已绑定，但磁盘扫描失败：${res.scanError || '路径无效或无权限'}${missingSuffix}`, 'error');
-        } else {
-          const allReasons = [...new Set([...(res.truncationReasons ?? []), ...subfolderTruncationReasons.value])];
-          if (allReasons.length > 0) {
-            store.pushToast(
-              `目录已绑定，但扫描不完整（新增 ${res.added} 份，失联 ${res.missing} 份）：${allReasons.join('；')}`,
-              'warn'
-            );
-          } else {
-            store.pushToast(`目录已绑定并完成扫描：新增 ${res.added} 份，失联 ${res.missing} 份`, 'success');
-          }
-        }
-      } finally {
-        scanning.value = false;
-      }
+      await bindOrRelocateToRawDirectory(proj, dir);
     } catch {
       store.pushToast('目录选择或重定位失败，请检查系统权限', 'error');
     }
     return;
   }
   store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
+}
+
+async function handleQuickCreateSubdirInBase(): Promise<void> {
+  const proj = activeProject.value;
+  const base = configuredBaseDir.value.trim();
+  if (!proj || !base) return;
+  if (!window.desktop?.batchRelocate) {
+    store.pushToast('当前环境无法安全绑定项目目录，请使用桌面端重试。', 'warn');
+    return;
+  }
+  try {
+    await bindOrRelocateToRawDirectory(proj, base);
+  } catch {
+    store.pushToast('创建总目录下项目子文件夹失败，请检查权限', 'error');
+  }
 }
 
 function handleBatchSubfolderRelocate(): void {
@@ -1090,7 +1127,18 @@ function handleNativeDrop(event: DragEvent): void {
           @click="handleBindOrRelocateDirectory"
         >
           <FolderOpen :size="13" />
-          <span>{{ activeProject.rootPath ? '批量重定位根目录' : '绑定/重定位根目录' }}</span>
+          <span>{{ activeProject.rootPath ? '更换 / 重定位根目录' : '绑定/重定位根目录' }}</span>
+        </button>
+        <button
+          v-if="!activeProject.rootPath && configuredBaseDir"
+          type="button"
+          class="btn-secondary"
+          :disabled="scanning"
+          :title="`在总目录（${configuredBaseDir}）下自动建立当前项目的独立文件夹并绑定`"
+          @click="handleQuickCreateSubdirInBase"
+        >
+          <FolderPlus :size="13" />
+          <span>总目录下建子目录</span>
         </button>
         <button
           type="button"

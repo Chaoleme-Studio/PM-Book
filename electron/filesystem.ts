@@ -350,6 +350,29 @@ export function initProjectFolders(rootPath: string, customFolders?: string[]): 
   return { created };
 }
 
+/** Create a single direct subdirectory inside an existing directory without altering other files. */
+export function ensureProjectSubdir(parentDir: string, folderName: string): string {
+  const resolvedParent = path.resolve(parentDir);
+  if (!fs.existsSync(resolvedParent) || !fs.statSync(resolvedParent).isDirectory()) {
+    throw new Error(`总目录不存在或不是有效文件夹：${parentDir}`);
+  }
+  const cleanName = String(folderName ?? '')
+    .trim()
+    .split('')
+    .map((ch) => (ch.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(ch) ? '_' : ch))
+    .join('')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (!cleanName || cleanName === '.' || cleanName === '..') {
+    throw new Error('项目子目录名称无效。');
+  }
+  const target = path.resolve(resolvedParent, cleanName);
+  if (path.dirname(target) !== resolvedParent) {
+    throw new Error('项目子目录必须位于总目录的直接下一级。');
+  }
+  fs.mkdirSync(target, { recursive: true });
+  return fs.realpathSync(target);
+}
+
 export function checkPathsExist(paths: string[]): Record<string, boolean> {
   const result: Record<string, boolean> = {};
   for (const target of paths) {
