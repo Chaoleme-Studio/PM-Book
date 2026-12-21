@@ -15,7 +15,7 @@ const specifications = {
   },
   notes: {
     label: '笔记',
-    strings: ['title', 'projectId', 'contentHtml', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'source'],
+    strings: ['title', 'projectId', 'noteScope', 'contentHtml', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'source'],
     booleans: ['pinned'],
     lists: [
       { field: 'tags', table: 'note_tags', owner: 'noteId', value: 'tag' },

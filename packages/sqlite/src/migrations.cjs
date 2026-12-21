@@ -105,6 +105,14 @@ function inspectSchema(db) {
   if (!db.prepare("PRAGMA table_info('report_snapshots')").all().some((column) => column.name === 'report_source_project_id')) {
     incompatible('报告来源项目字段不完整');
   }
+  if (markers.has('workspace_schema_v6') &&
+      !db.prepare("PRAGMA table_info('meetings')").all().some((column) => column.name === 'recurrence_holiday_policy')) {
+    incompatible('会议节假日策略字段不完整');
+  }
+  if (markers.has('workspace_schema_v7') &&
+      !db.prepare("PRAGMA table_info('notes')").all().some((column) => column.name === 'note_scope')) {
+    incompatible('笔记归属范围字段不完整');
+  }
   const worklogInsert = definitions.get('worklog_attribution_insert_guard') || '';
   const worklogUpdate = definitions.get('worklog_attribution_update_guard') || '';
   const invalidMode = "new.attribution_modeisnotnullandnew.attribution_modenotin('inherit','custom','unassigned')";

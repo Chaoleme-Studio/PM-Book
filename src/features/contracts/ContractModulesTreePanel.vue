@@ -646,7 +646,7 @@ function getFilteredLinkableItemsForModule(moduleId: string): {
   const filteredProj = projectItems.filter(matches);
   const filteredOther = otherItems.filter(matches);
   const totalCount = filteredProj.length + filteredOther.length;
-  const cap = 60;
+  const cap = 100;
   let remaining = cap;
   const sections: Array<{ label: string; items: WorkItem[] }> = [];
   if (filteredProj.length > 0 && remaining > 0) {

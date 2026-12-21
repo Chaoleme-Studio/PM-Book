@@ -717,7 +717,7 @@ function getMeetingElapsedDays(dateStr: string): number {
           <div class="panel-card">
             <div class="panel-head">
               <div class="panel-title">
-                <span>跨项目会议遗留行动项</span>
+                <span>跨项目会议遗留待办</span>
                 <span class="pill warn">{{ meetingLeftovers.length }}</span>
               </div>
               <button type="button" class="text-btn" @click="store.navigate('meetings')">
@@ -776,7 +776,7 @@ function getMeetingElapsedDays(dateStr: string): number {
                 </div>
               </template>
               <div v-else class="empty-block-sm">
-                当前范围内会议行动项均已闭环
+                当前范围内会议待办均已闭环
               </div>
             </div>
           </div>

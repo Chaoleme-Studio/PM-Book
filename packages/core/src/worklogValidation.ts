@@ -1,4 +1,4 @@
-import type { Contract, Meeting, Person, Project, WorkItem, Worklog } from './types/pmbook.ts';
+import type { Contract, HolidayRule, Meeting, Person, Project, WorkItem, Worklog } from './types/pmbook.ts';
 import { isValidCalendarDate, meetingOccurrences } from './meetingSchedule.ts';
 import { getRecurringTaskOccurrences } from './recurringTasks.ts';
 import { isValidWorklogHours } from './worklogs.ts';
@@ -14,6 +14,8 @@ export interface WorklogValidationContext {
   meetings: readonly Meeting[];
   contracts: readonly Contract[];
   worklogs: readonly Worklog[];
+  /** Optional holiday rules used to validate holiday-adjusted recurring meetings. */
+  holidays?: Readonly<Record<string, HolidayRule>>;
   /** IDs actually removed by the same work-item deletion transaction. */
   deletedItemIds?: readonly string[];
 }
@@ -77,11 +79,19 @@ export function validateWorklogChange(
     if (nextMeeting?.recurrence && !next.meetingOccurrenceDate) return '请选择周期会议的具体场次';
     if (next.meetingOccurrenceDate) {
       const date = next.meetingOccurrenceDate;
-      const display = nextMeeting?.recurrence?.exceptions?.[date] ?? date;
+      const explicitDisplay = nextMeeting?.recurrence?.exceptions?.[date];
       if (!nextMeeting || !isValidCalendarDate(date) ||
           (nextMeeting.occurrenceDate !== date && (!nextMeeting.recurrence ||
-            nextMeeting.recurrence.exceptions?.[date] === null ||
-            !meetingOccurrences(nextMeeting, display, display).some((entry) => entry.key === date)))) {
+            explicitDisplay === null ||
+            (explicitDisplay
+              ? !meetingOccurrences(nextMeeting, explicitDisplay, explicitDisplay, context.holidays).some((entry) => entry.key === date)
+              : !(() => {
+                  const ms = Date.parse(`${date}T00:00:00Z`);
+                  if (!Number.isFinite(ms)) return false;
+                  const from = new Date(ms - 45 * 86_400_000).toISOString().slice(0, 10);
+                  const to = new Date(ms + 45 * 86_400_000).toISOString().slice(0, 10);
+                  return meetingOccurrences(nextMeeting, from, to, context.holidays).some((entry) => entry.key === date);
+                })())))) {
         return '所选会议场次无效';
       }
       if (context.meetings.some((entry) => entry.seriesId === nextMeeting.id &&

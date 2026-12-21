@@ -62,25 +62,24 @@ export function createParentValidator(
 
 export type WorkItemParentValidation =
   | { ok: true }
-  | { ok: false; code: 'missing' | 'cycle' }
-  | { ok: false; code: 'not-requirement'; parentType: WorkItem['type'] };
+  | { ok: false; code: 'missing' | 'cycle' | 'recurring' };
 
 /** Shared parent rules, independent of how each entry point presents an error. */
 export function validateWorkItemParent(
-  allItems: ReadonlyArray<Pick<WorkItem, 'id' | 'parentId' | 'type'>>,
+  allItems: ReadonlyArray<Pick<WorkItem, 'id' | 'parentId' | 'type' | 'recurrence'>>,
   itemId: string,
   candidateParentId: string | null | undefined
 ): WorkItemParentValidation {
   if (!candidateParentId) return { ok: true };
   const parent = allItems.find((item) => item.id === candidateParentId);
   if (!parent) return { ok: false, code: 'missing' };
-  if (parent.type !== '需求') return { ok: false, code: 'not-requirement', parentType: parent.type };
+  if (parent.recurrence) return { ok: false, code: 'recurring' };
   if (!canSetParent(allItems, itemId, candidateParentId)) return { ok: false, code: 'cycle' };
   return { ok: true };
 }
 
 /**
- * Only '需求' can contain child sub-requirements or tasks; '任务' is an execution leaf.
+ * Both requirements and non-recurring tasks may serve as parent nodes; only missing, recurring, or cyclic parents are rejected.
  */
 export function canSetWorkItemParent(
   allItems: ReadonlyArray<WorkItem>,
@@ -89,11 +88,9 @@ export function canSetWorkItemParent(
 ): { ok: boolean; reason?: string } {
   const check = validateWorkItemParent(allItems, itemId, candidateParentId);
   if (check.ok) return check;
-  if (check.code === 'missing') return { ok: false, reason: '未找到所选上级需求' };
-  if (check.code === 'not-requirement') {
-    return { ok: false, reason: '任务作为最小执行单元不能直接挂载下级，请先将该任务转换为「需求」' };
-  }
-  return { ok: false, reason: '不能将自身或下级节点设为父需求（已拦截循环嵌套）' };
+  if (check.code === 'missing') return { ok: false, reason: '未找到所选上级事项' };
+  if (check.code === 'recurring') return { ok: false, reason: '周期任务不能作为上级节点' };
+  return { ok: false, reason: '不能将自身或下级节点设为父事项（已拦截循环嵌套）' };
 }
 
 export function getDirectChildItems(allItems: ReadonlyArray<WorkItem>, parentId: string): WorkItem[] {

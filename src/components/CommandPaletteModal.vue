@@ -93,7 +93,7 @@ const routeEntries: { route: RouteKey; title: string; meta: string; badge: strin
   { route: 'items', title: '需求与任务', meta: '滚动需求与任务', badge: '台账' },
   { route: 'milestones', title: '里程碑与阶段', meta: '阶段时间轴', badge: '台账' },
   { route: 'risks', title: '风险与问题', meta: 'RAID 台账', badge: '台账' },
-  { route: 'meetings', title: '会议与纪要', meta: '行动项提取', badge: '台账' },
+  { route: 'meetings', title: '会议与纪要', meta: '待办提取', badge: '台账' },
   { route: 'people', title: '共享人员池', meta: '跨项目人员', badge: '台账' },
   { route: 'calendar', title: '个人日历视图', meta: '排期与节假日', badge: '分析' },
   { route: 'hours-dashboard', title: '工时数据看板', meta: '负荷与趋势', badge: '分析' },
@@ -239,7 +239,7 @@ const results = computed<CmdRowEntry[]>(() => {
         { text: m.title },
         { label: '纪要', text: notesText },
         { label: '转写', text: m.transcriptSnippet },
-        { label: '行动项', text: candText },
+        { label: '待办', text: candText },
         { label: '编号', text: `${m.id} ${m.location}` },
       ],
       q

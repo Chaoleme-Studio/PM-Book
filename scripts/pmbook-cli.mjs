@@ -119,15 +119,16 @@ function assertMeetingTime(value) {
 }
 
 function meetingWorklogActualDate(data, meeting, occurrenceDate) {
-  return meetingWorklogDate(meeting, occurrenceDate, data.meetings);
+  return meetingWorklogDate(meeting, occurrenceDate, data.meetings, data.workspaceConfig?.holidays);
 }
 
-function assertMeetingOccurrence(meeting, rawDate) {
+function assertMeetingOccurrence(data, meeting, rawDate) {
   const date = assertStrictYmd(rawDate, '会议场次日期');
   if (meeting.occurrenceDate === date) return date;
   const rule = meeting.recurrence;
-  const displayed = rule?.exceptions?.[date] || date;
-  if (!rule || !meetingOccurrences(meeting, displayed, displayed).some((entry) => entry.key === date)) {
+  const holidays = data.workspaceConfig?.holidays;
+  const displayed = meetingWorklogDate(meeting, date, data.meetings, holidays) || date;
+  if (!rule || !meetingOccurrences(meeting, displayed, displayed, holidays).some((entry) => entry.key === date)) {
     throw new Error('所选会议场次无效');
   }
   return date;
@@ -140,7 +141,7 @@ function materializeMeetingForWorklog(data, series, occurrenceDate, today) {
     if (existing.cancelledOccurrence) throw new Error('该次会议已取消，不能新建关联工时');
     return null;
   }
-  const displayed = series.recurrence.exceptions?.[occurrenceDate] || occurrenceDate;
+  const displayed = meetingWorklogDate(series, occurrenceDate, data.meetings, data.workspaceConfig?.holidays) || occurrenceDate;
   const meeting = {
     id: `${series.id}@${occurrenceDate}`, projectId: series.projectId,
     relatedProjectIds: [...(series.relatedProjectIds || [])], title: series.title,
@@ -709,11 +710,8 @@ function normalizeWorkItemTypeInput(rawType) {
 function canSetWorkItemParent(allItems, itemId, candidateParentId) {
   const check = validateWorkItemParent(allItems, itemId, candidateParentId);
   if (check.ok) return check;
-  if (check.code === 'missing') return { ok: false, reason: `未找到上级需求: ${candidateParentId}` };
-  if (check.code === 'not-requirement') {
-    return { ok: false, reason: `上级事项 ${candidateParentId} 类型为「${check.parentType}」，只有「需求」才能挂载下级子项` };
-  }
-  return { ok: false, reason: '不能将自身或下级节点设为父需求（已拦截循环嵌套）' };
+  if (check.code === 'missing') return { ok: false, reason: `未找到上级事项: ${candidateParentId}` };
+  return { ok: false, reason: '不能将自身或下级节点设为父事项（已拦截循环嵌套）' };
 }
 
 function displayExplicitMentions(text, people) {
@@ -1448,6 +1446,7 @@ function parseArgs(argv) {
     '--occurrence',
     '--frequency',
     '--until',
+    '--holiday-policy',
     '--calendar',
     '--pinned',
     '--completed-at',
@@ -1499,6 +1498,10 @@ function parseArgs(argv) {
     if (arg === '--') continue;
     if (arg === '--json') flags.json = true;
     else if (arg === '--all') flags.all = true;
+    else if (arg === '--restore-series') {
+      provided.add('restore-series');
+      flags['restore-series'] = true;
+    }
     else if (arg === '--help' || arg === '-h') flags.help = true;
     else if (arg === '--risk' || arg.startsWith('--risk=')) {
       provided.add('risk');
@@ -1726,8 +1729,8 @@ function printHelp() {
   worklogs add --note <内容> (--item WI-001 | --meeting MTG-001) [--occurrence YYYY-MM-DD] [--project P-001] [--contract CT-001] [--module MOD-001] [--scope in|out|auto] [--date YYYY-MM-DD] [--hours 2] [--person U-ME] [--json]
   worklogs update --id <WL-001> [--hours 3] [--date YYYY-MM-DD] [--note <内容>] [--project P-001] [--person U-ME] [--item WI-001 | --meeting MTG-001] [--occurrence YYYY-MM-DD] [--contract CT-001|none] [--module MOD-001|none] [--scope in|out|auto] [--json]
   worklogs delete --id <WL-001> [--json]
-  meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--project P-001] [--summary <会议摘要>] [--note <纪要>] [--json]
-  meetings update --id <MTG-001> [--project P-001|none] [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--summary <会议摘要>] [--note <纪要>] [--json]
+  meetings create --title <标题> [--date YYYY-MM-DD] [--time HH:mm] [--frequency daily|weekly|monthly] [--until YYYY-MM-DD] [--holiday-policy none|next_workday|prev_workday|skip] [--project P-001] [--summary <会议摘要>] [--note <纪要>] [--json]
+  meetings update --id <MTG-001> [--project P-001|none] [--occurrence YYYY-MM-DD] [--title <标题>] [--date YYYY-MM-DD] [--time HH:mm|none] [--frequency daily|weekly|monthly|none] [--until YYYY-MM-DD|none] [--holiday-policy none|next_workday|prev_workday|skip] [--restore-series] [--summary <会议摘要>] [--note <纪要>] [--json]
 
 提及人员: 在支持的正文中使用 @姓名；未知姓名随业务记录保存为临时人员，同名歧义请使用 @姓名(部门或岗位)。
 
@@ -2264,12 +2267,6 @@ function main() {
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('--title 不能为空');
       const typeInfo = provided.has('type') ? normalizeWorkItemTypeInput(flags.type) : null;
       if (item.recurrence && typeInfo && typeInfo !== '任务') throw new Error('周期任务不能转换为其他类型');
-      if (typeInfo && item.type === '需求' && typeInfo === '任务') {
-        const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
-        if (childCount > 0) {
-          throw new Error(`事项 ${item.id} 存在 ${childCount} 个下级子项，不能转换为「任务」（请先解除下级子项关联）`);
-        }
-      }
       if (provided.has('priority') && !isPriorityLevel(flags.priority)) assertOneOf(flags.priority, VALID_LEVELS, '--priority');
       if (provided.has('status')) {
         assertOneOf(flags.status, VALID_WORK_ITEM_STATUSES, '--status');
@@ -2480,13 +2477,6 @@ function main() {
       const item = data.workItems.find((w) => w.id === flags.id);
       if (!item) throw new Error(`未找到事项: ${flags.id}`);
       if (item.recurrence && targetType !== '任务') throw new Error('周期任务不能转换为需求');
-
-      if (targetType === '任务') {
-        const childCount = data.workItems.filter((w) => w.parentId === item.id).length;
-        if (childCount > 0) {
-          throw new Error(`事项 ${item.id} 存在 ${childCount} 个下级子项，不能转换为「任务」（请先移出或解除下级子项）`);
-        }
-      }
 
       const prevType = item.type;
       const converted = prevType !== targetType;
@@ -3308,11 +3298,11 @@ function main() {
       const summary = list.map((m) => {
         const unresolved = (m.candidates || []).filter((candidate) =>
           isMeetingCandidateUnresolved(candidate, itemById.get(candidate.targetItemId), today)).length;
-        return { id: m.id, projectId: m.projectId, date: m.date, title: m.title, recurrence: m.recurrence, seriesId: m.seriesId, occurrenceDate: m.occurrenceDate, unresolvedCount: unresolved };
+        return { id: m.id, projectId: m.projectId, date: m.date, title: m.title, recurrence: m.recurrence, seriesId: m.seriesId, occurrenceDate: m.occurrenceDate, ...(m.cancelledOccurrence ? { cancelledOccurrence: true } : {}), ...(m.cancelledSeries ? { cancelledSeries: true } : {}), unresolvedCount: unresolved };
       });
       output(summary, flags, (rows) => {
         console.log(`会议记录（共 ${rows.length} 场）`);
-        rows.forEach((m) => console.log(`- ${m.id} [${m.date}] ${m.title} · 未关闭遗留 ${m.unresolvedCount} 项`));
+        rows.forEach((m) => console.log(`- ${m.id} [${m.date}] ${m.title}${m.cancelledSeries ? ' [系列已停止]' : m.cancelledOccurrence ? ' [已取消]' : ''} · 未关闭遗留 ${m.unresolvedCount} 项`));
       });
     } else if (cmd === 'meetings create') {
       if (!String(flags.title || '').trim()) throw new Error('请提供 --title <会议主题>');
@@ -3321,6 +3311,11 @@ function main() {
       if (frequency && !['daily', 'weekly', 'monthly'].includes(frequency)) throw new Error('--frequency 须为 daily|weekly|monthly');
       const until = provided.has('until') ? assertStrictYmd(flags.until, '重复结束日期') : '';
       if (until && (!frequency || until < mtgDatePrefix)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
+      const holidayPolicy = provided.has('holiday-policy') ? String(flags['holiday-policy']).trim() : '';
+      if (holidayPolicy && !['none', 'next_workday', 'prev_workday', 'skip'].includes(holidayPolicy)) {
+        throw new Error('--holiday-policy 须为 none|next_workday|prev_workday|skip');
+      }
+      if (holidayPolicy && holidayPolicy !== 'none' && !frequency) throw new Error('--holiday-policy 需要配合 --frequency 使用');
       const meetingTime = provided.has('time') ? assertMeetingTime(flags.time) : '';
       const nowTime = new Date().toTimeString().slice(0, 5);
       const id = allocateId(data, 'MTG', data.meetings);
@@ -3331,7 +3326,7 @@ function main() {
         title: flags.title.trim(),
         ...(provided.has('summary') ? { summary: String(flags.summary || '').trim() } : {}),
         date: meetingTime ? `${mtgDatePrefix} ${meetingTime}` : mtgDatePrefix,
-        ...(frequency ? { recurrence: { frequency, ...(until ? { until } : {}) } } : {}),
+        ...(frequency ? { recurrence: { frequency, ...(until ? { until } : {}), ...(holidayPolicy && holidayPolicy !== 'none' ? { holidayPolicy } : {}) } } : {}),
         createdAt: `${today} ${nowTime}`,
         location: 'CLI 导入',
         attendees: ['U-ME'],
@@ -3348,21 +3343,27 @@ function main() {
     } else if (cmd === 'meetings update') {
       const series = data.meetings.find((meeting) => meeting.id === flags.id);
       if (!series) throw new Error(`会议不存在: ${flags.id}`);
-      if (!['title', 'summary', 'date', 'time', 'frequency', 'until', 'note', 'project'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
+      if (!['title', 'summary', 'date', 'time', 'frequency', 'until', 'holiday-policy', 'restore-series', 'note', 'project'].some((field) => provided.has(field))) throw new Error('请提供待修改的会议字段');
       let meeting = series;
       let occurrenceDate = '';
       if (provided.has('occurrence')) {
-        occurrenceDate = assertMeetingOccurrence(series, flags.occurrence);
-        if (provided.has('frequency') || provided.has('until')) throw new Error('单次会议不能修改系列重复规则');
+        occurrenceDate = assertMeetingOccurrence(data, series, flags.occurrence);
+        if (provided.has('frequency') || provided.has('until') || provided.has('holiday-policy') || provided.has('restore-series')) {
+          throw new Error('单次会议不能修改系列重复规则');
+        }
         meeting = data.meetings.find((entry) => entry.seriesId === series.id && entry.occurrenceDate === occurrenceDate);
         if (!meeting) {
-          const displayed = series.recurrence.exceptions?.[occurrenceDate] || occurrenceDate;
+          const displayed = meetingWorklogDate(series, occurrenceDate, data.meetings, data.workspaceConfig?.holidays) || occurrenceDate;
           meeting = { id: `${series.id}@${occurrenceDate}`, projectId: series.projectId, relatedProjectIds: [...(series.relatedProjectIds || [])], title: series.title,
             ...(series.summary ? { summary: series.summary } : {}),
             date: `${displayed}${series.date.slice(10)}`, createdAt: today, location: series.location, attendees: [...(series.attendees || [])],
             mediaFiles: [], transcriptSnippet: '', notesHtml: [], candidates: [], seriesId: series.id, occurrenceDate };
           data.meetings.unshift(meeting);
         }
+      }
+      if (provided.has('restore-series')) {
+        if (meeting.seriesId || !meeting.recurrence) throw new Error('仅周期会议系列本体支持 --restore-series');
+        meeting.cancelledSeries = false;
       }
       if (provided.has('title') && !String(flags.title || '').trim()) throw new Error('会议主题不能为空');
       const nextDate = provided.has('date') ? assertStrictYmd(flags.date, '会议日期') : meeting.date.slice(0, 10);
@@ -3373,6 +3374,15 @@ function main() {
       if (frequency && !['daily', 'weekly', 'monthly', 'none'].includes(frequency)) throw new Error('--frequency 须为 daily|weekly|monthly|none');
       const until = provided.has('until') ? (flags.until === 'none' ? '' : assertStrictYmd(flags.until, '重复结束日期')) : frequency === 'none' ? '' : meeting.recurrence?.until || '';
       if (until && (!frequency || frequency === 'none' || until < nextDate)) throw new Error('重复结束日期必须不早于会议日期且需要重复频率');
+      const holidayPolicy = provided.has('holiday-policy')
+        ? String(flags['holiday-policy'] || '').trim()
+        : (frequency === 'none' ? '' : meeting.recurrence?.holidayPolicy || '');
+      if (holidayPolicy && !['none', 'next_workday', 'prev_workday', 'skip'].includes(holidayPolicy)) {
+        throw new Error('--holiday-policy 须为 none|next_workday|prev_workday|skip');
+      }
+      if (holidayPolicy && holidayPolicy !== 'none' && (!frequency || frequency === 'none')) {
+        throw new Error('--holiday-policy 需要有效的重复频率');
+      }
       if (provided.has('title')) meeting.title = flags.title.trim();
       if (provided.has('summary')) meeting.summary = String(flags.summary || '').trim();
       if (provided.has('project')) {
@@ -3382,9 +3392,14 @@ function main() {
       }
       if (provided.has('date') || provided.has('time')) meeting.date = `${nextDate}${timeSuffix}`;
       if (provided.has('note')) meeting.notesHtml = flags.note ? String(flags.note).split('\n') : [];
-      if (provided.has('frequency') || provided.has('until')) {
+      if (provided.has('frequency') || provided.has('until') || provided.has('holiday-policy')) {
         if (!frequency || frequency === 'none') delete meeting.recurrence;
-        else meeting.recurrence = { frequency, ...(until ? { until } : {}), ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}) };
+        else meeting.recurrence = {
+          frequency,
+          ...(until ? { until } : {}),
+          ...(holidayPolicy && holidayPolicy !== 'none' ? { holidayPolicy } : {}),
+          ...(meeting.recurrence?.exceptions ? { exceptions: meeting.recurrence.exceptions } : {}),
+        };
       }
       const parent = meeting.seriesId ? data.meetings.find((entry) => entry.id === meeting.seriesId) : null;
       if (parent?.recurrence && provided.has('date')) parent.recurrence.exceptions = { ...(parent.recurrence.exceptions || {}), [meeting.occurrenceDate]: nextDate };
@@ -3420,7 +3435,7 @@ function main() {
       if (linkedMeetingForAdd?.cancelledOccurrence || linkedMeetingForAdd?.cancelledSeries) throw new Error('该会议已取消，不能新建关联工时');
       if (linkedMeetingForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期会议须提供 --occurrence 场次原始日期');
       if (linkedItemForAdd?.recurrence && !provided.has('occurrence')) throw new Error('周期任务须提供 --occurrence 期次日期');
-      const occurrence = provided.has('occurrence') && linkedMeetingForAdd ? assertMeetingOccurrence(linkedMeetingForAdd, flags.occurrence) : linkedMeetingForAdd?.occurrenceDate;
+      const occurrence = provided.has('occurrence') && linkedMeetingForAdd ? assertMeetingOccurrence(data, linkedMeetingForAdd, flags.occurrence) : linkedMeetingForAdd?.occurrenceDate;
       const taskOccurrence = provided.has('occurrence') && !linkedMeetingForAdd ? assertRecurringTaskOccurrence(data, linkedItemForAdd, flags.occurrence) : undefined;
       const meetingActualDate = linkedMeetingForAdd ? meetingWorklogActualDate(data, linkedMeetingForAdd, occurrence) : undefined;
       const linkedTarget = linkedItemForAdd || linkedMeetingForAdd;
@@ -3545,7 +3560,7 @@ function main() {
       const nextTarget = nextItem || nextMeeting;
       const nextProjectId = resolveUpdatedWorklogProject(flags.project, wl.projectId, targetChanged, nextTarget, provided.has('project'));
       if ((targetChanged || nextProjectId !== wl.projectId) && !isWorklogProjectCompatible(nextProjectId, nextTarget)) throw new Error('所选项目与关联对象不匹配');
-      const nextOccurrence = provided.has('occurrence') && nextMeeting ? assertMeetingOccurrence(nextMeeting, flags.occurrence) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
+      const nextOccurrence = provided.has('occurrence') && nextMeeting ? assertMeetingOccurrence(data, nextMeeting, flags.occurrence) : (targetChanged ? nextMeeting?.occurrenceDate : wl.meetingOccurrenceDate);
       const nextTaskOccurrence = provided.has('occurrence') && !nextMeeting ? assertRecurringTaskOccurrence(data, nextItem, flags.occurrence) : (targetChanged ? undefined : wl.recurringOccurrenceDate);
       if (targetChanged && nextMeeting?.recurrence && !nextOccurrence) throw new Error('周期会议须提供 --occurrence 场次原始日期');
       if (targetChanged && nextItem?.recurrence && !nextTaskOccurrence) throw new Error('周期任务须提供 --occurrence 期次日期');

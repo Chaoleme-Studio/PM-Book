@@ -43,7 +43,7 @@ function move(): void {
       <div v-else class="occurrence-actions">
         <button v-if="cancelled" type="button" class="btn-secondary" @click="store.actOnMeetingOccurrence('restore')">恢复本次会议</button>
         <template v-else>
-          <button type="button" class="btn-primary" @click="store.actOnMeetingOccurrence('record')">记录本次会议</button>
+          <button type="button" class="btn-primary" @click="store.actOnMeetingOccurrence('record')">{{ occurrence ? '打开本次会议' : '记录本次会议' }}</button>
           <button type="button" class="btn-secondary" @click="editingDate = true">本次改期</button>
           <button type="button" class="btn-secondary" @click="store.actOnMeetingOccurrence('cancel')">本次不开</button>
         </template>

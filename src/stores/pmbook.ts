@@ -88,7 +88,6 @@ import {
   exportContractModulesToCsv,
   findContractAndModule,
   flattenHierarchyTree,
-  getDirectChildItems,
   normalizeBoundFolderPath,
   parseContractModulesBatchText,
   resolveItemAttribution,
@@ -228,6 +227,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   const selectedMeetingId = ref<string>('');
   const meetingOccurrencePreview = ref<{ seriesId: string; occurrenceDate: string; displayedDate: string; workspaceUid: string } | null>(null);
   const selectedNoteId = ref<string>('');
+  const selectedReportId = ref<string>('');
   const selectedContractId = ref<string>('');
   const storagePath = ref<string>(
     typeof window !== 'undefined' && window.desktop
@@ -701,7 +701,9 @@ export const usePmBookStore = defineStore('pmbook', () => {
           ? 'workItems'
           : inspector.value.type === 'person'
             ? 'people'
-            : 'files';
+            : inspector.value.type === 'meeting'
+              ? 'meetings'
+              : 'files';
       const mapped = remaps[col]?.[inspector.value.id];
       if (mapped) {
         inspector.value = { ...inspector.value, id: mapped };
@@ -3048,7 +3050,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       pushToast('该会议场次已被修改，请刷新后重新选择', 'warn');
       return null;
     }
-    if (!occurrence && !meetingCalendarOccurrences(series, displayedDate, displayedDate).some((entry) => entry.key === occurrenceDate)) return null;
+    if (!occurrence && !meetingCalendarOccurrences(series, displayedDate, displayedDate, workspaceConfig.value.holidays).some((entry) => entry.key === occurrenceDate)) return null;
     if (!occurrence) {
       occurrence = {
         // A stable identity lets independent windows refer to the same occurrence.
@@ -3070,13 +3072,18 @@ export const usePmBookStore = defineStore('pmbook', () => {
     return meetings.value.find((meeting) => meeting.id === occurrence!.id) ?? null;
   }
 
-  function openMeetingOccurrence(seriesId: string, occurrenceDate: string, displayedDate: string): void {
+  function openMeetingOccurrence(
+    seriesId: string,
+    occurrenceDate: string,
+    displayedDate: string,
+    options?: { alwaysPreview?: boolean },
+  ): void {
     const series = meetings.value.find((meeting) => meeting.id === seriesId);
     if (!series) return;
     if (!series.recurrence) { openMeeting(series.id); return; }
     const existing = meetings.value.find((meeting) => meeting.seriesId === seriesId && meeting.occurrenceDate === occurrenceDate);
-    if (existing && !existing.cancelledOccurrence) { openMeeting(existing.id); return; }
-    if (!existing && !meetingCalendarOccurrences(series, displayedDate, displayedDate).some((entry) => entry.key === occurrenceDate)) return;
+    if (!options?.alwaysPreview && existing && !existing.cancelledOccurrence) { openMeeting(existing.id); return; }
+    if (!existing && !meetingCalendarOccurrences(series, displayedDate, displayedDate, workspaceConfig.value.holidays).some((entry) => entry.key === occurrenceDate)) return;
     meetingOccurrencePreview.value = { seriesId, occurrenceDate, displayedDate, workspaceUid: activeWorkspaceUid };
   }
 
@@ -3107,15 +3114,16 @@ export const usePmBookStore = defineStore('pmbook', () => {
     return true;
   }
 
-  function deleteMeeting(meetingId: string): void {
+  function deleteMeeting(meetingId: string, options?: { permanent?: boolean }): void {
     if (!ensureWorkspaceWritable()) return;
     const mtg = meetings.value.find((m) => m.id === meetingId);
     if (!mtg) return;
-    if (mtg.cancelledOccurrence || mtg.cancelledSeries) {
+    const permanentOccurrence = Boolean(options?.permanent && mtg.seriesId && mtg.occurrenceDate);
+    if (!permanentOccurrence && (mtg.cancelledOccurrence || mtg.cancelledSeries)) {
       pushToast('已取消的会议保留在会议历史中', 'info');
       return;
     }
-    if (mtg.seriesId && mtg.occurrenceDate) {
+    if (!permanentOccurrence && mtg.seriesId && mtg.occurrenceDate) {
       const series = meetings.value.find((meeting) => meeting.id === mtg.seriesId);
       if (series?.recurrence) series.recurrence = { ...series.recurrence, exceptions: {
         ...series.recurrence.exceptions, [mtg.occurrenceDate]: null,
@@ -3133,11 +3141,26 @@ export const usePmBookStore = defineStore('pmbook', () => {
       pushToast('已停止该会议系列，已有场次、纪要及工时仍保留', 'info');
       return;
     }
+    if (permanentOccurrence && mtg.seriesId && mtg.occurrenceDate) {
+      const series = meetings.value.find((meeting) => meeting.id === mtg.seriesId);
+      if (series?.recurrence?.exceptions && Object.prototype.hasOwnProperty.call(series.recurrence.exceptions, mtg.occurrenceDate)) {
+        const nextExceptions = { ...series.recurrence.exceptions };
+        delete nextExceptions[mtg.occurrenceDate];
+        series.recurrence = { ...series.recurrence, exceptions: nextExceptions };
+      }
+    }
+    const activeParentSeries = permanentOccurrence && mtg.seriesId
+      ? meetings.value.find((meeting) => meeting.id === mtg.seriesId)
+      : undefined;
     for (const worklog of worklogs.value) {
       if (worklog.meetingId !== mtg.id) continue;
       worklog.meetingTitle = mtg.title;
-      const date = meetingWorklogDate(mtg, worklog.meetingOccurrenceDate, meetings.value);
+      const date = meetingWorklogDate(mtg, worklog.meetingOccurrenceDate, meetings.value, workspaceConfig.value.holidays);
       if (date) worklog.meetingActualDate = date;
+      if (activeParentSeries && mtg.occurrenceDate) {
+        worklog.meetingId = activeParentSeries.id;
+        worklog.meetingOccurrenceDate = mtg.occurrenceDate;
+      }
     }
     meetings.value = meetings.value.filter((m) => m.id !== meetingId);
     for (const note of notes.value) {
@@ -3148,8 +3171,26 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (selectedMeetingId.value === meetingId) {
       selectedMeetingId.value = meetings.value[0]?.id ?? '';
     }
+    if (inspector.value?.type === 'meeting' && inspector.value.id === meetingId) {
+      inspector.value = null;
+    }
     persist();
-    pushToast(`已删除会议「${mtg.title}」（已转化的事项与历史完整保留）`, 'info');
+    pushToast(
+      permanentOccurrence && mtg.occurrenceDate
+        ? `已删除本次会议「${mtg.title}」（${mtg.occurrenceDate}，已转化的事项与历史完整保留）`
+        : `已删除会议「${mtg.title}」（已转化的事项与历史完整保留）`,
+      'info',
+    );
+  }
+
+  function restoreMeetingSeries(meetingId: string): boolean {
+    if (!ensureWorkspaceWritable()) return false;
+    const mtg = meetings.value.find((m) => m.id === meetingId);
+    if (!mtg || !mtg.recurrence || mtg.seriesId || !mtg.cancelledSeries) return false;
+    mtg.cancelledSeries = false;
+    persist();
+    pushToast(`已恢复周期会议「${mtg.title}」，后续场次将在日历重新生成`, 'success');
+    return true;
   }
 
   function addMeetingCandidate(
@@ -3197,7 +3238,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     });
     syncMeetingMentionsInternal(mtg);
     persist();
-    pushToast('已添加待确认会议行动项', 'info');
+    pushToast('已添加待确认会议待办', 'info');
   }
 
   function updateMeetingCandidate(
@@ -3268,7 +3309,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     meeting.candidates.splice(index, 1);
     reopenedDeletedMeetingCandidates.value.delete(deletedMeetingCandidateKey(meetingId, candidateId));
     persist();
-    pushToast('已删除会议行动项，关联事项和推进记录保留', 'info');
+    pushToast('已删除会议待办，关联事项和推进记录保留', 'info');
   }
 
   // --------------------------------------------------------------------------
@@ -5251,13 +5292,6 @@ export const usePmBookStore = defineStore('pmbook', () => {
     if (!item) return false;
     if (item.recurrence && targetType !== '任务') return false;
     if (item.type === targetType) return true;
-    if (targetType === '任务') {
-      const children = getDirectChildItems(workItems.value, itemId);
-      if (children.length > 0) {
-        pushToast('该需求包含下级子需求或任务，请先移走或处理下级后再转为任务', 'warn');
-        return false;
-      }
-    }
     item.type = targetType;
     markNonWorklogMove(item, todayStr());
     persist();
@@ -6726,6 +6760,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     workItems, worklogs, worklogById, meetings, contracts, files, people, ensureWorkspaceWritable,
     todayStr, allocateId, getPerson, isKnownRecurringOccurrence, materializeMeetingOccurrence,
     registerTemporaryMentions, addMentionParticipants, syncMentionsForSource, syncProjectUsedDays,
+    getHolidays: () => workspaceConfig.value.holidays,
     persist,
     persistWorklog: (op, wl, isNew, outcome) => {
       const wlCopy = JSON.parse(JSON.stringify(wl)) as Worklog;
@@ -6951,7 +6986,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
   }
 
   function createNote(input?: { title?: string; projectId?: string; contentHtml?: string; tags?: string[];
-    linkedMeetingIds?: string[]; linkedItemIds?: string[] }): FreeNote {
+    noteScope?: 'free' | 'meeting'; linkedMeetingIds?: string[]; linkedItemIds?: string[] }): FreeNote {
     if (!ensureWorkspaceWritable()) return null as unknown as FreeNote;
     const linkedMeetingIds = normalizeNoteLinks(input?.linkedMeetingIds, meetings.value);
     const linkedItemIds = normalizeNoteLinks(input?.linkedItemIds, workItems.value);
@@ -6965,6 +7000,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
       id: allocateId('NOTE', notes.value.map((n) => n.id)),
       title: input?.title?.trim() || `未命名笔记 ${todayStr()}`,
       projectId: input?.projectId ?? activeTab.value.projectId ?? '',
+      ...(input?.noteScope ? { noteScope: input.noteScope } : {}),
       ...(input?.linkedMeetingIds ? { linkedMeetingIds } : {}),
       ...(input?.linkedItemIds ? { linkedItemIds } : {}),
       tags: input?.tags ?? [],
@@ -6981,7 +7017,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     return note;
   }
 
-  function updateNote(noteId: string, patch: Partial<Pick<FreeNote, 'title' | 'projectId' | 'tags' | 'contentHtml' | 'pinned' | 'linkedMeetingIds' | 'linkedItemIds'>>): void {
+  function updateNote(noteId: string, patch: Partial<Pick<FreeNote, 'title' | 'projectId' | 'noteScope' | 'tags' | 'contentHtml' | 'pinned' | 'linkedMeetingIds' | 'linkedItemIds'>>): void {
     if (!ensureWorkspaceWritable()) return;
     const note = notes.value.find((n) => n.id === noteId);
     if (!note) return;
@@ -6993,6 +7029,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     }
     if (linkedMeetingIds !== undefined) note.linkedMeetingIds = linkedMeetingIds;
     if (linkedItemIds !== undefined) note.linkedItemIds = linkedItemIds;
+    if (patch.noteScope !== undefined) note.noteScope = patch.noteScope;
     if (patch.title !== undefined) note.title = patch.title;
     if (patch.projectId !== undefined) note.projectId = patch.projectId;
     if (patch.tags !== undefined) note.tags = patch.tags;
@@ -7517,10 +7554,6 @@ export const usePmBookStore = defineStore('pmbook', () => {
 
     if (patch.type !== undefined) {
       const nextCanonical: CanonicalWorkItemType = patch.type === '需求' ? '需求' : '任务';
-      if (nextCanonical === '任务' && getDirectChildItems(workItems.value, itemId).length > 0) {
-        pushToast('该需求包含下级子需求或任务，请先移走或处理下级后再转为任务', 'warn');
-        return;
-      }
       item.type = nextCanonical;
     }
 
@@ -8063,6 +8096,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     selectedMeetingId,
     meetingOccurrencePreview,
     selectedNoteId,
+    selectedReportId,
     selectedContractId,
     storagePath,
     toasts,
@@ -8151,6 +8185,7 @@ export const usePmBookStore = defineStore('pmbook', () => {
     updateMeeting,
     addTemporaryMeetingAttendee,
     deleteMeeting,
+    restoreMeetingSeries,
     syncMeetingMentions,
     addMeetingCandidate,
     updateMeetingCandidate,

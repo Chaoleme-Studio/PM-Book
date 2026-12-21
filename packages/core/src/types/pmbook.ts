@@ -240,6 +240,8 @@ export interface MeetingChapter {
   summary: string;
 }
 
+export type MeetingHolidayPolicy = 'none' | 'next_workday' | 'prev_workday' | 'skip';
+
 export interface Meeting {
   id: string;
   /** Stable identity for optional, repeatably supplemented sample data. */
@@ -254,6 +256,7 @@ export interface Meeting {
   recurrence?: {
     frequency: 'daily' | 'weekly' | 'monthly';
     until?: string;
+    holidayPolicy?: MeetingHolidayPolicy;
     exceptions?: Record<string, string | null>;
   };
   seriesId?: string;
@@ -371,6 +374,8 @@ export interface FreeNote {
   id: string;
   title: string;
   projectId: string;
+  /** Distinguishes free notes created in Notes vs notes created inside a meeting. */
+  noteScope?: 'free' | 'meeting';
   /** The same note may be linked to multiple meetings and work items. */
   linkedMeetingIds?: string[];
   linkedItemIds?: string[];

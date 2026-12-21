@@ -6,11 +6,13 @@ import MentionText from '@/components/MentionText.vue';
 import RecurringOccurrenceInput from '@/components/RecurringOccurrenceInput.vue';
 import SearchableSelect, { type SearchableSelectGroup, type SearchableSelectOption } from '@/components/SearchableSelect';
 import RecurringItemEditor from '@/features/inspector/RecurringItemEditor.vue';
+import { useMeetingInspector } from '@/composables/useMeetingInspector';
 import { usePersonInspector } from '@/composables/usePersonInspector';
 import { FolderOpen, Paperclip, Pencil, Plus } from 'lucide-vue-next';
 import { PM_STATUSES } from '@/data/seed';
 import { daysBetween, usePmBookStore } from '@/stores/pmbook';
 import { resolveContractNavigation } from '@/utils/contracts';
+import { validateCalendarDateInput } from '@/utils/dateInput';
 import { clearFormDraft, getActiveDraftNamespace, loadFormDraft, saveFormDraft, scheduleFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
 import { isPlannedWorklog } from '@core/itemActivity';
 import { linkedMeetingsForItems, meetingItemScope } from '@core/meetingItemLinks';
@@ -52,11 +54,14 @@ interface ProgressComposerDraft {
   hoursInput: string;
   attachmentIds: string[];
   recurringOccurrenceDate?: string;
+  progressDateInput?: string;
 }
 
 const store = usePmBookStore();
 const progressDraft = ref('');
 const hoursInput = ref<string>('');
+const progressDateInput = ref(store.currentDate);
+const progressDateError = ref('');
 const isResizing = ref(false);
 const stagedAttachmentIds = ref<string[]>([]);
 const fileImportMode = ref<'copy' | 'reference'>('copy');
@@ -219,6 +224,40 @@ const {
   isCurrentWeekWorklog,
 } = usePersonInspector(store);
 
+const {
+  activeMeeting,
+  meetingProject,
+  meetingRelatedProjects,
+  meetingAttendeesList,
+  meetingSeriesStopped,
+  meetingCannotLogReason,
+  meetingProjectOptions,
+  meetingWorklogs,
+  meetingTotalHours,
+  meetingNextOccurrence,
+  meetingOccurrenceChoices,
+  meetingFrequencyLabel,
+  meetingContractSearchGroups,
+  meetingTitleDraft,
+  meetingSummaryDraft,
+  meetingNoteDraft,
+  meetingHoursInput,
+  meetingDateInput,
+  meetingDateError,
+  meetingPersonId,
+  meetingLogOccurrenceDate,
+  meetingManualOccurrence,
+  meetingContractModuleKey,
+  meetingContractScope,
+  handleMeetingContractModuleChange,
+  commitMeetingTitle,
+  commitMeetingSummary,
+  handleMeetingProjectChange,
+  handleMeetingDateInput,
+  handleMeetingDateBlur,
+  submitMeetingWorklog,
+} = useMeetingInspector(store);
+
 const activeFile = computed<LocalFileRef | null>(() => {
   if (store.inspector?.type !== 'file') return null;
   return store.files.find((f) => f.id === store.inspector?.id) ?? null;
@@ -323,8 +362,8 @@ const parentRequirementOptions = computed<Array<{ id: string; label: string }>>(
     if (!firstById.has(candidate.id)) firstById.set(candidate.id, candidate);
   }
   const eligible = store.workItems.filter((cand) => {
-    if (cand.type !== '需求') return false;
-    if (firstById.get(cand.id)?.type !== '需求' || !validParent(cand.id)) return false;
+    const first = firstById.get(cand.id);
+    if (!first || first.recurrence || cand.recurrence || !validParent(cand.id)) return false;
     if (cand.id === item.parentId) return true;
     if (!item.projectId) return true;
     return cand.projectId === item.projectId || relatedSet.has(cand.projectId) || !cand.projectId;
@@ -332,7 +371,7 @@ const parentRequirementOptions = computed<Array<{ id: string; label: string }>>(
   const flat = flattenHierarchyTree(eligible, (w) => w.title);
   return flat.map((entry) => ({
     id: entry.node.id,
-    label: `${'\u00A0\u00A0'.repeat(entry.depth)}${entry.depth > 0 ? '└ ' : ''}${entry.node.id} · ${entry.node.title}`,
+    label: `${'\u00A0\u00A0'.repeat(entry.depth)}${entry.depth > 0 ? '└ ' : ''}${entry.node.id} · ${entry.node.title} (${entry.node.type})`,
   }));
 });
 
@@ -358,7 +397,7 @@ const contractModuleSelectGroups = computed<
   Array<{
     contractId: string;
     contractLabel: string;
-    modules: Array<{ value: string; label: string }>;
+    modules: Array<{ value: string; label: string; keywords?: string }>;
   }>
 >(() => {
   return availableProjectContracts.value.map((ct) => {
@@ -372,6 +411,7 @@ const contractModuleSelectGroups = computed<
       modules: flat.map((n) => ({
         value: `${ct.id}\u0000${n.node.id}`,
         label: `${'\u00A0\u00A0'.repeat(n.depth)}${n.depth > 0 ? '└ ' : ''}${n.node.code ? `${n.node.code} ` : ''}${n.node.name} (${n.node.scope === 'out' ? '合同外' : '合同内'})`,
+        keywords: `${n.node.id} ${n.node.code ?? ''} ${n.node.name} ${n.node.description ?? ''}`,
       })),
     };
   });
@@ -390,7 +430,7 @@ const contractModuleSearchGroups = computed<SearchableSelectGroup[]>(() => {
       label: grp.contractLabel,
       options: [
         { value: `${grp.contractId}\u0000`, label: '仅关联合同（未指定功能模块）' },
-        ...grp.modules.map((mod) => ({ value: mod.value, label: mod.label })),
+        ...grp.modules.map((mod) => ({ value: mod.value, label: mod.label, keywords: mod.keywords })),
       ],
     });
   }
@@ -629,6 +669,35 @@ function chooseInspectorDatabase(field: InspectorField): void {
   }
 }
 
+function validateProgressDate(
+  raw: string,
+  maxDate: string
+): { ok: true; date: string } | { ok: false; error: string } {
+  return validateCalendarDateInput(raw, maxDate, {
+    maxDate,
+    maxDateError: `推进日期不能晚于当前日期（${maxDate}）`,
+  });
+}
+
+function handleProgressDateInput(): void {
+  if (progressDateError.value) progressDateError.value = '';
+}
+
+function handleProgressDateBlur(): void {
+  if (!progressDateInput.value.trim()) {
+    progressDateInput.value = store.currentDate;
+    progressDateError.value = '';
+    return;
+  }
+  const res = validateProgressDate(progressDateInput.value, store.currentDate);
+  if (res.ok) {
+    progressDateInput.value = res.date;
+    progressDateError.value = '';
+  } else {
+    progressDateError.value = res.error;
+  }
+}
+
 let isRestoringProgressDraft = false;
 
 function persistProgressDraftForItem(itemId: string): void {
@@ -636,13 +705,16 @@ function persistProgressDraftForItem(itemId: string): void {
   const text = progressDraft.value;
   const hrs = String(hoursInput.value ?? '');
   const attachmentIds = [...stagedAttachmentIds.value];
+  const rawDate = progressDateInput.value.trim();
+  const hasCustomDate = rawDate !== '' && rawDate !== store.currentDate;
   const hasHours = hrs.trim() !== '' && hrs.trim() !== '0';
-  if (text.length > 0 || hasHours || attachmentIds.length > 0) {
+  if (text.length > 0 || hasHours || attachmentIds.length > 0 || hasCustomDate) {
     saveFormDraft<ProgressComposerDraft>(`item-progress:${itemId}`, {
       text,
       hoursInput: hrs,
       attachmentIds,
       recurringOccurrenceDate: progressOccurrenceDate.value,
+      ...(hasCustomDate ? { progressDateInput: progressDateInput.value } : {}),
     });
   } else {
     clearFormDraft(`item-progress:${itemId}`);
@@ -654,6 +726,7 @@ watch(
   ([newId]) => {
     isRestoringProgressDraft = true;
     try {
+      progressDateError.value = '';
       if (newId) {
         const draft = loadFormDraft<Partial<ProgressComposerDraft>>(`item-progress:${newId}`);
         if (draft) {
@@ -665,17 +738,23 @@ watch(
             ? draft.attachmentIds.filter((id): id is string => typeof id === 'string' && validFileIds.has(id))
             : [];
           progressOccurrenceDate.value = typeof draft.recurringOccurrenceDate === 'string' ? draft.recurringOccurrenceDate : '';
+          progressDateInput.value =
+            typeof draft.progressDateInput === 'string' && draft.progressDateInput.trim()
+              ? draft.progressDateInput
+              : store.currentDate;
         } else {
           progressDraft.value = '';
           hoursInput.value = '';
           stagedAttachmentIds.value = [];
           progressOccurrenceDate.value = '';
+          progressDateInput.value = store.currentDate;
         }
       } else {
         progressDraft.value = '';
         hoursInput.value = '';
         stagedAttachmentIds.value = [];
         progressOccurrenceDate.value = '';
+        progressDateInput.value = store.currentDate;
       }
       pendingDirMigration.value = null;
       dismissedDirMigrationKey.value = null;
@@ -732,7 +811,7 @@ watch(
 );
 
 watch(
-  [progressDraft, hoursInput, stagedAttachmentIds, progressOccurrenceDate],
+  [progressDraft, hoursInput, stagedAttachmentIds, progressOccurrenceDate, progressDateInput],
   () => {
     if (isRestoringProgressDraft) return;
     const itemId = activeItem.value?.id;
@@ -1442,7 +1521,7 @@ async function confirmMigrateDirectory(): Promise<void> {
 
 function submitQuickChild(): void {
   const item = activeItem.value;
-  if (!item || item.type !== '需求') return;
+  if (!item || item.recurrence) return;
   const title = childTitleDraft.value.trim();
   if (!title) return;
   const created = store.createWorkItem({
@@ -1610,6 +1689,9 @@ function appendSavedAttachmentForTargetItem(targetId: string, file: LocalFileRef
       prev?.hoursInput !== undefined && prev?.hoursInput !== null ? String(prev.hoursInput) : '',
     attachmentIds: nextIds,
     recurringOccurrenceDate: typeof prev?.recurringOccurrenceDate === 'string' ? prev.recurringOccurrenceDate : '',
+    ...(typeof prev?.progressDateInput === 'string' && prev.progressDateInput.trim()
+      ? { progressDateInput: prev.progressDateInput }
+      : {}),
   });
 }
 
@@ -1788,6 +1870,15 @@ function submitProgress(): void {
     store.pushToast('工时须留空或填写 0 至 24 之间的数值', 'warn');
     return;
   }
+  const dateCheck = validateProgressDate(progressDateInput.value, store.currentDate);
+  if (!dateCheck.ok) {
+    progressDateError.value = dateCheck.error;
+    store.pushToast(dateCheck.error, 'warn');
+    return;
+  }
+  const effectiveDate = dateCheck.date;
+  progressDateInput.value = effectiveDate;
+  progressDateError.value = '';
 
   if (hasValidHours) {
     if (item.recurrence && !progressOccurrenceDate.value) {
@@ -1800,14 +1891,14 @@ function submitProgress(): void {
       item.id,
       parsedHours,
       worklogNote,
-      store.currentDate,
+      effectiveDate,
       'U-ME',
       true,
       { attachmentFileIds: attIds, ...(item.recurrence ? { recurringOccurrenceDate: progressOccurrenceDate.value } : {}) }
     );
     if (!added) return;
   } else {
-    if (!store.addWorkItemActivity(item.id, cleanText, { attachmentFileIds: attIds })) return;
+    if (!store.addWorkItemActivity(item.id, cleanText, { attachmentFileIds: attIds, date: effectiveDate })) return;
   }
   clearFormDraft(`item-progress:${item.id}`);
   isRestoringProgressDraft = true;
@@ -1815,6 +1906,8 @@ function submitProgress(): void {
   hoursInput.value = '';
   stagedAttachmentIds.value = [];
   progressOccurrenceDate.value = '';
+  progressDateInput.value = store.currentDate;
+  progressDateError.value = '';
   isRestoringProgressDraft = false;
 }
 
@@ -2176,12 +2269,12 @@ onUnmounted(() => {
             </div>
             <div class="insp-stack-md">
               <label class="insp-field">
-                <span class="kv-label">上级需求（支持无限父子层级，仅可选需求节点）</span>
+                <span class="kv-label">上级事项（支持无限父子层级，可选需求或任务）</span>
                 <SearchableSelect
                   :model-value="activeItem.parentId ?? ''"
                   class="insp-ctrl-sm"
-                  aria-label="上级需求"
-                  search-placeholder="输入需求编号或标题搜索..."
+                  aria-label="上级事项"
+                  search-placeholder="输入编号或标题搜索..."
                   :empty-option="{ value: '', label: '无上级（顶层独立）' }"
                   :options="parentRequirementSelectOptions"
                   @change="handleParentChange"
@@ -2194,7 +2287,7 @@ onUnmounted(() => {
                 @click="store.openInspector('item', activeParentItem.id)"
               >
                 <div class="insp-row-main">
-                  <span class="pill violet pill-square insp-no-shrink">上级需求</span>
+                  <span class="pill violet pill-square insp-no-shrink">{{ activeParentItem.type === '需求' ? '上级需求' : '上级任务' }}</span>
                   <span class="insp-truncate-bold">
                     {{ activeParentItem.id }} · {{ activeParentItem.title }}
                   </span>
@@ -2202,7 +2295,7 @@ onUnmounted(() => {
                 <span class="text-btn">查看详情 →</span>
               </div>
 
-              <template v-if="activeItem.type === '需求'">
+              <template v-if="!activeItem.recurrence">
                 <div class="insp-child-section-label">
                   <span class="kv-label">直接下级子需求与任务 ({{ directChildItems.length }})</span>
                 </div>
@@ -3196,7 +3289,7 @@ onUnmounted(() => {
           <!-- Sub-Actions Checklist -->
           <div class="section-block">
             <div class="section-block-title">
-              <span>具体执行行动项 ({{ itemDoneActionCount }}/{{ activeItem.actions.length }})</span>
+              <span>具体执行待办 ({{ itemDoneActionCount }}/{{ activeItem.actions.length }})</span>
             </div>
             <div class="insp-stack-sm">
               <template v-if="activeItem.actions.length > 0">
@@ -3310,18 +3403,35 @@ onUnmounted(() => {
 
             <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
             <div class="insp-composer-footer">
-              <div class="insp-hours-box">
-                <span>同步记工时:</span>
-                <input
-                  v-model="hoursInput"
-                  type="number"
-                  class="mini-input tabular insp-hours-input"
-                  min="0"
-                  max="24"
-                  step="0.5"
-                  placeholder="0"
-                />
-                <span>h</span>
+              <div class="insp-composer-meta">
+                <div class="insp-hours-box">
+                  <span>同步记工时:</span>
+                  <input
+                    v-model="hoursInput"
+                    type="number"
+                    class="mini-input tabular insp-hours-input"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    placeholder="0"
+                  />
+                  <span>h</span>
+                </div>
+                <div class="insp-date-box">
+                  <span>日期:</span>
+                  <input
+                    v-model="progressDateInput"
+                    type="text"
+                    inputmode="numeric"
+                    class="mini-input tabular insp-date-input"
+                    :class="{ 'is-invalid': Boolean(progressDateError) }"
+                    :placeholder="store.currentDate"
+                    aria-label="推进日期"
+                    title="可选，YYYY-MM-DD，默认当天；失焦后自动校验"
+                    @input="handleProgressDateInput"
+                    @blur="handleProgressDateBlur"
+                  />
+                </div>
               </div>
               <button
                 type="button"
@@ -3332,6 +3442,7 @@ onUnmounted(() => {
                 追加推进记录 (⌘Enter)
               </button>
             </div>
+            <div v-if="progressDateError" class="insp-date-error">{{ progressDateError }}</div>
           </div>
         </template>
 
@@ -3419,18 +3530,35 @@ onUnmounted(() => {
 
             <RecurringOccurrenceInput v-if="activeItem.recurrence && Number(hoursInput) > 0" v-model="progressOccurrenceDate" :item="activeItem" :anchor-date="store.currentDate" label="工时期次" />
             <div class="insp-composer-footer">
-              <div class="insp-hours-box">
-                <span>同步记工时:</span>
-                <input
-                  v-model="hoursInput"
-                  type="number"
-                  class="mini-input tabular insp-hours-input"
-                  min="0"
-                  max="24"
-                  step="0.5"
-                  placeholder="0"
-                />
-                <span>h</span>
+              <div class="insp-composer-meta">
+                <div class="insp-hours-box">
+                  <span>同步记工时:</span>
+                  <input
+                    v-model="hoursInput"
+                    type="number"
+                    class="mini-input tabular insp-hours-input"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    placeholder="0"
+                  />
+                  <span>h</span>
+                </div>
+                <div class="insp-date-box">
+                  <span>日期:</span>
+                  <input
+                    v-model="progressDateInput"
+                    type="text"
+                    inputmode="numeric"
+                    class="mini-input tabular insp-date-input"
+                    :class="{ 'is-invalid': Boolean(progressDateError) }"
+                    :placeholder="store.currentDate"
+                    aria-label="推进日期"
+                    title="可选，YYYY-MM-DD，默认当天；失焦后自动校验"
+                    @input="handleProgressDateInput"
+                    @blur="handleProgressDateBlur"
+                  />
+                </div>
               </div>
               <button
                 type="button"
@@ -3441,6 +3569,7 @@ onUnmounted(() => {
                 追加推进记录 (⌘Enter)
               </button>
             </div>
+            <div v-if="progressDateError" class="insp-date-error">{{ progressDateError }}</div>
           </div>
 
           <div class="section-block">
@@ -3968,6 +4097,328 @@ onUnmounted(() => {
             <div v-else class="insp-empty-hint">暂未关联到具体事项</div>
           </div>
         </div>
+      </div>
+    </template>
+
+    <!-- ==================================================================
+         3B. MEETING INSPECTOR (Core Info + Worklogs Only; No Minutes/Todos)
+         ================================================================== -->
+    <template v-else-if="activeMeeting">
+      <div class="inspector-head">
+        <div class="inspector-top-row">
+          <div class="insp-head-badges">
+            <span class="mono insp-item-id">{{ activeMeeting.id }}</span>
+            <span class="pill violet pill-square">{{ activeMeeting.recurrence ? '周期会议' : '会议' }}</span>
+            <span v-if="activeMeeting.cancelledOccurrence" class="pill warn pill-square">已取消</span>
+            <span v-else-if="meetingSeriesStopped" class="pill warn pill-square">系列已停止</span>
+            <span v-else-if="activeMeeting.recurrence" class="pill accent pill-square">计划中</span>
+            <button
+              type="button"
+              class="btn-secondary insp-convert-btn"
+              title="前往会议与纪要管理正文、录音与待办"
+              @click="store.openMeeting(activeMeeting.id)"
+            >
+              前往会议与纪要 →
+            </button>
+          </div>
+
+          <div class="insp-head-actions">
+            <button
+              type="button"
+              class="icon-btn"
+              title="关闭详情面板"
+              aria-label="关闭详情面板"
+              @click="store.closeInspector()"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <h2 class="inspector-title">{{ activeMeeting.title }}</h2>
+        <div v-if="activeMeeting.summary" class="insp-subtitle">
+          <MentionText :text="activeMeeting.summary" />
+        </div>
+      </div>
+
+      <div class="inspector-tabs">
+        <button
+          type="button"
+          class="insp-tab"
+          :class="{ active: store.inspector.tab !== 'time' }"
+          @click="setInspectorTab('overview')"
+        >
+          全貌与填报
+        </button>
+        <button
+          type="button"
+          class="insp-tab"
+          :class="{ active: store.inspector.tab === 'time' }"
+          @click="setInspectorTab('time')"
+        >
+          工时({{ meetingTotalHours.toFixed(1) }}h)
+        </button>
+      </div>
+
+      <div class="inspector-body">
+        <template v-if="store.inspector.tab !== 'time'">
+          <div class="section-block">
+            <div class="section-block-title insp-section-title-tight">
+              <span>会议核心信息与归属</span>
+              <button
+                v-if="activeMeeting.recurrence && !activeMeeting.seriesId && activeMeeting.cancelledSeries"
+                type="button"
+                class="text-btn"
+                @click="store.restoreMeetingSeries(activeMeeting.id)"
+              >
+                恢复周期系列
+              </button>
+            </div>
+            <div class="insp-stack-sm">
+              <label class="insp-field">
+                <span class="kv-label">会议主题</span>
+                <MentionEditor
+                  v-model="meetingTitleDraft"
+                  rows="1"
+                  class="mini-input insp-title-editor"
+                  placeholder="输入会议主题..."
+                  aria-label="会议主题"
+                  @blur="commitMeetingTitle"
+                  @keydown.enter.prevent="commitMeetingTitle"
+                />
+              </label>
+              <label class="insp-field">
+                <span class="kv-label">摘要与议题说明</span>
+                <MentionEditor
+                  v-model="meetingSummaryDraft"
+                  rows="2"
+                  class="field-textarea insp-summary-editor"
+                  placeholder="补充会议议题或说明（纪要与待办请前往「会议与纪要」维护）..."
+                  aria-label="会议摘要"
+                  @change="commitMeetingSummary"
+                />
+              </label>
+              <div class="insp-grid-2">
+                <label class="insp-field">
+                  <span class="kv-label">归属主项目</span>
+                  <select
+                    :value="activeMeeting.projectId"
+                    class="mini-select insp-ctrl-sm"
+                    aria-label="会议归属主项目"
+                    @change="handleMeetingProjectChange"
+                  >
+                    <option value="">无归属项目（日常跨项目）</option>
+                    <option v-for="proj in meetingProjectOptions" :key="proj.id" :value="proj.id">
+                      {{ proj.name }}{{ proj.archived ? ' (已归档)' : '' }}
+                    </option>
+                  </select>
+                </label>
+                <div class="insp-field">
+                  <span class="kv-label">{{ activeMeeting.recurrence ? '周期与下次排期' : '时间与地点' }}</span>
+                  <div class="insp-meta-muted">
+                    <template v-if="activeMeeting.recurrence">
+                      {{ meetingFrequencyLabel }}
+                      <span v-if="meetingNextOccurrence"> · 下次 {{ meetingNextOccurrence.date }}</span>
+                    </template>
+                    <template v-else>
+                      {{ activeMeeting.date }}<span v-if="activeMeeting.location"> · {{ activeMeeting.location }}</span>
+                    </template>
+                  </div>
+                </div>
+              </div>
+              <div v-if="meetingRelatedProjects.length > 0" class="insp-field">
+                <span class="kv-label">关联项目</span>
+                <div class="insp-actions">
+                  <span v-for="rp in meetingRelatedProjects" :key="rp.id" class="pill slate pill-square">
+                    {{ rp.name }}
+                  </span>
+                </div>
+              </div>
+              <div v-if="meetingAttendeesList.length > 0" class="insp-field">
+                <span class="kv-label">参会人员 ({{ meetingAttendeesList.length }})</span>
+                <div class="insp-actions">
+                  <button
+                    v-for="p in meetingAttendeesList"
+                    :key="p.id"
+                    type="button"
+                    class="mention-tag"
+                    @click="store.openInspector('person', p.id)"
+                  >
+                    @{{ p.name.split(' ')[0] }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="progress-composer">
+            <div class="section-block-title insp-section-title-tight">
+              <span>登记会议工时</span>
+              <span v-if="meetingProject" class="pill slate pill-square">{{ meetingProject.name }}</span>
+            </div>
+
+            <p v-if="meetingCannotLogReason" class="insp-alert-warn" role="alert">
+              {{ meetingCannotLogReason }}
+            </p>
+
+            <MentionEditor
+              v-model="meetingNoteDraft"
+              placeholder="记录本次参会讨论重点或工时说明（支持 @姓名、⌘/Ctrl+Enter 提交）..."
+              aria-label="会议工时说明"
+              @keydown.meta.enter.prevent="submitMeetingWorklog"
+              @keydown.ctrl.enter.prevent="submitMeetingWorklog"
+            />
+
+            <div v-if="activeMeeting.recurrence" class="insp-composer-meta">
+              <label class="insp-field">
+                <span class="kv-label">会议场次日期</span>
+                <select
+                  v-if="!meetingManualOccurrence"
+                  v-model="meetingLogOccurrenceDate"
+                  class="mini-select mono insp-ctrl-sm"
+                  aria-label="会议场次日期"
+                  @change="meetingLogOccurrenceDate === '__manual__' && ((meetingManualOccurrence = true), (meetingLogOccurrenceDate = store.currentDate))"
+                >
+                  <option value="">请选择场次</option>
+                  <option v-for="occ in meetingOccurrenceChoices" :key="occ.key" :value="occ.key">
+                    {{ occ.label }}
+                  </option>
+                  <option value="__manual__">输入其他日期…</option>
+                </select>
+                <div v-else class="insp-actions">
+                  <input
+                    v-model="meetingLogOccurrenceDate"
+                    type="date"
+                    class="mini-input mono"
+                    aria-label="会议场次日期"
+                  />
+                  <button type="button" class="text-btn" @click="meetingManualOccurrence = false">选择预设场次</button>
+                </div>
+              </label>
+            </div>
+
+            <div v-if="meetingContractSearchGroups.length > 0" class="insp-grid-2">
+              <label class="insp-field">
+                <span class="kv-label">计入合同 / 功能模块（可选）</span>
+                <SearchableSelect
+                  :model-value="meetingContractModuleKey"
+                  class="insp-ctrl-sm"
+                  aria-label="会议工时合同模块"
+                  search-placeholder="搜索合同或模块..."
+                  :empty-option="{ value: '', label: '不指定合同模块' }"
+                  :groups="meetingContractSearchGroups"
+                  @update:model-value="handleMeetingContractModuleChange"
+                />
+              </label>
+              <div v-if="meetingContractModuleKey" class="insp-field">
+                <span class="kv-label">合同范围</span>
+                <div class="seg-group">
+                  <button
+                    type="button"
+                    class="seg-btn insp-seg-btn"
+                    :class="{ active: meetingContractScope === 'in' }"
+                    @click="meetingContractScope = 'in'"
+                  >合同内</button>
+                  <button
+                    type="button"
+                    class="seg-btn insp-seg-btn"
+                    :class="{ active: meetingContractScope === 'out' }"
+                    @click="meetingContractScope = 'out'"
+                  >合同外</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="insp-composer-footer">
+              <div class="insp-composer-meta">
+                <select v-model="meetingPersonId" class="mini-select" aria-label="会议工时登记人">
+                  <option v-for="p in store.internalActivePeople" :key="p.id" :value="p.id">
+                    {{ p.name }}
+                  </option>
+                </select>
+                <div class="insp-hours-box">
+                  <span>工时:</span>
+                  <input
+                    v-model="meetingHoursInput"
+                    type="number"
+                    class="mini-input tabular insp-hours-input"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    placeholder="0"
+                    aria-label="会议投入工时"
+                  />
+                  <span>h</span>
+                </div>
+                <div class="insp-date-box">
+                  <span>日期:</span>
+                  <input
+                    v-model="meetingDateInput"
+                    type="text"
+                    inputmode="numeric"
+                    class="mini-input tabular insp-date-input"
+                    :class="{ 'is-invalid': Boolean(meetingDateError) }"
+                    :placeholder="store.currentDate"
+                    aria-label="会议工时日期"
+                    @input="handleMeetingDateInput"
+                    @blur="handleMeetingDateBlur"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn-primary insp-submit-btn"
+                :disabled="Boolean(meetingCannotLogReason) || (!meetingNoteDraft.trim() && (Number(String(meetingHoursInput ?? '').trim()) || 0) <= 0)"
+                @click="submitMeetingWorklog"
+              >
+                记入会议工时 (⌘Enter)
+              </button>
+            </div>
+            <div v-if="meetingDateError" class="insp-date-error">{{ meetingDateError }}</div>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="kv-grid">
+            <div class="kv-item">
+              <span class="kv-label">工时记录数</span>
+              <span class="kv-val tabular">{{ meetingWorklogs.length }} 条</span>
+            </div>
+            <div class="kv-item">
+              <span class="kv-label">累计投入（按 {{ store.hoursPerDay }}h/人天）</span>
+              <span class="kv-val tabular">
+                {{ meetingTotalHours.toFixed(1) }}h · {{ store.hoursToManDays(meetingTotalHours).toFixed(2) }} 人天
+              </span>
+            </div>
+          </div>
+          <div class="section-block">
+            <div class="section-block-title">
+              <span>会议工时明细 ({{ meetingWorklogs.length }})</span>
+            </div>
+            <div class="source-chip-list">
+              <template v-if="meetingWorklogs.length > 0">
+                <div v-for="wl in meetingWorklogs" :key="wl.id" class="source-row">
+                  <div class="insp-flex-main">
+                    <strong>{{ wl.date }}</strong> · {{ store.getPerson(wl.personId).name.split(' ')[0] }}
+                    <span v-if="wl.meetingOccurrenceDate" class="pill slate pill-square insp-pill-xxs">
+                      场次 {{ wl.meetingOccurrenceDate }}
+                    </span>
+                    ：<MentionText :text="wl.note" />
+                  </div>
+                  <span
+                    class="mono pill insp-no-shrink"
+                    :class="wl.hours !== null ? 'ok' : 'warn'"
+                  >
+                    {{ wl.hours !== null ? `${wl.hours.toFixed(1)}h` : '待补工时' }}
+                  </span>
+                </div>
+              </template>
+              <div v-else class="insp-empty-hint">
+                暂无会议工时明细，可在「全貌与填报」标签中直接登记
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </template>
 
@@ -5050,7 +5501,15 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.insp-hours-box {
+.insp-composer-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.insp-hours-box,
+.insp-date-box {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5063,6 +5522,24 @@ onUnmounted(() => {
   min-width: 74px;
   height: 26px;
   font-size: 12px;
+}
+
+.insp-date-input {
+  width: 104px;
+  min-width: 98px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.insp-date-input.is-invalid {
+  border-color: var(--danger, #dc2626);
+  color: var(--danger, #dc2626);
+}
+
+.insp-date-error {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--danger, #dc2626);
 }
 
 .insp-submit-btn {

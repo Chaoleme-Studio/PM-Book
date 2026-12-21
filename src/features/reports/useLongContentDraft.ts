@@ -16,6 +16,7 @@ interface PendingCanvasDraft {
 interface LongContentDraftOptions {
   store: ReturnType<typeof usePmBookStore>;
   reports: boolean;
+  isReportEntity?: (id: string) => boolean;
   activeNote: Ref<FreeNote | null>;
   activeNoteId: Ref<string>;
   isMeeting: () => boolean;
@@ -59,7 +60,11 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
     return Boolean(selfSubmittedHtmls.get(submissionKey(namespace, id))?.has(cleanHtml));
   }
 
-  function canvasDraftKey(id: string, reports = options.reports): string {
+  function isReportRecord(id: string): boolean {
+    return options.isReportEntity ? options.isReportEntity(id) : options.reports;
+  }
+
+  function canvasDraftKey(id: string, reports = isReportRecord(id)): string {
     return `${reports ? 'report' : 'note'}-content:${id}`;
   }
 
@@ -71,7 +76,7 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
   }
 
   function recoverDraft(note: FreeNote, namespace: string, html: string, baseline: string | null): void {
-    pendingCanvasDraft.value = { id: note.id, namespace, html, baseline, reports: options.reports, version: ++version };
+    pendingCanvasDraft.value = { id: note.id, namespace, html, baseline, reports: isReportRecord(note.id), version: ++version };
   }
 
   // Called before a merged workspace is installed. Never let an old timer or
@@ -101,18 +106,20 @@ export function useLongContentDraft(options: LongContentDraftOptions) {
     if (movedInFlight) inFlightNoteId = remaps[inFlightNoteId]!;
   }
 
-  function queueLongCanvas(html: string): void {
+  function queueLongCanvas(html: string, queueOptions?: { silentStatus?: boolean }): void {
     const note = options.activeNote.value;
     if (!note || options.isMeeting()) return;
     const namespace = getActiveDraftNamespace();
     if (namespace !== store.activeWorkspaceNamespace) return;
     const previous = pendingCanvasDraft.value?.id === note.id && pendingCanvasDraft.value.namespace === namespace ? pendingCanvasDraft.value : null;
     const draft: PendingCanvasDraft = {
-      id: note.id, namespace, html, reports: options.reports, version: ++version,
+      id: note.id, namespace, html, reports: isReportRecord(note.id), version: ++version,
       baseline: previous ? previous.baseline : canvasBaselineHtml.value ?? options.sanitize(note.contentHtml),
     };
     pendingCanvasDraft.value = draft;
-    options.status.value = '正在暂存';
+    if (!queueOptions?.silentStatus) {
+      options.status.value = '正在暂存';
+    }
     void scheduleTextFormDraftWithStatus(canvasDraftKey(draft.id, draft.reports), {
       text: draft.html, ...(draft.baseline !== null ? { baseline: draft.baseline } : {}),
     }).then((ok) => {

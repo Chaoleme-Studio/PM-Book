@@ -97,7 +97,7 @@ const createFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const createUntil = ref('');
 const createTime = ref('');
 const createSummary = ref('');
-const createParents = computed(() => store.workItems.filter((item) => item.type === '需求' && (!createProjectId.value || item.projectId === createProjectId.value || item.relatedProjectIds.includes(createProjectId.value))));
+const createParents = computed(() => store.workItems.filter((item) => !item.recurrence && (!createProjectId.value || item.projectId === createProjectId.value || item.relatedProjectIds.includes(createProjectId.value))));
 const createModules = computed(() => store.contracts.filter((contract) => !createProjectId.value || contract.projectId === createProjectId.value).flatMap((contract) =>
   flattenHierarchyTree(contract.modules ?? [], (module) => module.name).map(({ node, depth }) => ({ id: node.id, label: `${contract.name} · ${'—'.repeat(depth)}${node.name}` }))));
 const createParentOptions = computed<SearchableSelectOption[]>(() =>
@@ -373,12 +373,19 @@ function meetingEntries(from: string, to: string): CalendarMeeting[] {
       ? !includeInactiveOrExternal.value && meeting.attendees.length > 0 && !meeting.attendees.some((id) => visiblePersonIds.value.has(id))
       : !meeting.attendees.includes(personFilter.value)) continue;
     if (meeting.recurrence) {
-      for (const occurrence of meetingCalendarOccurrences(meeting, from, to)) {
+      for (const occurrence of meetingCalendarOccurrences(meeting, from, to, store.workspaceConfig.holidays)) {
         if (!materialized.has(`${meeting.id}|${occurrence.key}`)) entries.push({ meeting, date: occurrence.date, occurrenceDate: occurrence.key, cancelled: occurrence.cancelled });
       }
     } else {
       const date = meeting.date.slice(0, 10);
-      if (isYmd(date) && date >= from && date <= to) entries.push({ meeting, date, cancelled: Boolean(meeting.cancelledOccurrence) });
+      if (isYmd(date) && date >= from && date <= to) {
+        entries.push({
+          meeting,
+          date,
+          ...(meeting.seriesId && meeting.occurrenceDate ? { occurrenceDate: meeting.occurrenceDate } : {}),
+          cancelled: Boolean(meeting.cancelledOccurrence),
+        });
+      }
     }
   }
   return entries;
@@ -831,7 +838,9 @@ watch(quickProjectId, () => {
   if (quickMeetingId.value && !quickSelectableMeetings.value.some((meeting) => meeting.id === quickMeetingId.value)) quickMeetingId.value = '';
 });
 
-const quickSelectableMeetings = computed(() => store.meetings.filter((meeting) => !quickProjectId.value || meeting.projectId === quickProjectId.value || (meeting.relatedProjectIds ?? []).includes(quickProjectId.value)));
+const quickSelectableMeetings = computed(() => store.meetings.filter((meeting) =>
+  !meeting.cancelledOccurrence && !meeting.cancelledSeries &&
+  (!quickProjectId.value || meeting.projectId === quickProjectId.value || (meeting.relatedProjectIds ?? []).includes(quickProjectId.value))));
 const quickTargetGroups = computed<SearchableSelectGroup[]>(() => {
   const groups: SearchableSelectGroup[] = [];
   if (quickActiveSelectableItems.value.length > 0) {
@@ -888,13 +897,30 @@ watch(quickItemId, (iid) => {
 
 const quickRecurringItem = computed(() => store.workItems.find((item) => item.id === quickItemId.value && item.recurrence));
 
+function openCalendarMeeting(meeting: Meeting, displayedDate: string, occurrenceDate?: string, cancelled?: boolean): void {
+  const resolvedOccurrenceDate = occurrenceDate || meeting.occurrenceDate;
+  if (meeting.seriesId && resolvedOccurrenceDate) {
+    const parentSeries = store.meetings.find((entry) => entry.id === meeting.seriesId);
+    if (parentSeries?.recurrence && (cancelled || !parentSeries.cancelledSeries)) {
+      store.openMeetingOccurrence(meeting.seriesId, resolvedOccurrenceDate, displayedDate, { alwaysPreview: true });
+      return;
+    }
+    store.openMeeting(meeting.id);
+    return;
+  }
+  if (resolvedOccurrenceDate) {
+    store.openMeetingOccurrence(meeting.id, resolvedOccurrenceDate, displayedDate, { alwaysPreview: true });
+    return;
+  }
+  store.openMeeting(meeting.id);
+}
+
 function handleBarClick(ev: CalendarSpanEvent): void {
   if (ev.targetType === 'item' && ev.targetId) {
     store.openInspector('item', ev.targetId);
   } else if (ev.targetType === 'meeting' && ev.targetId) {
     const meeting = store.meetings.find((entry) => entry.id === ev.targetId);
-    if (ev.cancelled && meeting?.seriesId && meeting.occurrenceDate) store.openMeetingOccurrence(meeting.seriesId, meeting.occurrenceDate, ev.startDate);
-    else if (ev.occurrenceDate) store.openMeetingOccurrence(ev.targetId, ev.occurrenceDate, ev.startDate);
+    if (meeting) openCalendarMeeting(meeting, ev.startDate, ev.occurrenceDate, ev.cancelled);
     else store.openMeeting(ev.targetId);
   } else if (ev.targetType === 'milestone') {
     store.navigate('milestones');
@@ -904,14 +930,14 @@ function handleBarClick(ev: CalendarSpanEvent): void {
 }
 
 function meetingLogInfo(log: Worklog) {
-  return resolveMeetingWorklog(log, store.meetings);
+  return resolveMeetingWorklog(log, store.meetings, store.workspaceConfig.holidays);
 }
 
 function openMeetingLog(log: Worklog): void {
   const info = meetingLogInfo(log);
   if (!info.target) return;
   if (info.target.recurrence && log.meetingOccurrenceDate && info.date &&
-      meetingOccurrences(info.target, info.date, info.date).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
+      meetingOccurrences(info.target, info.date, info.date, store.workspaceConfig.holidays).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
     store.openMeetingOccurrence(info.target.id, log.meetingOccurrenceDate, info.date);
   } else {
     store.openMeeting(info.target.id);
@@ -968,7 +994,7 @@ function submitQuickLog(): void {
       ? personFilter.value
       : 'U-ME';
   const meeting = store.meetings.find((entry) => entry.id === quickMeetingId.value);
-  const occurrence = meeting?.recurrence ? meetingOccurrences(meeting, selectedDate.value, selectedDate.value)[0] : undefined;
+  const occurrence = meeting?.recurrence ? meetingOccurrences(meeting, selectedDate.value, selectedDate.value, store.workspaceConfig.holidays)[0] : undefined;
   if (meeting?.recurrence && !occurrence) {
     store.pushToast('所选日期不是该系列的有效场次，请选择当日会议或其他关联对象', 'warn');
     return;
@@ -1589,7 +1615,7 @@ function openYearDay(ymd: string): void {
                 v-for="entry in selectedDayMeetings"
                 :key="`${entry.meeting.id}-${entry.occurrenceDate || entry.date}`"
                 class="source-row cal-clickable-row cal-meeting-row"
-                @click="entry.cancelled && entry.meeting.seriesId && entry.meeting.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.seriesId, entry.meeting.occurrenceDate, entry.date) : entry.occurrenceDate ? store.openMeetingOccurrence(entry.meeting.id, entry.occurrenceDate, entry.date) : store.openMeeting(entry.meeting.id)"
+                @click="openCalendarMeeting(entry.meeting, entry.date, entry.occurrenceDate, entry.cancelled)"
               >
                 <div class="cal-row-inline">
                   <Mic :size="12" class="cal-icon-shrink" />

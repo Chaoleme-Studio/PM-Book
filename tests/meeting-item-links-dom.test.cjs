@@ -76,7 +76,7 @@ test('meeting links work in both views and deleted targets remain historical', {
     store.addMeetingCandidate(first.id, 'U-ME', '待删除的未确认行动项');
     await tick();
     const pending = store.meetings.find((entry) => entry.id === first.id).candidates[0];
-    const deleteActionButton = () => root.querySelector('[aria-label="删除行动项"]');
+    const deleteActionButton = () => root.querySelector('[aria-label="删除待办"]');
     assert.ok(deleteActionButton(), '未确认行动项应有删除入口');
     deleteActionButton().click(); await tick();
     assert.match(store.confirmDialog.message, /任务和已记录的推进会保留/);
@@ -153,7 +153,7 @@ test('meeting links work in both views and deleted targets remain historical', {
     const afterCandidateRemoval = readWorkspaceFromDb(db);
     assert.equal(afterCandidateRemoval.meetings.find((entry) => entry.id === first.id).candidates.length, 0);
     assert.ok(afterCandidateRemoval.workItems.some((entry) => entry.id === replacementId),
-      '删除会议行动项不能连带删除已生成任务');
+      '删除会议待办不能连带删除已生成任务');
     store.deleteMeeting(first.id);
     assert.ok(store.workItems.some((entry) => entry.id === replacementId), 'deleting meeting keeps the generated task');
     store.openInspector('item', replacementId); await mount(InspectorPanel);

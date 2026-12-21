@@ -23,6 +23,7 @@ const meetings = sqliteTable('meetings', {
   ...Object.fromEntries(boolFields.map((key) => [key, integer(snake(key))])),
   recurrenceFrequency: text('recurrence_frequency'),
   recurrenceUntil: text('recurrence_until'),
+  recurrenceHolidayPolicy: text('recurrence_holiday_policy'),
   sortOrder: zeroDefaultInteger('sort_order'),
 });
 
@@ -78,6 +79,7 @@ const meetingDDL = `CREATE TABLE meetings (
   ${scalarDDL},
   recurrence_frequency TEXT,
   recurrence_until TEXT,
+  recurrence_holiday_policy TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0
 )`;
 
@@ -144,8 +146,12 @@ function validateMeeting(meeting, id) {
   for (const key of textFields) checkString(meeting, key, label);
   for (const key of boolFields) checkBoolean(meeting, key, label);
   if (meeting.recurrence !== undefined && meeting.recurrence !== null) {
-    checkKnown(meeting.recurrence, new Set(['frequency', 'until', 'exceptions']), `${label} 的周期规则`);
-    for (const key of ['frequency', 'until']) checkString(meeting.recurrence, key, `${label} 的周期规则`);
+    checkKnown(meeting.recurrence, new Set(['frequency', 'until', 'holidayPolicy', 'exceptions']), `${label} 的周期规则`);
+    for (const key of ['frequency', 'until', 'holidayPolicy']) checkString(meeting.recurrence, key, `${label} 的周期规则`);
+    if (meeting.recurrence.holidayPolicy !== undefined && meeting.recurrence.holidayPolicy !== null &&
+        !['none', 'next_workday', 'prev_workday', 'skip'].includes(meeting.recurrence.holidayPolicy)) {
+      throw new Error(`${label} 的节假日调整策略无效。`);
+    }
     const changes = meeting.recurrence.exceptions;
     if (changes !== undefined && changes !== null) {
       if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error(`${label} 的周期例外不是对象。`);
@@ -185,6 +191,7 @@ function toMainRow(meeting, sortOrder) {
     sortOrder,
     recurrenceFrequency: meeting.recurrence?.frequency ?? null,
     recurrenceUntil: meeting.recurrence?.until ?? null,
+    recurrenceHolidayPolicy: meeting.recurrence?.holidayPolicy ?? null,
   };
   for (const key of textFields) row[key] = meeting[key] ?? null;
   for (const key of boolFields) row[key] = meeting[key] === undefined ? null : Number(meeting[key]);
@@ -198,6 +205,7 @@ function fromMainRow(row) {
   if (row.recurrenceFrequency !== null) {
     meeting.recurrence = { exceptions: {}, frequency: row.recurrenceFrequency };
     if (row.recurrenceUntil !== null) meeting.recurrence.until = row.recurrenceUntil;
+    if (row.recurrenceHolidayPolicy !== null) meeting.recurrence.holidayPolicy = row.recurrenceHolidayPolicy;
   }
   for (const key of collectionNames) meeting[key] = [];
   return meeting;

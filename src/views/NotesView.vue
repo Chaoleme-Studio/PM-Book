@@ -29,7 +29,7 @@ import { usePmBookStore } from '@/stores/pmbook';
 import { createTemporaryMentionPerson, displayMentionText, mentionPersonDescription } from '@/utils/mentions';
 import { clearFormDraft, clearFormDraftForNamespace, clearFormDraftForNamespaceIfCurrent, flushPendingFormDraftSaves, getActiveDraftNamespace, loadFormDraft, saveFormDraftForNamespace, type ItemDraftRecovery } from '@/utils/drafts';
 import type { FreeNote, Meeting, Person, ReportSnapshotEntry } from '@/types/pmbook';
-import { reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@core/reports';
+import { isMeetingScopedNote, reportAsNote, reportKind, reportKindLabels, reportProjectAssignment, type ReportKind } from '@core/reports';
 import { resolveMeetingWorklog } from '@core/meetingSchedule';
 import MeetingMinutesEditor from '@/features/reports/MeetingMinutesEditor.vue';
 import NoteAssociations from '@/features/reports/NoteAssociations.vue';
@@ -44,12 +44,22 @@ const store = usePmBookStore();
 const searchQuery = ref('');
 const projectFilter = ref<string>(props.meetingId ? '' : (store.activeTab.projectId ?? ''));
 const noteToLink = ref('');
-const activeNoteId = ref<string>(props.reports ? props.selectedReportId : (props.embedded ? '' : store.selectedNoteId));
+const activeNoteId = ref<string>(
+  props.reports
+    ? (props.selectedReportId || store.selectedReportId)
+    : (props.embedded ? '' : store.selectedNoteId)
+);
 watch(() => store.selectedNoteId, (noteId) => {
-  if (!props.reports && !props.embedded && noteId && store.notes.some((note) => note.id === noteId)) activeNoteId.value = noteId;
+  if (!props.reports && !props.embedded && noteId) {
+    const note = store.notes.find((entry) => entry.id === noteId);
+    if (note && !isMeetingScopedNote(note)) activeNoteId.value = noteId;
+  }
 });
 watch(() => props.selectedReportId, (id) => {
-  if (props.reports && id && store.reportSnapshots.some((report) => report.id === id)) activeNoteId.value = id;
+  if (props.reports && id && (store.reportSnapshots.some((report) => report.id === id) || store.notes.some((note) => note.id === id && isMeetingScopedNote(note)))) {
+    activeNoteId.value = id;
+    store.selectedReportId = id;
+  }
 });
 
 const titleDraft = ref('');
@@ -440,22 +450,41 @@ function htmlToPlainText(html: string, preserveMentions = false): string {
 // --------------------------------------------------------------------------
 const MEETING_REPORT_PREFIX = 'meeting-minutes:';
 function meetingReportKey(id: string): string { return `${MEETING_REPORT_PREFIX}${id}`; }
+function hasMeetingMinutesContent(meeting: Meeting): boolean {
+  if ((meeting.notesHtml ?? []).some((line) => line.trim().length > 0)) return true;
+  if (activeNoteId.value === meetingReportKey(meeting.id)) return true;
+  const draft = loadFormDraft<{ text?: string }>(`meeting-notes:${meeting.id}`);
+  return Boolean(draft && typeof draft.text === 'string' && draft.text.trim().length > 0);
+}
 const meetingReportsByKey = computed(() => new Map(
-  props.reports ? store.meetings.map((meeting) => [meetingReportKey(meeting.id), meeting] as const) : []
+  props.reports
+    ? store.meetings.filter(hasMeetingMinutesContent).map((meeting) => [meetingReportKey(meeting.id), meeting] as const)
+    : []
 ));
 function meetingForReport(key: string): Meeting | undefined { return meetingReportsByKey.value.get(key); }
+const meetingNotesForReportById = computed(() => new Map(
+  props.reports
+    ? store.notes.filter(isMeetingScopedNote).map((note) => [note.id, note] as const)
+    : []
+));
+function meetingNoteForReport(id: string): FreeNote | undefined { return meetingNotesForReportById.value.get(id); }
+function isReportEntry(id: string): boolean { return Boolean(props.reports && store.reportSnapshots.some((entry) => entry.id === id)); }
 const visibleNotes = computed<FreeNote[]>(() => {
   if (!props.reports) return props.meetingId
     ? store.notes.filter((note) => (note.linkedMeetingIds ?? []).includes(props.meetingId))
-    : store.notes;
-  const meetings: FreeNote[] = store.meetings.map((meeting) => ({
-    id: meetingReportKey(meeting.id), title: meeting.title, projectId: meeting.projectId || '',
-    tags: [], contentHtml: '', pinned: false, createdAt: meeting.createdAt || meeting.date, updatedAt: meeting.date,
-  }));
-  return [...store.reportSnapshots.map(reportAsNote), ...meetings];
+    : store.notes.filter((note) => !isMeetingScopedNote(note));
+  const meetings: FreeNote[] = store.meetings
+    .filter(hasMeetingMinutesContent)
+    .map((meeting) => ({
+      id: meetingReportKey(meeting.id), title: meeting.title, projectId: meeting.projectId || '',
+      tags: [], contentHtml: '', pinned: false, createdAt: meeting.createdAt || meeting.date, updatedAt: meeting.date,
+    }));
+  const meetingNotes = store.notes.filter(isMeetingScopedNote);
+  return [...store.reportSnapshots.map(reportAsNote), ...meetings, ...meetingNotes];
 });
 const activeReport = computed(() => props.reports ? store.reportSnapshots.find((report) => report.id === activeNoteId.value) : undefined);
 const activeMeetingReport = computed(() => props.reports ? meetingForReport(activeNoteId.value) : undefined);
+const activeLinkedMeetingNote = computed(() => props.reports ? meetingNoteForReport(activeNoteId.value) : undefined);
 const sourceProjects = computed(() => new Map(store.reportSnapshots.map((report) => [report.id, reportProjectAssignment(report).sourceProjectId])));
 const activeSourceProject = computed(() => activeReport.value ? reportProjectAssignment(activeReport.value).sourceProjectId : '');
 const reportKindFilter = ref<ReportKind | 'meeting' | ''>('');
@@ -466,8 +495,9 @@ const filteredNotes = computed<FreeNote[]>(() => {
   const list = visibleNotes.value.filter((note) => {
     if (props.reports && reportKindFilter.value) {
       const meeting = meetingForReport(note.id);
+      const meetingNote = meetingNoteForReport(note.id);
       if (reportKindFilter.value === 'meeting') {
-        if (!meeting) return false;
+        if (!meeting && !meetingNote) return false;
       } else {
         const report = store.reportSnapshots.find((entry) => entry.id === note.id);
         if (!report || reportKind(report) !== reportKindFilter.value) return false;
@@ -477,7 +507,12 @@ const filteredNotes = computed<FreeNote[]>(() => {
       // A historical source project helps discovery, but is not an explicit assignment.
       if (note.projectId && (!props.reports || !sourceProjects.value.get(note.id))) return false;
     } else if (pf) {
-      const relatedProjects = meetingForReport(note.id)?.relatedProjectIds ?? [];
+      const meeting = meetingForReport(note.id);
+      const linkedMeetingProjects = (note.linkedMeetingIds ?? []).flatMap((id) => {
+        const entry = store.meetings.find((m) => m.id === id);
+        return entry ? [entry.projectId, ...(entry.relatedProjectIds ?? [])] : [];
+      });
+      const relatedProjects = meeting ? (meeting.relatedProjectIds ?? []) : linkedMeetingProjects;
       if (note.projectId !== pf && !relatedProjects.includes(pf)) return false;
     }
 
@@ -508,7 +543,7 @@ const mediaLayoutError = ref('');
 const missingMedia = ref(false);
 let mediaLayoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-function mediaKind(): 'note' | 'report' { return props.reports ? 'report' : 'note'; }
+function mediaKind(id = activeNoteId.value): 'note' | 'report' { return isReportEntry(id) ? 'report' : 'note'; }
 function mediaDraftKey(ownerId: string): string { return `note-media-pending:${mediaKind()}:${ownerId}`; }
 function mediaWorkspaceUid(namespace: string): string {
   const match = /^(?:prod|sample):(.+)$/.exec(namespace);
@@ -623,7 +658,7 @@ async function adoptReferencedMedia(ownerId: string, namespace: string, projectI
     return;
   }
   const html = sanitizeRichHtml(doc.body.innerHTML);
-  if (props.reports) store.updateReport(ownerId, { contentHtml: html });
+  if (isReportEntry(ownerId)) store.updateReport(ownerId, { contentHtml: html });
   else store.updateNote(ownerId, { contentHtml: html });
   if (canvas) {
     for (const image of Array.from(canvas.querySelectorAll('img'))) {
@@ -664,7 +699,7 @@ const {
   canvasDraftKey, resetPendingDraft, recoverDraft, remapPendingNoteIds,
   recordSelfSubmission, isSelfSubmission, queueLongCanvas, flushPendingCanvas,
 } = useLongContentDraft({
-  store, reports: props.reports, activeNote, activeNoteId,
+  store, reports: props.reports, isReportEntity: isReportEntry, activeNote, activeNoteId,
   isMeeting: () => Boolean(activeMeetingReport.value),
   sanitize: sanitizeRichHtml, plainTextLength: (html) => htmlToPlainText(html).length,
   displayTime: displayNoteTime, textLength: plainTextLength, status: lastSavedLabel, conflict: externalConflict,
@@ -1162,12 +1197,18 @@ async function handleCreateNote(): Promise<void> {
   const kind: ReportKind = selectedKind === 'meeting' || !selectedKind ? 'weekly' : selectedKind;
   if (reportKindFilter.value === 'meeting') reportKindFilter.value = '';
   const meeting = props.meetingId ? store.meetings.find((entry) => entry.id === props.meetingId) : undefined;
-  const noteInput = { projectId: targetProjectId || meeting?.projectId || '', ...(props.meetingId ? { linkedMeetingIds: [props.meetingId] } : {}) };
+  const noteInput = {
+    projectId: targetProjectId || meeting?.projectId || '',
+    noteScope: (props.meetingId ? 'meeting' : 'free') as 'free' | 'meeting',
+    ...(props.meetingId ? { linkedMeetingIds: [props.meetingId] } : {}),
+  };
   const created = props.reports
     ? store.createReport({ projectId: targetProjectId, kind })
     : store.createNote(noteInput);
   if (!created) return;
   activeNoteId.value = created.id;
+  if (props.reports) store.selectedReportId = created.id;
+  else if (!props.embedded) store.selectedNoteId = created.id;
   await nextTick();
   titleInputRef.value?.focus();
   titleInputRef.value?.select();
@@ -1176,7 +1217,8 @@ async function handleCreateNote(): Promise<void> {
 function handleSelectNote(noteId: string): void {
   if (activeNoteId.value === noteId) return;
   activeNoteId.value = noteId;
-  if (!props.reports && !props.embedded) store.selectedNoteId = noteId;
+  if (props.reports) store.selectedReportId = noteId;
+  else if (!props.embedded) store.selectedNoteId = noteId;
 }
 
 const availableNotesToLink = computed(() => props.meetingId
@@ -1194,7 +1236,10 @@ function linkExistingNote(): void {
       getActiveDraftNamespace() !== store.activeWorkspaceNamespace) return;
   const note = store.notes.find((entry) => entry.id === noteToLink.value) as FreeNote | undefined;
   if (!note || !store.meetings.some((meeting) => meeting.id === props.meetingId)) return;
-  const patch = { linkedMeetingIds: [...new Set([...(note.linkedMeetingIds ?? []), props.meetingId])] };
+  const patch: Partial<Pick<FreeNote, 'linkedMeetingIds' | 'noteScope'>> = {
+    linkedMeetingIds: [...new Set([...(note.linkedMeetingIds ?? []), props.meetingId])],
+    ...(!note.noteScope && !(note.linkedMeetingIds?.length) ? { noteScope: 'free' as const } : {}),
+  };
   store.updateNote(note.id, patch);
   projectFilter.value = '';
   searchQuery.value = '';
@@ -1202,8 +1247,40 @@ function linkExistingNote(): void {
   noteToLink.value = '';
 }
 
+function handleClearMeetingReport(meetingId: string): void {
+  const meeting = store.meetings.find((entry) => entry.id === meetingId);
+  if (!meeting) return;
+  const namespace = store.activeWorkspaceNamespace;
+  const snapshot = JSON.stringify(meeting.notesHtml ?? []);
+  store.openConfirmDialog({
+    title: '从工作报告移除会议纪要？',
+    message: `确定清空「${meeting.title}」的会议纪要正文吗？清空后将不再显示在「工作报告」中，会议本身及会议待办、工时仍保留。`,
+    confirmText: '清空并移除',
+    danger: true,
+    onConfirm: () => {
+      const latest = store.meetings.find((entry) => entry.id === meetingId);
+      if (!latest || store.activeWorkspaceNamespace !== namespace || JSON.stringify(latest.notesHtml ?? []) !== snapshot) {
+        store.pushToast('会议纪要或工作区已变化，请重新确认后再清空', 'warn');
+        return;
+      }
+      const reportKey = meetingReportKey(meetingId);
+      const wasActive = activeNoteId.value === reportKey;
+      clearFormDraft(`meeting-notes:${meetingId}`);
+      if (wasActive) activeNoteId.value = '';
+      store.updateMeeting(meetingId, { notesHtml: [] });
+      if (wasActive) {
+        activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+        store.selectedReportId = activeNoteId.value;
+      } else if (store.selectedReportId === reportKey) {
+        store.selectedReportId = activeNoteId.value;
+      }
+      store.pushToast('已清空该会议纪要并从工作报告移除', 'info');
+    },
+  });
+}
+
 function handleDeleteNote(noteId: string): void {
-  if (props.reports) {
+  if (isReportEntry(noteId)) {
     const report = store.reportSnapshots.find((entry) => entry.id === noteId);
     if (!report?.isFreeReport) return;
     const namespace = store.activeWorkspaceNamespace;
@@ -1220,7 +1297,12 @@ function handleDeleteNote(noteId: string): void {
           return;
         }
         store.deleteReport(noteId);
-        if (activeNoteId.value === noteId) activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+        if (activeNoteId.value === noteId) {
+          activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+          store.selectedReportId = activeNoteId.value;
+        } else if (store.selectedReportId === noteId) {
+          store.selectedReportId = activeNoteId.value;
+        }
       },
     });
     return;
@@ -1229,8 +1311,28 @@ function handleDeleteNote(noteId: string): void {
   if (!note) return;
   const namespace = store.activeWorkspaceNamespace;
   if (props.meetingId) {
-    const linkedMeetingIds = (note.linkedMeetingIds ?? []).filter((id) => id !== props.meetingId);
-    store.updateNote(noteId, { linkedMeetingIds });
+    const meetingId = props.meetingId;
+    const title = note.title;
+    const snapshot = JSON.stringify(note);
+    const staysInLabel = isMeetingScopedNote(note) ? '工作报告' : '自由笔记';
+    store.openConfirmDialog({
+      title: '从当前会议移出笔记？',
+      message: `确定将笔记「${title || '未命名笔记'}」从当前会议中移出吗？仅解除与本会议的关联，原笔记正文仍保留在「${staysInLabel}」中。`,
+      confirmText: '确认移出',
+      danger: true,
+      onConfirm: () => {
+        const latest = store.notes.find((entry) => entry.id === noteId);
+        if (!latest || store.activeWorkspaceNamespace !== namespace || JSON.stringify(latest) !== snapshot) {
+          store.pushToast('笔记或其关联已变化，请重新确认后再移出', 'warn');
+          return;
+        }
+        const linkedMeetingIds = (latest.linkedMeetingIds ?? []).filter((id) => id !== meetingId);
+        store.updateNote(noteId, {
+          linkedMeetingIds,
+          ...(isMeetingScopedNote(latest) && !latest.noteScope ? { noteScope: 'meeting' as const } : {}),
+        });
+      },
+    });
     return;
   }
   const meetingIds = [...(note.linkedMeetingIds ?? [])];
@@ -1249,13 +1351,18 @@ function handleDeleteNote(noteId: string): void {
       }
       const wasActive = activeNoteId.value === noteId;
       store.deleteNote(noteId);
-      if (wasActive) activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+      if (wasActive) {
+        activeNoteId.value = filteredNotes.value[0]?.id ?? '';
+        if (props.reports) store.selectedReportId = activeNoteId.value;
+      } else if (props.reports && store.selectedReportId === noteId) {
+        store.selectedReportId = activeNoteId.value;
+      }
     },
   });
 }
 
 function handleTogglePin(noteId: string): void {
-  if (props.reports) {
+  if (isReportEntry(noteId)) {
     const report = store.reportSnapshots.find((entry) => entry.id === noteId);
     if (report) store.updateReport(noteId, { pinned: !reportAsNote(report).pinned });
   } else store.togglePinNote(noteId);
@@ -1294,7 +1401,7 @@ function forkConflictingReport(): boolean {
 function handleTitleInput(): void {
   if (!activeNote.value) return;
   if (forkConflictingReport()) return;
-  if (props.reports) store.updateReport(activeNote.value.id, { title: titleDraft.value });
+  if (isReportEntry(activeNote.value.id)) store.updateReport(activeNote.value.id, { title: titleDraft.value });
   else store.updateNote(activeNote.value.id, { title: titleDraft.value });
   lastSavedLabel.value = '已自动保存';
 }
@@ -1315,7 +1422,7 @@ async function handleProjectChange(e: Event): Promise<void> {
   const relocate = window.desktop?.relocateNoteMedia;
   try {
     const previousProjectId = note.projectId;
-    if (props.reports) store.updateReport(note.id, { projectId: val });
+    if (isReportEntry(note.id)) store.updateReport(note.id, { projectId: val });
     else store.updateNote(note.id, { projectId: val });
     const saved = await store.flushPendingPersistence();
     if (!saved || namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) {
@@ -1327,12 +1434,12 @@ async function handleProjectChange(e: Event): Promise<void> {
         const version = store.getPersistedWorkspaceVersion();
         if (!version || version.workspaceUid !== mediaWorkspaceUid(namespace)) throw new Error('工作区尚未保存，请重试。');
         const result = await relocate({ workspaceUid: version.workspaceUid, expectedRevision: version.revision,
-          kind: mediaKind(), ownerId: note.id, projectId: destination.projectId });
+          kind: mediaKind(note.id), ownerId: note.id, projectId: destination.projectId });
         if (namespace !== store.activeWorkspaceNamespace || note.id !== activeNote.value?.id) return;
         if (result.cleanupWarnings.length) store.pushToast('媒体已移动，部分原文件未能清理。', 'warn');
       } catch (error) {
         if (namespace === store.activeWorkspaceNamespace && note.id === activeNote.value?.id && activeNote.value.projectId === val) {
-          if (props.reports) store.updateReport(note.id, { projectId: previousProjectId });
+          if (isReportEntry(note.id)) store.updateReport(note.id, { projectId: previousProjectId });
           else store.updateNote(note.id, { projectId: previousProjectId });
           if (!await store.flushPendingPersistence()) store.pushToast('恢复原项目归属尚未保存，请留在当前页面重试。', 'error');
         }
@@ -1364,7 +1471,7 @@ function handleTagsCommit(): void {
         .filter(Boolean)
     )
   );
-  if (props.reports) store.updateReport(activeNote.value.id, { tags });
+  if (isReportEntry(activeNote.value.id)) store.updateReport(activeNote.value.id, { tags });
   else store.updateNote(activeNote.value.id, { tags });
   tagsDraft.value = tags.join(', ');
   lastSavedLabel.value = '已自动保存';
@@ -1378,15 +1485,18 @@ function flushEditorOnExit(): void {
 function saveCanvasContent(): void {
   if (!activeNote.value || !canvasRef.value) return;
   const html = canvasRef.value.innerHTML;
-  if (externalConflict.value && props.reports && (pendingCanvasDraft.value || html.length >= 8192)) queueLongCanvas(html);
+  const silentStatus = html.length < 8192;
+  if (externalConflict.value && props.reports && (pendingCanvasDraft.value || html.length >= 8192)) {
+    queueLongCanvas(html, { silentStatus });
+  }
   if (forkConflictingReport()) return;
-  // Stage short edits as drafts too, but keep their immediate in-memory behavior.
-  queueLongCanvas(html);
+  // Stage short edits as drafts too, but avoid flashing "正在暂存" before immediate flush.
+  queueLongCanvas(html, { silentStatus });
   if (html.length < 8192) {
     const cleanHtml = sanitizeRichHtml(html);
     plainTextLength.value = htmlToPlainText(cleanHtml).length;
     recordSelfSubmission(activeNote.value.id, getActiveDraftNamespace(), cleanHtml);
-    if (props.reports) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
+    if (isReportEntry(activeNote.value.id)) store.updateReport(activeNote.value.id, { contentHtml: cleanHtml });
     else store.updateNote(activeNote.value.id, { contentHtml: cleanHtml });
   }
   flushPendingCanvas();
@@ -1755,12 +1865,12 @@ function queueMediaPaste(html: string, files: File[], range: Range | null): void
     return;
   }
   const namespace = getActiveDraftNamespace();
-  const key = pendingNoteMediaKey(namespace, mediaKind(), note.id);
+  const key = pendingNoteMediaKey(namespace, mediaKind(note.id), note.id);
   if (pendingNoteMediaPastes.has(key)) {
     store.pushToast('请先重试或放弃尚未插入的图片。', 'warn');
     return;
   }
-  const job: PendingNoteMediaPaste = { namespace, ownerId: note.id, kind: mediaKind(), html, files, saved: {}, range,
+  const job: PendingNoteMediaPaste = { namespace, ownerId: note.id, kind: mediaKind(note.id), html, files, saved: {}, range,
     stageIds: [], running: false, generation: 0, staged: false, durable: false };
   void pastePendingMedia(job);
 }
@@ -2161,7 +2271,7 @@ function handleSendToAi(): void {
           </div>
           <select v-if="props.reports" v-model="reportKindFilter" class="mini-select" aria-label="按类型筛选报告">
             <option value="">全部类型</option>
-            <option value="meeting">会议纪要</option>
+            <option value="meeting">会议纪要 / 笔记</option>
             <option v-for="(label, kind) in reportKindLabels" :key="kind" :value="kind">{{ label }}</option>
           </select>
         </div>
@@ -2189,10 +2299,12 @@ function handleSendToAi(): void {
                     {{ note.title || (props.reports ? '未命名报告' : '未命名笔记') }}
                   </span>
                   <span v-if="meetingForReport(note.id)" class="pill slate">会议纪要</span>
+                  <span v-else-if="meetingNoteForReport(note.id)" class="pill slate">会议笔记</span>
                 </div>
 
-                <div v-if="!meetingForReport(note.id)" class="row-icon-actions" @click.stop>
+                <div class="row-icon-actions" @click.stop>
                   <button
+                    v-if="!meetingForReport(note.id)"
                     type="button"
                     class="row-icon-btn"
                     :class="{ active: note.pinned }"
@@ -2203,7 +2315,17 @@ function handleSendToAi(): void {
                     <Pin :size="12" />
                   </button>
                   <button
-                    v-if="!props.reports || store.reportSnapshots.find((report) => report.id === note.id)?.isFreeReport"
+                    v-if="meetingForReport(note.id)"
+                    type="button"
+                    class="row-icon-btn danger"
+                    title="清空会议纪要并从工作报告移除"
+                    aria-label="清空会议纪要"
+                    @click="handleClearMeetingReport(meetingForReport(note.id)!.id)"
+                  >
+                    <Trash2 :size="12" />
+                  </button>
+                  <button
+                    v-else-if="!props.reports || store.reportSnapshots.find((report) => report.id === note.id)?.isFreeReport || Boolean(meetingNoteForReport(note.id))"
                     type="button"
                     class="row-icon-btn danger"
                     :title="props.meetingId ? '解除本会议关联，保留笔记' : (props.reports ? '删除报告' : '删除笔记')"
@@ -2262,7 +2384,7 @@ function handleSendToAi(): void {
 
       <!-- Right Editor Pane -->
       <section class="notes-editor-pane" :aria-label="props.reports ? '报告编辑器' : '笔记编辑器'">
-        <MeetingMinutesEditor v-if="activeMeetingReport" :meeting="activeMeetingReport" />
+        <MeetingMinutesEditor v-if="activeMeetingReport" :meeting="activeMeetingReport" @clear="handleClearMeetingReport(activeMeetingReport.id)" />
         <template v-else-if="activeNote">
           <!-- Title & Action Header -->
           <div class="note-editor-header">
@@ -2315,7 +2437,7 @@ function handleSendToAi(): void {
                 </button>
 
                 <button
-                  v-if="!props.reports || activeReport?.isFreeReport"
+                  v-if="!props.reports || activeReport?.isFreeReport || Boolean(activeLinkedMeetingNote)"
                   type="button"
                   class="row-icon-btn danger"
                   :title="props.meetingId ? '解除本会议关联，保留笔记' : (props.reports ? '删除当前报告' : '删除当前笔记')"
@@ -2365,13 +2487,13 @@ function handleSendToAi(): void {
 
               <div class="tabular note-meta-stats">
                 <span>{{ plainTextLength }} 字</span>
-                <span>·</span>
-                <span>{{ lastSavedLabel }}</span>
+                <span aria-hidden="true">·</span>
+                <span class="note-meta-status">{{ lastSavedLabel }}</span>
               </div>
             </div>
           </div>
 
-          <NoteAssociations v-if="!props.reports" :note="activeNote" :meeting-id="props.meetingId" />
+          <NoteAssociations v-if="activeNote && (!props.reports || Boolean(activeLinkedMeetingNote))" :note="activeNote" :meeting-id="props.meetingId" />
           <details v-if="!props.reports && noteDraftRecoveries.length" class="note-recoveries" aria-label="保留的笔记冲突草稿">
             <summary>已保留 {{ noteDraftRecoveries.length }} 份编号冲突前的笔记草稿</summary>
             <p>草稿与当前正文分开保存，可复制内容后自行整理。</p>
@@ -2382,9 +2504,9 @@ function handleSendToAi(): void {
             </div>
           </details>
           <div v-if="externalConflict" role="alert" class="note-conflict-banner">
-            {{ props.reports ? '此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。' : '此笔记已被外部修改，本地草稿已保留。' }}
+            {{ activeReport ? '此报告已被外部修改。继续输入会自动创建本地编辑冲突副本，保留两个版本。' : '此笔记已被外部修改，本地草稿已保留。' }}
             <button type="button" class="btn-secondary" @click="discardCanvasDraft">放弃草稿并加载外部版本</button>
-            <button v-if="!props.reports && pendingCanvasDraft" type="button" class="btn-secondary" @click="confirmOverwriteCanvasDraft">使用本地草稿</button>
+            <button v-if="!activeReport && pendingCanvasDraft" type="button" class="btn-secondary" @click="confirmOverwriteCanvasDraft">使用本地草稿</button>
           </div>
           <details v-if="activeReport && (activeReport.markdown || activeReport.summary || activeReport.entries?.length || activeReport.referenceIds)" class="report-snapshot-details">
             <summary>查看原始快照与来源（不会随正文编辑改变）</summary>
@@ -2977,7 +3099,7 @@ function handleSendToAi(): void {
   align-items: center;
   gap: 5px;
   flex: 1;
-  min-width: 180px;
+  min-width: 120px;
 }
 
 .note-tags-input {
@@ -2991,10 +3113,19 @@ function handleSendToAi(): void {
   margin-left: auto;
   font-size: 11px;
   color: var(--text-faint);
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  min-width: 190px;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
   white-space: nowrap;
+}
+
+.note-meta-status {
+  min-width: 126px;
+  text-align: right;
 }
 
 .note-recoveries { padding: 8px 16px; font-size: 12px; color: var(--text-muted); }
@@ -3011,6 +3142,12 @@ function handleSendToAi(): void {
 .report-snapshot-details {
   padding: 6px 16px;
   font-size: 12px;
+}
+
+.report-snapshot-details[open] {
+  max-height: 200px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border-hairline);
 }
 
 .report-snapshot-entry {
@@ -3031,6 +3168,10 @@ function handleSendToAi(): void {
 }
 
 .note-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 4px;

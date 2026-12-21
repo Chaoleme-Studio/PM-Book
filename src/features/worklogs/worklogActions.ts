@@ -1,5 +1,5 @@
 import type { Ref } from 'vue';
-import type { Contract, ContractScope, LocalFileRef, Meeting, MentionSourceKind, NotificationLevel, Person,
+import type { Contract, ContractScope, HolidayRule, LocalFileRef, Meeting, MentionSourceKind, NotificationLevel, Person,
   WorkItem, Worklog, WorklogAttributionMode, WorklogEntryType } from '@/types/pmbook';
 import { isPlannedWorklog } from '@core/itemActivity';
 import { createActivityId } from '@core/activityId';
@@ -30,6 +30,7 @@ type Dependencies = {
   syncMentionsForSource: (params: { text: string; projectId: string; sourceKind: MentionSourceKind; sourceRefId: string;
     dueDate?: string; targetItemId?: string; activityId?: string; meetingId?: string }) => string[];
   syncProjectUsedDays: (projectId: string) => void;
+  getHolidays?: () => Readonly<Record<string, HolidayRule>>;
   persist: () => void;
   persistWorklog?: (op: 'save' | 'delete', worklog: Worklog, isNew?: boolean, outcome?: { message: string; level: NotificationLevel }) => void;
   pushToast: (message: string, level?: NotificationLevel) => void;
@@ -40,7 +41,7 @@ export function createWorklogActions(deps: Dependencies) {
   const { workItems, worklogs, worklogById, meetings, contracts, files, people, ensureWorkspaceWritable,
     todayStr, allocateId, getPerson, isKnownRecurringOccurrence, materializeMeetingOccurrence,
     registerTemporaryMentions, addMentionParticipants, syncMentionsForSource, syncProjectUsedDays,
-    persist, persistWorklog, pushToast } = deps;
+    getHolidays, persist, persistWorklog, pushToast } = deps;
 
   function recomputeWorkItemLastMovedAt(item: WorkItem, removedOrOldDate?: string): void {
     item.lastMovedAt = worklogLastMovedAt(item, todayStr(), worklogById.value, removedOrOldDate);
@@ -84,8 +85,8 @@ export function createWorklogActions(deps: Dependencies) {
       pushToast('请选择一条已有需求、任务或会议作为工作记录的关联对象', 'warn');
       return null as unknown as Worklog;
     }
-    if (linkedMeeting?.cancelledOccurrence) {
-      pushToast('该会议场次已取消，请先恢复后再新增工时', 'warn');
+    if (linkedMeeting?.cancelledOccurrence || linkedMeeting?.cancelledSeries) {
+      pushToast(linkedMeeting.cancelledSeries ? '该周期会议系列已停止，请先恢复后再新增工时' : '该会议场次已取消，请先恢复后再新增工时', 'warn');
       return null as unknown as Worklog;
     }
     if (linkedItemForProj?.recurrence && !extra?.recurringOccurrenceDate) {
@@ -100,12 +101,13 @@ export function createWorklogActions(deps: Dependencies) {
       pushToast('请选择周期会议的具体场次', 'warn');
       return null as unknown as Worklog;
     }
+    const holidays = getHolidays?.();
     const occurrenceDisplayDate = extra?.meetingOccurrenceDate && linkedMeeting?.recurrence
-      ? linkedMeeting.recurrence.exceptions?.[extra.meetingOccurrenceDate] ?? extra.meetingOccurrenceDate
+      ? meetingWorklogDate(linkedMeeting, extra.meetingOccurrenceDate, meetings.value, holidays) ?? extra.meetingOccurrenceDate
       : extra?.meetingOccurrenceDate;
     if (extra?.meetingOccurrenceDate && (!linkedMeeting || !isValidCalendarDate(extra.meetingOccurrenceDate) ||
         (linkedMeeting.occurrenceDate !== extra.meetingOccurrenceDate &&
-         (!linkedMeeting.recurrence || !occurrenceDisplayDate || !meetingOccurrences(linkedMeeting, occurrenceDisplayDate, occurrenceDisplayDate).some((occurrence) => occurrence.key === extra.meetingOccurrenceDate))))) {
+         (!linkedMeeting.recurrence || !occurrenceDisplayDate || !meetingOccurrences(linkedMeeting, occurrenceDisplayDate, occurrenceDisplayDate, holidays).some((occurrence) => occurrence.key === extra.meetingOccurrenceDate))))) {
       pushToast('所选会议场次无效', 'warn');
       return null as unknown as Worklog;
     }
@@ -190,7 +192,8 @@ export function createWorklogActions(deps: Dependencies) {
       ...(extra?.recurringOccurrenceDate ? { recurringOccurrenceDate: extra.recurringOccurrenceDate } : {}),
       ...(linkedMeeting ? { meetingId: linkedMeeting.id, meetingTitle: linkedMeeting.title } : {}),
       ...(linkedMeeting && (extra?.meetingOccurrenceDate || linkedMeeting.occurrenceDate) ? { meetingOccurrenceDate: extra?.meetingOccurrenceDate || linkedMeeting.occurrenceDate } : {}),
-      ...(linkedMeeting && meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value) ? { meetingActualDate: meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value) } : {}),
+      ...(linkedMeeting && meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value, holidays)
+        ? { meetingActualDate: meetingWorklogDate(linkedMeeting, extra?.meetingOccurrenceDate, meetings.value, holidays) } : {}),
       ...attribution,
       hours: cleanHours,
       ...(cleanCat ? { workCategory: cleanCat } : {}),
@@ -306,8 +309,8 @@ export function createWorklogActions(deps: Dependencies) {
       pushToast('请选择一个有效的需求、任务或会议', 'warn');
       return false;
     }
-    if (nextMeeting?.cancelledOccurrence && (targetChanged || patch.meetingOccurrenceDate !== undefined)) {
-      pushToast('该会议场次已取消，请先恢复后再关联工时', 'warn');
+    if ((nextMeeting?.cancelledOccurrence || nextMeeting?.cancelledSeries) && (targetChanged || patch.meetingOccurrenceDate !== undefined)) {
+      pushToast(nextMeeting.cancelledSeries ? '该周期会议系列已停止，请先恢复后再关联工时' : '该会议场次已取消，请先恢复后再关联工时', 'warn');
       return false;
     }
     if (nextItem?.recurrence && (targetChanged || patch.recurringOccurrenceDate !== undefined) && !nextRecurringOccurrence) {
@@ -326,11 +329,14 @@ export function createWorklogActions(deps: Dependencies) {
       pushToast('所选项目与关联对象不匹配', 'warn');
       return false;
     }
+    const holidays = getHolidays?.();
     if (patch.meetingOccurrenceDate) {
-      const displayed = nextMeeting?.recurrence?.exceptions?.[patch.meetingOccurrenceDate] ?? patch.meetingOccurrenceDate;
+      const displayed = nextMeeting?.recurrence
+        ? meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value, holidays) ?? patch.meetingOccurrenceDate
+        : patch.meetingOccurrenceDate;
       if (!nextMeeting || !isValidCalendarDate(patch.meetingOccurrenceDate) ||
           (nextMeeting.occurrenceDate !== patch.meetingOccurrenceDate &&
-           (!nextMeeting.recurrence || !displayed || !meetingOccurrences(nextMeeting, displayed, displayed).some((occurrence) => occurrence.key === patch.meetingOccurrenceDate)))) {
+           (!nextMeeting.recurrence || !displayed || !meetingOccurrences(nextMeeting, displayed, displayed, holidays).some((occurrence) => occurrence.key === patch.meetingOccurrenceDate)))) {
         pushToast('所选会议场次无效', 'warn');
         return false;
       }
@@ -438,7 +444,7 @@ export function createWorklogActions(deps: Dependencies) {
       }
     }
     if (nextMeeting?.recurrence && patch.meetingOccurrenceDate) {
-      const displayDate = nextMeeting.recurrence.exceptions?.[patch.meetingOccurrenceDate] ?? patch.meetingOccurrenceDate;
+      const displayDate = meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value, holidays) ?? patch.meetingOccurrenceDate;
       if (!displayDate || !materializeMeetingOccurrence(nextMeeting.id, patch.meetingOccurrenceDate, displayDate)) {
         pushToast('未能登记该会议场次，工作记录未修改', 'warn');
         return false;
@@ -458,11 +464,11 @@ export function createWorklogActions(deps: Dependencies) {
       wl.meetingId = nextMeetingId || undefined;
       wl.meetingTitle = nextMeeting?.title;
       wl.meetingOccurrenceDate = nextMeeting?.occurrenceDate;
-      wl.meetingActualDate = nextMeeting ? meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value) : undefined;
+      wl.meetingActualDate = nextMeeting ? meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value, holidays) : undefined;
     }
     if (patch.recurringOccurrenceDate !== undefined) wl.recurringOccurrenceDate = nextRecurringOccurrence;
     if (patch.meetingOccurrenceDate !== undefined) wl.meetingOccurrenceDate = patch.meetingOccurrenceDate || undefined;
-    if (patch.meetingOccurrenceDate !== undefined && nextMeeting) wl.meetingActualDate = meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value);
+    if (patch.meetingOccurrenceDate !== undefined && nextMeeting) wl.meetingActualDate = meetingWorklogDate(nextMeeting, patch.meetingOccurrenceDate, meetings.value, holidays);
     if ((targetChanged || patch.projectId !== undefined) && !wl.projectId && wl.itemId) {
       wl.projectId = workItems.value.find((w) => w.id === wl.itemId)?.projectId || '';
     }

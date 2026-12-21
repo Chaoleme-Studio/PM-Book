@@ -5,6 +5,11 @@ const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 const { WORKSPACE_SCHEMA } = require('../packages/sqlite/src/schema.cjs');
 
+const realForward = require('../packages/sqlite/src/forward-migrations.cjs');
+const nextVersionNumber = 6 + Object.keys(realForward).length;
+const nextVersion = `workspace_schema_v${nextVersionNumber}`;
+const skippedVersion = `workspace_schema_v${nextVersionNumber + 1}`;
+
 function withFutureMigration(migrations, callback) {
   const paths = ['../packages/sqlite/src/forward-migrations.cjs', '../packages/sqlite/src/schema.cjs', '../packages/sqlite/src/migrations.cjs']
     .map((name) => require.resolve(name));
@@ -12,7 +17,7 @@ function withFutureMigration(migrations, callback) {
   const savedForwardMigrations = saved[0]?.exports;
   try {
     require(paths[0]);
-    require.cache[paths[0]].exports = migrations;
+    require.cache[paths[0]].exports = { ...realForward, ...migrations };
     delete require.cache[paths[1]];
     delete require.cache[paths[2]];
     return callback(() => require(paths[2]));
@@ -35,7 +40,7 @@ function baselineDb() {
 test('a future version upgrades the current baseline in one transaction', () => {
   const db = baselineDb();
   try {
-    withFutureMigration({ workspace_schema_v6(connection) {
+    withFutureMigration({ [nextVersion](connection) {
       connection.exec('ALTER TABLE notes ADD COLUMN future_field TEXT');
     } }, (load) => {
       const manager = load();
@@ -44,7 +49,7 @@ test('a future version upgrades the current baseline in one transaction', () => 
       manager.assertWorkspaceSchema(db);
       assert.ok(db.prepare("PRAGMA table_info('notes')").all().some((column) => column.name === 'future_field'));
       assert.equal(db.prepare("SELECT title FROM notes WHERE id='NOTE-1'").get().title, '保留的笔记');
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE name='workspace_schema_v6'").get().n, 1);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE name = ?').get(nextVersion).n, 1);
     });
   } finally { db.close(); }
 });
@@ -52,7 +57,7 @@ test('a future version upgrades the current baseline in one transaction', () => 
 test('a failed future upgrade rolls back schema and version without changing data', () => {
   const db = baselineDb();
   try {
-    withFutureMigration({ workspace_schema_v6(connection) {
+    withFutureMigration({ [nextVersion](connection) {
       connection.exec('ALTER TABLE notes ADD COLUMN future_field TEXT');
       throw new Error('模拟升级失败');
     } }, (load) => {
@@ -60,14 +65,14 @@ test('a failed future upgrade rolls back schema and version without changing dat
       assert.throws(() => manager.ensureWorkspaceSchema(db), /模拟升级失败/);
       assert.equal(db.isTransaction, false);
       assert.equal(db.prepare("PRAGMA table_info('notes')").all().some((column) => column.name === 'future_field'), false);
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE name='workspace_schema_v6'").get().n, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM schema_migrations WHERE name = ?').get(nextVersion).n, 0);
       assert.equal(db.prepare("SELECT title FROM notes WHERE id='NOTE-1'").get().title, '保留的笔记');
     });
   } finally { db.close(); }
 });
 
 test('future migration versions must be consecutive', () => {
-  withFutureMigration({ workspace_schema_v7() {} }, (load) => {
+  withFutureMigration({ [skippedVersion]() {} }, (load) => {
     assert.throws(load, /向前升级版本顺序无效/);
   });
 });

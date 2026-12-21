@@ -77,7 +77,8 @@ const searchQuery = ref('');
 
 const treeEnabled = ref<boolean>(true);
 const collapsedIds = ref<Set<string>>(new Set());
-const seenParentIds = new Set<string>();
+let collapsedNamespace = '';
+let previousItemParents = new Map<string, string | null>();
 const parentIds = computed(() => new Set(store.workItems.map((item) => item.parentId).filter((id): id is string => Boolean(id))));
 const childProgress = computed(() => {
   const result = new Map<string, { total: number; done: number; recurring: number }>();
@@ -93,14 +94,43 @@ const childProgress = computed(() => {
   }
   return result;
 });
-watch(parentIds, (ids) => {
-  const next = new Set(collapsedIds.value);
-  for (const id of ids) {
-    if (!seenParentIds.has(id)) next.add(id);
-    seenParentIds.add(id);
-  }
-  collapsedIds.value = next;
-}, { immediate: true });
+watch(
+  [() => store.activeWorkspaceNamespace, () => store.workItems.map((item) => [item.id, item.parentId ?? null] as const)],
+  ([namespace, pairs]) => {
+    if (namespace !== collapsedNamespace) {
+      collapsedNamespace = namespace;
+      const next = new Set<string>();
+      const nextMap = new Map<string, string | null>();
+      for (const [id, pid] of pairs) {
+        nextMap.set(id, pid);
+        if (pid) next.add(pid);
+      }
+      previousItemParents = nextMap;
+      collapsedIds.value = next;
+      return;
+    }
+    const next = new Set(collapsedIds.value);
+    let changed = false;
+    const nextMap = new Map<string, string | null>();
+    for (const [id, pid] of pairs) nextMap.set(id, pid);
+    for (const [id, pid] of pairs) {
+      const prevPid = previousItemParents.get(id) ?? null;
+      if (pid && pid !== prevPid) {
+        // Walk up the ancestor chain so assigning under a nested folded parent stays visible.
+        let cursor: string | null = pid;
+        const visited = new Set<string>();
+        while (cursor && !visited.has(cursor)) {
+          visited.add(cursor);
+          if (next.delete(cursor)) changed = true;
+          cursor = nextMap.get(cursor) ?? null;
+        }
+      }
+    }
+    previousItemParents = nextMap;
+    if (changed) collapsedIds.value = next;
+  },
+  { immediate: true, flush: 'sync' }
+);
 
 
 // Unified quick-create bar state
@@ -957,7 +987,7 @@ function meetingMatchesTimeFilter(meeting: Meeting, key: TimeFilterKey = timeFil
     [start, end] = first <= last ? [first, last] : [last, first];
   }
   if (!isValidCalendarDate(start) || !isValidCalendarDate(end)) return false;
-  if (meeting.recurrence) return meetingOccurrences(meeting, start, end).length > 0;
+  if (meeting.recurrence) return meetingOccurrences(meeting, start, end, store.workspaceConfig.holidays).length > 0;
   const date = meeting.date.slice(0, 10);
   return date >= start && date <= end;
 }
@@ -969,7 +999,7 @@ function nextMeetingOccurrence(meeting: Meeting): { key: string; date: string } 
   if (!isValidCalendarDate(start)) return null;
   // Each supported rule repeats at least monthly. The bounded window also
   // includes moved occurrences, without expanding the whole series.
-  return meetingOccurrences(meeting, start, addCalendarDays(start, 366))[0] ?? null;
+  return meetingOccurrences(meeting, start, addCalendarDays(start, 366), store.workspaceConfig.holidays)[0] ?? null;
 }
 
 function nextTaskOccurrence(item: WorkItem): string {
@@ -994,9 +1024,34 @@ const singleMeetings = computed(() => store.meetings
 
 const recurringGroupCount = computed(() => recurringItems.value.length + recurringMeetings.value.length);
 
-function openRecurringMeeting(meeting: Meeting, next: { key: string; date: string } | null): void {
-  if (next) store.openMeetingOccurrence(meeting.id, next.key, next.date);
-  else store.openMeeting(meeting.id);
+function openRecurringMeeting(meeting: Meeting): void {
+  store.openInspector('meeting', meeting.id);
+}
+
+function meetingHoursDisplay(meeting: Meeting): string {
+  let hours = 0;
+  if (meeting.recurrence) {
+    const occIds = new Set(store.meetings.filter((entry) => entry.seriesId === meeting.id).map((entry) => entry.id));
+    for (const wl of store.worklogs) {
+      if (isPlannedWorklog(wl)) continue;
+      if (wl.meetingId === meeting.id || (wl.meetingId && occIds.has(wl.meetingId))) {
+        hours += wl.hours ?? 0;
+      }
+    }
+  } else {
+    for (const wl of store.worklogs) {
+      if (isPlannedWorklog(wl)) continue;
+      if (
+        wl.meetingId === meeting.id ||
+        (Boolean(meeting.seriesId && meeting.occurrenceDate) &&
+          wl.meetingId === meeting.seriesId &&
+          wl.meetingOccurrenceDate === meeting.occurrenceDate)
+      ) {
+        hours += wl.hours ?? 0;
+      }
+    }
+  }
+  return hours > 0 ? `${hours.toFixed(1)}h` : '—';
 }
 
 function getAncestorChain(item: WorkItem): WorkItem[] {
@@ -1078,6 +1133,10 @@ function toggleCollapse(itemId: string): void {
   if (next.has(itemId)) next.delete(itemId);
   else next.add(itemId);
   collapsedIds.value = next;
+}
+
+function meetingAttendeesLabel(meeting: Meeting): string {
+  return (meeting.attendees ?? []).map((id) => store.getPerson(id).name).filter(Boolean).join('、');
 }
 
 function getCoworkerSummary(w: WorkItem): string {
@@ -1310,7 +1369,6 @@ function submitInlineChildCreate(parent: WorkItem): void {
     openInInspector: false,
   });
   if (created) {
-    seenParentIds.add(parent.id);
     if (collapsedIds.value.has(parent.id)) {
       const next = new Set(collapsedIds.value);
       next.delete(parent.id);
@@ -2042,7 +2100,7 @@ function submitReminderComplete(): void {
               <th class="cell-wrap">需求 / 任务名称与模块关联</th>
               <th class="col-nowrap">类型</th>
               <th class="col-status">状态 / 周期</th>
-              <th class="col-nowrap">负责人 / 分工</th>
+              <th class="col-owner">负责人 / 分工</th>
               <th class="col-reminder">提醒待办</th>
               <th class="col-progress">最近推进 / 停滞</th>
               <th class="col-nowrap">截止时间 / 频率</th>
@@ -2079,7 +2137,7 @@ function submitReminderComplete(): void {
                 </td>
                 <td><span class="pill accent pill-square">周期任务</span></td>
                 <td class="cell-meta-sm">{{ latestRecurringCompletion(item) ? `最近完成 ${latestRecurringCompletion(item)}` : '暂无完成记录' }}</td>
-                <td>{{ store.getPerson(item.ownerId).name.split(' ')[0] }}</td>
+                <td class="cell-owner-col">{{ store.getPerson(item.ownerId).name.split(' ')[0] || '—' }}</td>
                 <td class="col-reminder text-faint">—</td>
                 <td class="col-progress" :title="getProgressInfo(item).tooltip">
                   <div v-if="getProgressInfo(item).latest" class="progress-cell-inner">
@@ -2104,7 +2162,8 @@ function submitReminderComplete(): void {
                 v-for="entry in recurringMeetings"
                 :key="`recurring-meeting-${entry.meeting.id}`"
                 class="recurring-group-row"
-                @click="openRecurringMeeting(entry.meeting, entry.next)"
+                :class="{ selected: store.inspector?.type === 'meeting' && store.inspector.id === entry.meeting.id }"
+                @click="openRecurringMeeting(entry.meeting)"
               >
                 <td class="mono">{{ entry.meeting.id }}</td>
                 <td class="cell-wrap">
@@ -2112,12 +2171,24 @@ function submitReminderComplete(): void {
                   <div v-if="entry.meeting.summary" class="row-subtext"><MentionText :text="entry.meeting.summary" /></div>
                 </td>
                 <td><span class="pill violet pill-square">周期会议</span></td>
-                <td class="cell-meta-sm">{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</td>
-                <td>{{ (entry.meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
+                <td class="cell-meta-sm">
+                  <span>{{ entry.meeting.cancelledSeries ? '已结束' : '计划中' }}</span>
+                  <button
+                    v-if="entry.meeting.cancelledSeries"
+                    type="button"
+                    class="text-btn"
+                    @click.stop="store.restoreMeetingSeries(entry.meeting.id)"
+                  >
+                    恢复周期
+                  </button>
+                </td>
+                <td class="cell-owner-col" :title="meetingAttendeesLabel(entry.meeting) || undefined">
+                  <div class="owner-attendees">{{ meetingAttendeesLabel(entry.meeting) || '—' }}</div>
+                </td>
                 <td class="col-reminder text-faint">—</td>
                 <td class="col-progress text-faint">—</td>
                 <td class="mono cell-meta-sm">{{ entry.next ? `下次 ${entry.next.date}` : '暂无后续安排' }}</td>
-                <td>—</td>
+                <td class="mono">{{ meetingHoursDisplay(entry.meeting) }}</td>
               </tr>
             </template>
             <template v-if="displayedRows.length || singleMeetings.length">
@@ -2170,19 +2241,19 @@ function submitReminderComplete(): void {
                             <template v-if="childProgress.get(row.item.id)?.total"> · 普通项 {{ childProgress.get(row.item.id)?.done }}/{{ childProgress.get(row.item.id)?.total }} 完成</template>
                           </span>
                           <button
-                            v-if="row.item.type === '需求'"
+                            v-if="!row.item.recurrence"
                             type="button"
                             class="text-btn add-child-btn"
-                            title="在该需求下直接内联新建下级子需求或任务（自动继承项目与合同模块）"
+                            title="在该事项下直接内联新建下级子需求或任务（自动继承项目与合同模块）"
                             @click.stop="openInlineChildCreate(row.item)"
                           >
                             + 子项
                           </button>
                           <button
-                            v-else-if="!row.item.recurrence"
+                            v-if="row.item.type === '任务' && !row.item.recurrence"
                             type="button"
                             class="text-btn promote-req-btn"
-                            title="一键将此任务升级为可继续拆解子项的「需求」"
+                            title="一键将此任务升级为「需求」"
                             @click.stop="promoteTaskToRequirement(row.item)"
                           >
                             转为需求
@@ -2441,7 +2512,8 @@ function submitReminderComplete(): void {
                 v-for="meeting in singleMeetings"
                 :key="`meeting-${meeting.id}`"
                 class="single-meeting-row"
-                @click="store.openMeeting(meeting.id)"
+                :class="{ selected: store.inspector?.type === 'meeting' && store.inspector.id === meeting.id }"
+                @click="store.openInspector('meeting', meeting.id)"
               >
                 <td class="mono">{{ meeting.id }}</td>
                 <td class="cell-wrap">
@@ -2451,9 +2523,11 @@ function submitReminderComplete(): void {
                 </td>
                 <td><span class="pill violet pill-square">会议</span></td>
                 <td class="cell-meta-sm">
-                  {{ !(meeting.candidates ?? []).length ? '暂无行动项' : `${(meeting.candidates ?? []).filter(store.isMeetingCandidateUnresolved).length} 项未关闭` }}
+                  {{ !(meeting.candidates ?? []).length ? '暂无待办' : `${(meeting.candidates ?? []).filter(store.isMeetingCandidateUnresolved).length} 项未关闭` }}
                 </td>
-                <td>{{ (meeting.attendees ?? []).map((id) => store.getPerson(id).name).join('、') || '—' }}</td>
+                <td class="cell-owner-col" :title="meetingAttendeesLabel(meeting) || undefined">
+                  <div class="owner-attendees">{{ meetingAttendeesLabel(meeting) || '—' }}</div>
+                </td>
                 <td class="col-reminder text-faint">—</td>
                 <td
                   class="col-progress"
@@ -2465,7 +2539,7 @@ function submitReminderComplete(): void {
                   <span v-else class="text-faint">—</span>
                 </td>
                 <td class="mono cell-meta-sm">{{ meeting.date }}</td>
-                <td>—</td>
+                <td class="mono">{{ meetingHoursDisplay(meeting) }}</td>
               </tr>
             </template>
             <tr v-else-if="!recurringGroupCount">
@@ -3265,21 +3339,31 @@ function submitReminderComplete(): void {
   cursor: pointer;
 }
 
+.col-owner,
 .cell-owner-col {
+  width: 165px;
+  min-width: 110px;
+  max-width: 170px;
   font-size: 12px;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .owner-primary {
   font-weight: 500;
 }
 
-.owner-coworkers {
-  font-size: 10.5px;
+.owner-coworkers,
+.owner-attendees {
+  font-size: 11px;
   color: var(--text-muted);
-  max-width: 155px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .cell-meta-col {

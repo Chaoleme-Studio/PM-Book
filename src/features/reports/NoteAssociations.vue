@@ -37,7 +37,12 @@ function updateLinks(key: 'linkedMeetingIds' | 'linkedItemIds', id: string, add:
   if (!current) return;
   const existing = current[key] ?? [];
   const values = add ? [...new Set([...existing, id])] : existing.filter((value) => value !== id);
-  const patch = { [key]: values };
+  const patch: Partial<Pick<FreeNote, 'linkedMeetingIds' | 'linkedItemIds' | 'noteScope'>> = {
+    [key]: values,
+    ...(key === 'linkedMeetingIds' && add && !current.noteScope && !(current.linkedMeetingIds?.length)
+      ? { noteScope: 'free' as const }
+      : {}),
+  };
   store.updateNote(current.id, patch);
   meetingToLink.value = '';
   itemToLink.value = '';

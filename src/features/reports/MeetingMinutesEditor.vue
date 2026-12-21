@@ -6,6 +6,7 @@ import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, lo
 import type { Meeting } from '@/types/pmbook';
 
 const props = defineProps<{ meeting: Meeting }>();
+const emit = defineEmits<{ clear: [] }>();
 const store = usePmBookStore();
 
 interface MeetingMinutesDraft { text: string; baseline?: string }
@@ -170,7 +171,10 @@ onBeforeUnmount(() => { void flushPendingFormDraftSaves(); });
           <div class="note-editor-header">
             <div class="note-title-row">
               <h2 class="meeting-report-title">{{ meeting.title }}</h2>
-              <button type="button" class="btn-secondary" @click="openMeetingFromReport">打开会议</button>
+              <div class="meeting-report-header-actions">
+                <button type="button" class="btn-secondary" @click="openMeetingFromReport">打开会议</button>
+                <button type="button" class="btn-secondary" title="清空会议纪要正文并从工作报告移除" @click="emit('clear')">清空并移除</button>
+              </div>
             </div>
             <div class="note-meta-row">
               <span class="pill slate">会议纪要</span>
@@ -207,6 +211,7 @@ onBeforeUnmount(() => { void flushPendingFormDraftSaves(); });
 .meeting-report-root { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .note-editor-header { padding: 12px 16px 10px; border-bottom: 1px solid var(--border-hairline); display: flex; flex-direction: column; gap: 8px; background: var(--bg-surface); }
 .note-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.meeting-report-header-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .note-meta-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
 .note-conflict-banner { padding: 8px 16px; color: var(--warn); }
 .meeting-report-title { margin: 0; font-size: 18px; min-width: 0; overflow-wrap: anywhere; }

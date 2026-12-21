@@ -3,6 +3,13 @@ import type { FreeNote, ReportSnapshot } from './types/pmbook.ts';
 export type ReportKind = NonNullable<ReportSnapshot['reportKind']>;
 export type ReportProjectAssignmentKind = 'explicit' | 'source' | 'unspecified';
 
+/** Notes created inside meetings belong to Meetings & Reports rather than Free Notes. */
+export function isMeetingScopedNote(note: Pick<FreeNote, 'noteScope' | 'linkedMeetingIds'>): boolean {
+  if (note.noteScope === 'free') return false;
+  if (note.noteScope === 'meeting') return true;
+  return (note.linkedMeetingIds?.length ?? 0) > 0;
+}
+
 /** Determine a snapshot's source project when it is first created. */
 export function deriveReportSourceProject(report: Pick<ReportSnapshot, 'referenceIds' | 'entries'>): string {
   const candidates = new Set<string>();

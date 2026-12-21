@@ -63,6 +63,12 @@ test('calendar previews a recurring meeting without writing and supports cancel,
     assert.equal(instance.cancelledOccurrence, false);
     assert.equal(series.recurrence.exceptions['2028-02-25'], undefined);
     assert.equal(instance.summary, '讨论商品数据');
+    bar().click(); await vue.nextTick();
+    assert.ok(target.querySelector('[aria-label="周期会议场次"]'), '取消再恢复后点击仍弹出周期场次选项');
+    assert.ok(button('打开本次会议'));
+    assert.ok(button('本次改期'));
+    assert.ok(button('本次不开'));
+    target.querySelector('[aria-label="关闭会议预览"]').click(); await vue.nextTick();
     store.updateMeeting(instance.id, { date: '2028-02-24 11:00' }); await vue.nextTick();
     assert.equal(series.recurrence.exceptions['2028-02-25'], '2028-02-24');
     assert.equal([...target.querySelectorAll('.cal-span-bar')].filter((entry) => entry.textContent.includes('每周例会') && entry.title.includes('2028-02-24')).length, 1);
@@ -92,6 +98,9 @@ test('calendar previews a recurring meeting without writing and supports cancel,
     button('恢复本次会议').click(); await vue.nextTick();
     assert.equal(series.recurrence.exceptions['2028-02-25'], '2028-02-24', '恢复后保留改期日期');
     assert.ok(!bar('2028-02-24').textContent.includes('已取消'));
+    bar('2028-02-24').click(); await vue.nextTick();
+    assert.ok(target.querySelector('[aria-label="周期会议场次"]'), '改期并恢复后在日历点击仍可再次调时间或取消');
+    target.querySelector('[aria-label="关闭会议预览"]').click(); await vue.nextTick();
     const recurringTask = store.createRecurringTask({ title: '每周整理', projectId: project.id, frequency: 'weekly', startDate: '2028-02-18', until: '2028-03-03' });
     assert.equal(recurringTask.pinned, false);
     const actionMeeting = store.createMeeting({ projectId: project.id, title: '行动会议', date: '2028-02-25' });

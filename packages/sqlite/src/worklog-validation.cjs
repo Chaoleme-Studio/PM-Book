@@ -43,7 +43,7 @@ function assertWorklogChangeInTransaction(db, next, options = {}) {
   }
 
   const meetingRow = next.meetingId ? db.prepare(`SELECT id, project_id, date, series_id, occurrence_date,
-    cancelled_occurrence, cancelled_series, recurrence_frequency, recurrence_until FROM meetings WHERE id = ?`).get(next.meetingId) : null;
+    cancelled_occurrence, cancelled_series, recurrence_frequency, recurrence_until, recurrence_holiday_policy FROM meetings WHERE id = ?`).get(next.meetingId) : null;
   const meetings = [];
   if (meetingRow) {
     const meeting = { id: meetingRow.id, projectId: meetingRow.project_id || '', date: meetingRow.date || '',
@@ -55,6 +55,7 @@ function assertWorklogChangeInTransaction(db, next, options = {}) {
       const exceptions = Object.fromEntries(db.prepare('SELECT original_date, displayed_date FROM meeting_recurrence_exceptions WHERE meeting_id = ?')
         .all(meetingRow.id).map((row) => [row.original_date, row.displayed_date]));
       meeting.recurrence = { frequency: meetingRow.recurrence_frequency, exceptions,
+        ...(meetingRow.recurrence_holiday_policy ? { holidayPolicy: meetingRow.recurrence_holiday_policy } : {}),
         ...(meetingRow.recurrence_until ? { until: meetingRow.recurrence_until } : {}) };
       if (next.meetingOccurrenceDate) {
         const instance = db.prepare(`SELECT id, series_id, occurrence_date, cancelled_occurrence
@@ -93,9 +94,16 @@ function assertWorklogChangeInTransaction(db, next, options = {}) {
   const knownWorklogs = next.itemId && next.recurringOccurrenceDate
     ? db.prepare('SELECT item_id AS itemId, recurring_occurrence_date AS recurringOccurrenceDate FROM worklogs WHERE item_id = ? AND recurring_occurrence_date = ? LIMIT 1')
       .all(next.itemId, next.recurringOccurrenceDate) : [];
+  let holidays;
+  if (meetingRow?.recurrence_frequency) {
+    const rawCfg = db.prepare("SELECT value FROM meta WHERE key = 'workspace_config'").get()?.value;
+    if (typeof rawCfg === 'string' && rawCfg.trim()) {
+      try { holidays = JSON.parse(rawCfg)?.holidays; } catch { /* ignore malformed meta */ }
+    }
+  }
   const error = validateWorklogChange(next, previous, {
     people: person ? [{ id: person.id, archived: Boolean(person.archived) }] : [],
-    projects: project ? [project] : [], workItems: items, meetings, contracts, worklogs: knownWorklogs,
+    projects: project ? [project] : [], workItems: items, meetings, contracts, worklogs: knownWorklogs, holidays,
     deletedItemIds: options.deletedItemIds || [],
   });
   if (error) throw new Error(error);

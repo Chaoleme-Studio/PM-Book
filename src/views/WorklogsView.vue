@@ -149,8 +149,13 @@ const editClosedSelectableItems = computed<WorkItem[]>(() =>
   editSelectableItems.value.filter((w) => !w.recurrence && (w.status === '已完成' || w.status === '已终止'))
 );
 
-const selectableMeetings = computed(() => store.meetings.filter((meeting) => !projectId.value || meeting.projectId === projectId.value || (meeting.relatedProjectIds ?? []).includes(projectId.value)));
-const editSelectableMeetings = computed(() => store.meetings.filter((meeting) => !editProjectId.value || meeting.projectId === editProjectId.value || (meeting.relatedProjectIds ?? []).includes(editProjectId.value) || meeting.id === editMeetingId.value));
+const selectableMeetings = computed(() => store.meetings.filter((meeting) =>
+  !meeting.cancelledOccurrence && !meeting.cancelledSeries &&
+  (!projectId.value || meeting.projectId === projectId.value || (meeting.relatedProjectIds ?? []).includes(projectId.value))));
+const editSelectableMeetings = computed(() => store.meetings.filter((meeting) =>
+  meeting.id === editMeetingId.value ||
+  (!meeting.cancelledOccurrence && !meeting.cancelledSeries &&
+    (!editProjectId.value || meeting.projectId === editProjectId.value || (meeting.relatedProjectIds ?? []).includes(editProjectId.value)))));
 const targetSelection = computed({
   get: () => meetingId.value ? `meeting:${meetingId.value}` : itemId.value,
   set: (value: string) => {
@@ -159,7 +164,7 @@ const targetSelection = computed({
     recurringOccurrenceDate.value = '';
     meetingOccurrenceDate.value = '';
     const meeting = store.meetings.find((entry) => entry.id === meetingId.value);
-    if (meeting?.recurrence) meetingOccurrenceDate.value = meetingOccurrences(meeting, logDate.value, logDate.value)[0]?.key ?? '';
+    if (meeting?.recurrence) meetingOccurrenceDate.value = meetingOccurrences(meeting, logDate.value, logDate.value, store.workspaceConfig.holidays)[0]?.key ?? '';
   },
 });
 const editTargetSelection = computed({
@@ -181,14 +186,14 @@ const editTargetSelection = computed({
 });
 
 function meetingLogInfo(log: Worklog) {
-  return resolveMeetingWorklog(log, store.meetings);
+  return resolveMeetingWorklog(log, store.meetings, store.workspaceConfig.holidays);
 }
 
 function openMeetingLog(log: Worklog): void {
   const info = meetingLogInfo(log);
   if (!info.target) return;
   if (info.target.recurrence && log.meetingOccurrenceDate && info.date &&
-      meetingOccurrences(info.target, info.date, info.date).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
+      meetingOccurrences(info.target, info.date, info.date, store.workspaceConfig.holidays).some((occurrence) => occurrence.key === log.meetingOccurrenceDate)) {
     store.openMeetingOccurrence(info.target.id, log.meetingOccurrenceDate, info.date);
   } else {
     store.openMeeting(info.target.id);

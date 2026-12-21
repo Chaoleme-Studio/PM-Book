@@ -50,7 +50,7 @@ function getMergeCandidateSections(sig: SignalCapture): {
   }
 
   const totalCount = sameProject.length + otherProject.length;
-  const cap = 60;
+  const cap = 100;
   let remaining = cap;
   const sections: MergeCandidateSection[] = [];
   if (sameProject.length > 0 && remaining > 0) {

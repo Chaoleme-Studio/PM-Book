@@ -40,7 +40,7 @@ export interface WorkspaceTab {
 }
 
 export interface InspectorState {
-  type: 'item' | 'person' | 'file';
+  type: 'item' | 'person' | 'file' | 'meeting';
   id: string;
   tab: 'overview' | 'timeline' | 'files' | 'time';
 }

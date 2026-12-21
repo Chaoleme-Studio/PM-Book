@@ -23,7 +23,7 @@ import { usePmBookStore } from '@/stores/pmbook';
 import { displayMentionText } from '@/utils/mentions';
 import { clearFormDraft, flushPendingFormDraftSaves, getActiveDraftNamespace, guardDirtyFormClose, loadFormDraft, saveFormDraft, scheduleTextFormDraftWithStatus, type ItemDraftRecovery } from '@/utils/drafts';
 import { flattenHierarchyTree } from '@core/hierarchyRollup';
-import { isValidCalendarDate } from '@core/meetingSchedule';
+import { isValidCalendarDate, MEETING_HOLIDAY_POLICY_LABELS, suggestedMeetingHolidayPolicy } from '@core/meetingSchedule';
 import { isRecurringTaskEnded } from '@core/recurringTasks';
 import { linkedMeetingsForItems, meetingBelongsToProject, meetingItemScope, meetingOccurrenceKey } from '@core/meetingItemLinks';
 import type {
@@ -31,6 +31,7 @@ import type {
   ContractModule,
   Meeting,
   MeetingCandidate,
+  MeetingHolidayPolicy,
   MeetingMediaFile,
   Person,
   WorkItem,
@@ -48,6 +49,7 @@ interface NewMeetingDraft {
   summary?: string;
   frequency?: '' | 'daily' | 'weekly' | 'monthly';
   until?: string;
+  holidayPolicy?: MeetingHolidayPolicy;
 }
 
 interface MeetingMetadataDraft {
@@ -56,6 +58,7 @@ interface MeetingMetadataDraft {
   summary: string;
   frequency: '' | 'daily' | 'weekly' | 'monthly';
   until: string;
+  holidayPolicy: MeetingHolidayPolicy;
 }
 
 const NEW_MEETING_DRAFT_KEY = 'new-meeting';
@@ -91,28 +94,66 @@ const newNotes = ref('');
 const newSummary = ref('');
 const newFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const newUntil = ref('');
+const newHolidayPolicy = ref<MeetingHolidayPolicy>('none');
+let newHolidayPolicyTouched = false;
 const editMetadataId = ref('');
 const editTitle = ref('');
 const editLocation = ref('');
 const editSummary = ref('');
 const editFrequency = ref<'' | 'daily' | 'weekly' | 'monthly'>('');
 const editUntil = ref('');
+const editHolidayPolicy = ref<MeetingHolidayPolicy>('none');
 const metadataBaseline = ref<MeetingMetadataDraft | null>(null);
 let restoringMetadataDraft = false;
 
 function metadataDraftKey(meetingId: string): string { return `meeting-metadata:${meetingId}`; }
 function metadataForMeeting(meeting: Meeting): MeetingMetadataDraft {
-  return { title: meeting.title, location: meeting.location, summary: meeting.summary ?? '', frequency: meeting.recurrence?.frequency ?? '', until: meeting.recurrence?.until ?? '' };
+  return {
+    title: meeting.title,
+    location: meeting.location,
+    summary: meeting.summary ?? '',
+    frequency: meeting.recurrence?.frequency ?? '',
+    until: meeting.recurrence?.until ?? '',
+    holidayPolicy: meeting.recurrence?.holidayPolicy ?? 'none',
+  };
 }
 function currentMetadataDraft(): MeetingMetadataDraft {
-  return { title: editTitle.value, location: editLocation.value, summary: editSummary.value, frequency: editFrequency.value, until: editUntil.value };
+  return {
+    title: editTitle.value,
+    location: editLocation.value,
+    summary: editSummary.value,
+    frequency: editFrequency.value,
+    until: editUntil.value,
+    holidayPolicy: editHolidayPolicy.value,
+  };
 }
 const isMetadataDirty = computed(() => Boolean(editMetadataId.value && metadataBaseline.value && JSON.stringify(currentMetadataDraft()) !== JSON.stringify(metadataBaseline.value)));
-watch([editTitle, editLocation, editSummary, editFrequency, editUntil], () => {
+watch([editTitle, editLocation, editSummary, editFrequency, editUntil, editHolidayPolicy], () => {
   if (restoringMetadataDraft || !editMetadataId.value) return;
   if (isMetadataDirty.value) saveFormDraft(metadataDraftKey(editMetadataId.value), currentMetadataDraft());
   else clearFormDraft(metadataDraftKey(editMetadataId.value));
 }, { flush: 'sync' });
+
+watch([newFrequency, newMeetingDate], ([freq, dateStr], [prevFreq]) => {
+  if (!freq) {
+    newHolidayPolicyTouched = false;
+    newHolidayPolicy.value = 'none';
+    return;
+  }
+  if (!newHolidayPolicyTouched || !prevFreq) {
+    newHolidayPolicy.value = suggestedMeetingHolidayPolicy(dateStr, freq);
+  }
+});
+
+watch(editFrequency, (freq, prevFreq) => {
+  if (restoringMetadataDraft) return;
+  if (!freq) {
+    editHolidayPolicy.value = 'none';
+  } else if (!prevFreq && editHolidayPolicy.value === 'none') {
+    const meeting = store.meetings.find((entry) => entry.id === editMetadataId.value);
+    if (meeting) editHolidayPolicy.value = suggestedMeetingHolidayPolicy(meeting.date.slice(0, 10), freq);
+  }
+});
 
 function startEditMetadata(meeting: Meeting): void {
   const baseline = metadataForMeeting(meeting);
@@ -125,6 +166,7 @@ function startEditMetadata(meeting: Meeting): void {
   editSummary.value = saved?.summary ?? baseline.summary;
   editFrequency.value = saved?.frequency ?? baseline.frequency;
   editUntil.value = saved?.until ?? baseline.until;
+  editHolidayPolicy.value = saved?.holidayPolicy ?? baseline.holidayPolicy;
   restoringMetadataDraft = false;
 }
 function cancelMetadata(): void {
@@ -154,7 +196,7 @@ async function saveMetadata(meeting: Meeting, overwriteConflict = false, expecte
     store.pushToast('会议内容已再次变化，请重新确认', 'warn');
     return;
   }
-  const fields: Array<keyof MeetingMetadataDraft> = ['title', 'location', 'summary', 'frequency', 'until'];
+  const fields: Array<keyof MeetingMetadataDraft> = ['title', 'location', 'summary', 'frequency', 'until', 'holidayPolicy'];
   const conflicts = fields.filter((field) => submitted[field] !== baseline[field] && liveMetadata[field] !== baseline[field] && submitted[field] !== liveMetadata[field]);
   if (conflicts.length && !overwriteConflict) {
     store.openConfirmDialog({
@@ -170,10 +212,18 @@ async function saveMetadata(meeting: Meeting, overwriteConflict = false, expecte
   if (submitted.title !== baseline.title) patch.title = submitted.title;
   if (submitted.location !== baseline.location) patch.location = submitted.location;
   if (submitted.summary !== baseline.summary) patch.summary = submitted.summary;
-  if (!live.seriesId && (submitted.frequency !== baseline.frequency || submitted.until !== baseline.until)) {
+  if (!live.seriesId && (submitted.frequency !== baseline.frequency || submitted.until !== baseline.until || submitted.holidayPolicy !== baseline.holidayPolicy)) {
     const frequency = submitted.frequency !== baseline.frequency ? submitted.frequency : liveMetadata.frequency;
     const until = submitted.until !== baseline.until ? submitted.until : liveMetadata.until;
-    patch.recurrence = frequency ? { frequency, ...(until ? { until } : {}), ...(live.recurrence?.exceptions ? { exceptions: live.recurrence.exceptions } : {}) } : null;
+    const holidayPolicy = submitted.holidayPolicy !== baseline.holidayPolicy ? submitted.holidayPolicy : liveMetadata.holidayPolicy;
+    patch.recurrence = frequency
+      ? {
+          frequency,
+          ...(until ? { until } : {}),
+          ...(holidayPolicy && holidayPolicy !== 'none' ? { holidayPolicy } : {}),
+          ...(live.recurrence?.exceptions ? { exceptions: live.recurrence.exceptions } : {}),
+        }
+      : null;
   }
   store.updateMeeting(meeting.id, patch);
   const afterUpdate = store.meetings.find((entry) => entry.id === meeting.id);
@@ -488,7 +538,7 @@ function parentOptionsForProject(projectId: string): Array<{ id: string; label: 
     ...(mtg?.projectId ? [mtg.projectId] : []),
   ]);
   const eligible = store.workItems.filter((w) => {
-    if (w.type !== '需求' || w.status === '已终止') return false;
+    if (w.recurrence || w.status === '已终止') return false;
     if (!projectId) return true;
     return w.projectId === projectId || relatedSet.has(w.projectId) || !w.projectId;
   });
@@ -502,7 +552,7 @@ function parentOptionsForProject(projectId: string): Array<{ id: string; label: 
 function contractModuleGroupsForProject(projectId: string): Array<{
   contractId: string;
   contractLabel: string;
-  modules: Array<{ id: string; label: string }>;
+  modules: Array<{ id: string; label: string; keywords?: string }>;
 }> {
   const mtg = currentMeeting.value;
   const relatedSet = new Set<string>([
@@ -526,6 +576,7 @@ function contractModuleGroupsForProject(projectId: string): Array<{
         modules: flat.map((n) => ({
           id: n.node.id,
           label: `${'\u00A0\u00A0'.repeat(n.depth)}${n.depth > 0 ? '└ ' : ''}${n.node.code ? `${n.node.code} ` : ''}${n.node.name} (${n.node.scope === 'out' ? '合同外' : '合同内'})`,
+          keywords: `${n.node.id} ${n.node.code ?? ''} ${n.node.name} ${n.node.description ?? ''}`,
         })),
       };
     });
@@ -557,7 +608,7 @@ function contractModuleSelectGroupsForProject(projectId: string): SearchableSele
     options: grp.modules.map((mod) => ({
       value: mod.id,
       label: mod.label,
-      keywords: `${grp.contractLabel} ${mod.label} ${mod.id}`,
+      keywords: `${grp.contractLabel} ${mod.label} ${mod.id} ${mod.keywords ?? ''}`,
     })),
   }));
 }
@@ -757,6 +808,8 @@ function resetCreateForm(): void {
   newNotes.value = '';
   newFrequency.value = '';
   newUntil.value = '';
+  newHolidayPolicy.value = 'none';
+  newHolidayPolicyTouched = false;
 }
 
 function openCreateForm(): void {
@@ -774,8 +827,10 @@ function openCreateForm(): void {
     newAudioFile.value = draft.audioFile ?? '';
     newAudioMeta.value = draft.audioMeta ?? null;
     newNotes.value = draft.notes ?? '';
+    newHolidayPolicyTouched = Boolean(draft.holidayPolicy);
     newFrequency.value = draft.frequency ?? '';
     newUntil.value = draft.until ?? '';
+    newHolidayPolicy.value = draft.holidayPolicy ?? (draft.frequency ? suggestedMeetingHolidayPolicy(newMeetingDate.value, draft.frequency) : 'none');
   } else {
     resetCreateForm();
   }
@@ -801,7 +856,7 @@ function toggleCreateForm(): void {
 }
 
 watch(
-  [showCreateForm, newTitle, newMeetingDate, newMeetingTime, newProjectId, newLocation, newSummary, newAudioFile, newAudioMeta, newNotes, newFrequency, newUntil],
+  [showCreateForm, newTitle, newMeetingDate, newMeetingTime, newProjectId, newLocation, newSummary, newAudioFile, newAudioMeta, newNotes, newFrequency, newUntil, newHolidayPolicy],
   ([open]) => {
     if (!open) return;
     if (isNewMeetingDirty.value) {
@@ -817,6 +872,7 @@ watch(
         notes: newNotes.value,
         frequency: newFrequency.value,
         until: newUntil.value,
+        ...(newHolidayPolicy.value !== 'none' ? { holidayPolicy: newHolidayPolicy.value } : {}),
       });
     } else {
       clearFormDraft(NEW_MEETING_DRAFT_KEY);
@@ -1093,20 +1149,65 @@ async function saveNotesDraft(overwriteConflict = false): Promise<void> {
   editingNotes.value = false;
 }
 
+function meetingHasRecordedContent(mtg: Meeting): boolean {
+  const hasNotes = mtg.notesHtml.some((line) => line.replace(/<[^>]+>/g, '').trim().length > 0);
+  const hasTranscript = mtg.transcriptSnippet.trim().length > 0;
+  const seriesSummary = mtg.seriesId ? (store.meetings.find((m) => m.id === mtg.seriesId)?.summary ?? '').trim() : '';
+  const summaryText = (mtg.summary ?? '').trim();
+  const hasSummary = summaryText.length > 0 && summaryText !== seriesSummary;
+  const hasMedia = mtg.mediaFiles.length > 0;
+  const hasChapters = (mtg.chapters?.length ?? 0) > 0;
+  const hasCandidates = mtg.candidates.length > 0;
+  const hasLinkedNotes = store.notes.some((note) => note.linkedMeetingIds?.includes(mtg.id));
+  const hasWorklogs = store.worklogs.some(
+    (worklog) =>
+      worklog.meetingId === mtg.id ||
+      (Boolean(mtg.seriesId && mtg.occurrenceDate) &&
+        worklog.meetingId === mtg.seriesId &&
+        worklog.meetingOccurrenceDate === mtg.occurrenceDate),
+  );
+  return hasNotes || hasTranscript || hasSummary || hasMedia || hasChapters || hasCandidates || hasLinkedNotes || hasWorklogs;
+}
+
+function clearMeetingDrafts(mtgId: string): void {
+  clearFormDraft(meetingNotesDraftKey(mtgId));
+  clearFormDraft(meetingTranscriptDraftKey(mtgId));
+  clearFormDraft(meetingChapterDraftKey(mtgId));
+}
+
 function confirmDeleteMeeting(mtg: Meeting): void {
   const mtgId = mtg.id;
+  const isOccurrence = Boolean(mtg.seriesId && mtg.occurrenceDate);
+  const isSeriesRoot = Boolean(mtg.recurrence && !mtg.seriesId);
+  if (isOccurrence && mtg.occurrenceDate) {
+    const hasContent = meetingHasRecordedContent(mtg);
+    store.openConfirmDialog({
+      title: hasContent ? '确认删除会议（含已录入内容）' : '确认删除会议',
+      message: hasContent
+        ? `本次「${mtg.title}」（${mtg.occurrenceDate}）已包含纪要、待办、工时、附件或关联报告内容。确定要从会议列表中删除这条记录吗？本场次的原始纪要与待办草稿将被移除；已转化的事项、历史工时及独立笔记仍会保留（若仅需暂停本次但保留记录，请在日历中选择「本次不开」）。`
+        : `本次「${mtg.title}」（${mtg.occurrenceDate}）为空白场次记录（无纪要、待办或工时）。确定要删除这条记录吗？删除后该日期将恢复按原周期规则展示。`,
+      danger: true,
+      confirmText: '确认删除',
+      onConfirm: () => {
+        store.deleteMeeting(mtgId, { permanent: true });
+        if (!store.meetings.some((meeting) => meeting.id === mtgId)) {
+          clearMeetingDrafts(mtgId);
+        }
+      },
+    });
+    return;
+  }
   store.openConfirmDialog({
-    title: '确认删除会议',
-    message: mtg.seriesId ? `确定取消本次会议「${mtg.title}」（${mtg.date}）吗？纪要与工时将保留在会议列表。` : `确定要删除会议「${mtg.title}」（${mtg.date}）吗？已转化的事项、历史场次和工作记录将保留。`,
+    title: isSeriesRoot ? '停止周期会议系列' : '确认删除会议',
+    message: isSeriesRoot
+      ? `确定要停止周期会议「${mtg.title}」吗？停止后将不再生成后续日历场次，已有场次、纪要与工时将保留，可随时点击「恢复周期系列」重新启用。`
+      : `确定要删除会议「${mtg.title}」（${mtg.date}）吗？已转化的事项、历史场次和工作记录将保留。`,
     danger: true,
-    confirmText: '确认删除',
+    confirmText: isSeriesRoot ? '停止系列' : '确认删除',
     onConfirm: () => {
       store.deleteMeeting(mtgId);
-      // A cancelled occurrence remains recoverable and keeps its drafts.
       if (!store.meetings.some((meeting) => meeting.id === mtgId)) {
-        clearFormDraft(meetingNotesDraftKey(mtgId));
-        clearFormDraft(meetingTranscriptDraftKey(mtgId));
-        clearFormDraft(meetingChapterDraftKey(mtgId));
+        clearMeetingDrafts(mtgId);
       }
     },
   });
@@ -1116,14 +1217,14 @@ function confirmDeleteCandidate(meeting: Meeting, candidate: MeetingCandidate): 
   const namespace = getActiveDraftNamespace();
   const snapshot = JSON.stringify(candidate);
   store.openConfirmDialog({
-    title: '删除会议行动项？',
-    message: '仅删除这条会议行动项，关联的需求、任务和已记录的推进会保留。',
+    title: '删除会议待办？',
+    message: '仅删除这条会议待办，关联的需求、任务和已记录的推进会保留。',
     danger: true,
-    confirmText: '删除行动项',
+    confirmText: '删除待办',
     onConfirm: () => {
       const latest = store.meetings.find((entry) => entry.id === meeting.id)?.candidates.find((entry) => entry.id === candidate.id);
       if (getActiveDraftNamespace() !== namespace || !latest || JSON.stringify(latest) !== snapshot) {
-        store.pushToast('行动项或工作区已变化，请重新确认后再删除', 'warn');
+        store.pushToast('待办或工作区已变化，请重新确认后再删除', 'warn');
         return;
       }
       store.removeMeetingCandidate(meeting.id, candidate.id);
@@ -1272,7 +1373,15 @@ function submitCreateMeeting(): void {
     location: newLocation.value,
     summary: newSummary.value,
     notes: newNotes.value,
-    ...(newFrequency.value ? { recurrence: { frequency: newFrequency.value, ...(newUntil.value ? { until: newUntil.value } : {}) } } : {}),
+    ...(newFrequency.value
+      ? {
+          recurrence: {
+            frequency: newFrequency.value,
+            ...(newUntil.value ? { until: newUntil.value } : {}),
+            ...(newHolidayPolicy.value && newHolidayPolicy.value !== 'none' ? { holidayPolicy: newHolidayPolicy.value } : {}),
+          },
+        }
+      : {}),
   });
   if (!created) return;
   if (newAudioMeta.value && newAudioMeta.value.path === trimmedAudio) {
@@ -1501,6 +1610,11 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           <div v-if="newFrequency" class="field-group"><label class="field-label" for="mtg-until">重复至（可选）</label>
             <input id="mtg-until" v-model="newUntil" type="date" class="field-input" :min="newMeetingDate" />
           </div>
+          <div v-if="newFrequency" class="field-group"><label class="field-label" for="mtg-holiday-policy">节假日调整（如元旦/春节）</label>
+            <select id="mtg-holiday-policy" v-model="newHolidayPolicy" class="field-select" @change="newHolidayPolicyTouched = true">
+              <option v-for="(label, policy) in MEETING_HOLIDAY_POLICY_LABELS" :key="policy" :value="policy">{{ label }}</option>
+            </select>
+          </div>
         </div>
 
         <div class="field-group">
@@ -1552,7 +1666,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           {{ selectedWorkItemFilter ? '当前需求或任务暂无关联会议' : selectedProjectFilter === 'ALL' ? '尚无会议纪要记录' : '当前筛选项目下暂无会议记录' }}
         </div>
         <div class="meeting-empty-desc">
-          记录项目周例会、评审会或甲方沟通会，可挂接本地录音/录屏视频直接内嵌播放，并将待确认行动项一键写入事项台账。
+          记录项目周例会、评审会或甲方沟通会，可挂接本地录音/录屏视频直接内嵌播放，并将待确认待办一键写入事项台账。
         </div>
         <div class="meeting-empty-actions">
           <button
@@ -1615,7 +1729,18 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
           @click="selectMeeting(m.id)"
         >
           <div class="meeting-list-title">
-            {{ m.title }}
+            <span>{{ m.title }}</span>
+            <span v-if="m.cancelledOccurrence" class="pill warn">已取消</span>
+            <span v-else-if="m.cancelledSeries" class="pill warn">已停止</span>
+            <button
+              v-if="m.cancelledSeries && m.recurrence && !m.seriesId"
+              type="button"
+              class="text-btn"
+              title="恢复该周期会议系列"
+              @click.stop="store.restoreMeetingSeries(m.id)"
+            >
+              恢复系列
+            </button>
           </div>
           <div class="meeting-list-meta">
             <span class="meeting-list-sub">
@@ -1624,9 +1749,9 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             <span v-if="unresolvedCount(m) > 0" class="pill warn tabular">
               {{ unresolvedCount(m) }} 项未关闭
             </span>
-            <span v-else-if="m.candidates.some((entry) => entry.confirmed || entry.targetItemId || !deletedCandidateItemTitle(entry))" class="pill ok">行动项已全部关闭</span>
+            <span v-else-if="m.candidates.some((entry) => entry.confirmed || entry.targetItemId || !deletedCandidateItemTitle(entry))" class="pill ok">待办已全部关闭</span>
             <span v-else-if="m.candidates.length" class="pill slate">原关联事项已删除</span>
-            <span v-else class="pill slate">暂无行动项</span>
+            <span v-else class="pill slate">暂无待办</span>
           </div>
         </div>
       </div>
@@ -1636,7 +1761,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
         <div class="panel-card meeting-card-flush">
           <div class="panel-head">
             <div>
-              <div class="meeting-detail-title">{{ currentMeeting.title }} <span v-if="currentMeeting.cancelledOccurrence" class="pill warn">已取消，本次记录已保留</span><span v-else-if="currentMeeting.cancelledSeries" class="pill warn">系列已停止，历史已保留</span></div>
+              <div class="meeting-detail-title">{{ currentMeeting.title }} <span v-if="currentMeeting.cancelledOccurrence" class="pill warn">已取消，本次记录已保留</span><span v-else-if="currentMeeting.cancelledSeries || (currentMeeting.seriesId && store.meetings.find((m) => m.id === currentMeeting?.seriesId)?.cancelledSeries)" class="pill warn">系列已停止，历史已保留</span></div>
               <div class="meeting-detail-meta">
                 <template v-if="editingDateMeetingId === currentMeeting.id">
                   <input
@@ -1707,6 +1832,12 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
               <button v-if="currentMeeting.cancelledOccurrence && currentMeeting.seriesId && currentMeeting.occurrenceDate"
                 type="button" class="btn-secondary" @click="store.openMeetingOccurrence(currentMeeting.seriesId, currentMeeting.occurrenceDate, currentMeeting.date.slice(0, 10))">恢复本次会议</button>
               <button
+                v-if="(currentMeeting.cancelledSeries && currentMeeting.recurrence && !currentMeeting.seriesId) || (currentMeeting.seriesId && store.meetings.find((m) => m.id === currentMeeting?.seriesId)?.cancelledSeries)"
+                type="button"
+                class="btn-secondary"
+                @click="store.restoreMeetingSeries(currentMeeting.seriesId || currentMeeting.id)"
+              >恢复周期系列</button>
+              <button
                 type="button"
                 class="btn-secondary"
                 @click="addMediaFilesToActiveMeeting"
@@ -1715,7 +1846,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 <span>添加录音 / 录屏视频</span>
               </button>
               <button
-                v-if="!currentMeeting.cancelledOccurrence && !currentMeeting.cancelledSeries"
+                v-if="(currentMeeting.seriesId && currentMeeting.occurrenceDate) || (!currentMeeting.cancelledOccurrence && !currentMeeting.cancelledSeries)"
                 type="button"
                 class="btn-ghost meeting-delete-btn"
                 title="删除当前会议"
@@ -1737,6 +1868,9 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 <option value="">不重复</option><option value="daily">每天</option><option value="weekly">每周</option><option value="monthly">每月</option>
               </select>
               <input v-if="editFrequency" v-model="editUntil" type="date" class="mini-input meeting-edit-meta-until" aria-label="编辑重复结束日期" :min="currentMeeting.date.slice(0, 10)" />
+              <select v-if="editFrequency" v-model="editHolidayPolicy" class="mini-select meeting-edit-meta-policy" aria-label="编辑节假日调整策略">
+                <option v-for="(label, policy) in MEETING_HOLIDAY_POLICY_LABELS" :key="policy" :value="policy">{{ label }}</option>
+              </select>
             </template>
             <button type="submit" class="btn-primary">保存</button><button type="button" class="btn-secondary" @click="cancelMetadata">取消</button>
           </form>
@@ -2033,7 +2167,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 @blur="autoSaveTranscriptDraft"
               />
               <div class="meeting-transcript-foot">
-                <span>支持在此直接补充或修正逐字稿文本，作为后续结构化纪要与行动项提取的原始依据。</span>
+                <span>支持在此直接补充或修正逐字稿文本，作为后续结构化纪要与待办提取的原始依据。</span>
                 <span class="mono tabular">{{ transcriptDraft.length }} 字</span>
               </div>
             </div>
@@ -2050,7 +2184,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
             <div class="section-block meeting-candidates-block">
               <div class="section-block-title meeting-candidates-title">
                 <span>
-                  ✦ 会议待确认与未关闭行动项（共 {{ currentMeeting.candidates.length }} 项 · {{ unresolvedCount(currentMeeting) }} 项未关闭）
+                  ✦ 会议待确认与未关闭待办（共 {{ currentMeeting.candidates.length }} 项 · {{ unresolvedCount(currentMeeting) }} 项未关闭）
                 </span>
               </div>
 
@@ -2107,7 +2241,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                           </template>
                           <template v-else>
                             <span class="item-ref-tag">#{{ cand.targetItemId }}</span>
-                            <span class="pill warn" title="关联事项不存在，请核对会议行动项">
+                            <span class="pill warn" title="关联事项不存在，请核对会议待办">
                               关联事项缺失
                             </span>
                           </template>
@@ -2163,8 +2297,8 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       <button
                         type="button"
                         class="btn-secondary meeting-mini-btn"
-                        aria-label="删除行动项"
-                        title="删除行动项，保留关联事项"
+                        aria-label="删除待办"
+                        title="删除待办，保留关联事项"
                         @click="confirmDeleteCandidate(currentMeeting, cand)"
                       >
                         <Trash2 :size="13" /> 删除
@@ -2201,7 +2335,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     <select
                       :value="cand.ownerId"
                       class="mini-select meeting-cand-ctrl meeting-cand-owner"
-                      aria-label="选择行动项责任人"
+                      aria-label="选择待办责任人"
                       @change="onCandidateOwnerChange(currentMeeting.id, cand.id, $event)"
                     >
                       <option
@@ -2240,7 +2374,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       <select
                         :value="resolvedCandidateProjectId(cand)"
                         class="mini-select meeting-cand-ctrl meeting-cand-project"
-                        aria-label="选择候选行动项归属项目"
+                        aria-label="选择候选待办归属项目"
                         @change="onCandidateProjectChange(currentMeeting.id, cand.id, $event)"
                       >
                         <option value="">未指定项目</option>
@@ -2263,7 +2397,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         class="mini-input mono tabular meeting-cand-ctrl meeting-cand-due"
                         :value="cand.dueDate || ''"
                         title="截止日期（可空）"
-                        aria-label="行动项截止日期"
+                        aria-label="待办截止日期"
                         @change="onCandidateDueDateChange(currentMeeting.id, cand.id, $event)"
                       />
 
@@ -2298,14 +2432,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                 v-else
                 class="meeting-cand-empty"
               >
-                当前会议暂无待确认行动项，可在下方快速录入并指派责任人。
+                当前会议暂无待确认待办，可在下方快速录入并指派责任人。
               </div>
 
               <!-- Inline Add Action Item Bar -->
               <form class="progress-composer" @submit.prevent="submitCandidate">
                 <MentionEditor
                   v-model="candText"
-                  placeholder="快速添加一条会议待确认行动项（支持 @人员，确认后自动生成任务或追加至已有事项）..."
+                  placeholder="快速添加一条会议待确认待办（支持 @人员，确认后自动生成任务或追加至已有事项）..."
                   @keydown.meta.enter.prevent="submitCandidate"
                   @keydown.ctrl.enter.prevent="submitCandidate"
                 />
@@ -2325,7 +2459,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       v-if="!candTargetItemId"
                       v-model="candItemType"
                       class="mini-select"
-                      aria-label="行动项工作项类型"
+                      aria-label="待办工作项类型"
                     >
                       <option value="任务">类型：任务</option>
                       <option value="需求">类型：需求</option>
@@ -2334,7 +2468,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       v-if="!candTargetItemId"
                       v-model="candProjectId"
                       class="mini-select meeting-composer-project"
-                      aria-label="行动项归属项目"
+                      aria-label="待办归属项目"
                     >
                       <option value="">未指定项目</option>
                       <option v-for="p in store.activeProjects" :key="p.id" :value="p.id">
@@ -2347,7 +2481,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                         项目：{{ store.getProject(candProjectId)?.name }}（已归档）
                       </option>
                     </select>
-                    <select v-model="candOwnerId" class="mini-select meeting-composer-owner" aria-label="行动项责任人">
+                    <select v-model="candOwnerId" class="mini-select meeting-composer-owner" aria-label="待办责任人">
                       <optgroup v-if="store.internalActivePeople.length > 0" label="活跃项目成员">
                         <option v-for="person in store.internalActivePeople" :key="person.id" :value="person.id">
                           @{{ person.name }}
@@ -2365,14 +2499,14 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       type="date"
                       class="mini-input mono tabular meeting-composer-due"
                       title="截止日期（可空）"
-                      aria-label="新行动项截止日期"
+                      aria-label="新待办截止日期"
                     />
                     <SearchableSelect
                       v-if="!candTargetItemId"
                       v-model="candParentId"
                       class="meeting-composer-parent"
                       trigger-class="mini-select"
-                      aria-label="新行动项上级需求"
+                      aria-label="新待办上级需求"
                       placeholder="上级需求：无"
                       search-placeholder="搜索上级需求..."
                       :empty-option="{ value: '', label: '上级需求：无' }"
@@ -2383,7 +2517,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                       v-model="candContractModuleId"
                       class="meeting-composer-module"
                       trigger-class="mini-select"
-                      aria-label="新行动项合同模块"
+                      aria-label="新待办合同模块"
                       placeholder="合同模块：不挂载"
                       search-placeholder="搜索合同或模块..."
                       :empty-option="{ value: '', label: '合同模块：不挂载' }"
@@ -2396,7 +2530,7 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
                     :disabled="!candText.trim()"
                   >
                     <Plus :size="12" />
-                    <span>添加行动项</span>
+                    <span>添加待办</span>
                   </button>
                 </div>
               </form>
@@ -2654,6 +2788,10 @@ function onCandidateTargetItemChange(meetingId: string, candidateId: string, eve
 }
 
 .meeting-list-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   font-weight: 600;
   font-size: 12.5px;
   margin-bottom: 3px;
